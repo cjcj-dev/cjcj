@@ -7,25 +7,16 @@ export const HOST_TRIPLES = Object.freeze(
   Object.fromEntries(Object.values(PLATFORMS).map(({ platform, triple }) => [platform, triple])),
 );
 
-const LINK = /^(\s*link-option\s*=\s*)"([^"\r\n]*)"/;
+const LINK = /^\s*link-option\s*=\s*"([^"\r\n]*)"/;
 
-export function linkOptionLines(text) {
+function linkOptionLines(text) {
   const rows = [];
   let section = '';
-  let offset = 0;
   for (const line of text.split('\n')) {
     const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
     if (header) section = header[1].trim();
     const match = LINK.exec(line);
-    if (match)
-      rows.push({
-        section,
-        start: offset,
-        end: offset + match[0].length,
-        prefix: match[1],
-        value: match[2],
-      });
-    offset += line.length + 1;
+    if (match) rows.push({ section, value: match[1] });
   }
   return rows;
 }
@@ -49,22 +40,6 @@ export function effectiveLinkOptions(text, platform) {
     .flatMap((row) => row.value.split(/\s+/).filter(Boolean));
 }
 
-// Rewrite the effective link-option lines for platform; others stay verbatim.
-export function rewriteEffectiveLinkOptions(text, platform, rewrite) {
-  const wanted = effectiveSections(platform);
-  return rewriteRows(text, linkOptionLines(text).filter((row) => wanted.includes(row.section)), rewrite);
-}
-
-function rewriteRows(text, rows, update) {
-  let result = '';
-  let last = 0;
-  for (const row of rows) {
-    result += text.slice(last, row.start) + row.prefix + JSON.stringify(update(row.value));
-    last = row.end;
-  }
-  return result + text.slice(last);
-}
-
 export function stripRpathPairs(tokens) {
   const out = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -81,21 +56,7 @@ export function stripLinuxRpathTokens(tokens) {
   return stripRpathPairs(tokens).filter((token) => token !== '--disable-new-dtags');
 }
 
-export function rewriteSinglePlatformLinkOption(text, platform, update) {
-  const [, targetSection] = effectiveSections(platform);
-  const rows = linkOptionLines(text);
-  const hasSection = (name) => rows.some((row) => row.section === name);
-  const section = [targetSection, 'package'].find(hasSection) ?? null;
-  if (!section) {
-    return (
-      text.replace(/\n*$/, '\n') +
-      `[${targetSection}]\n  link-option = ${JSON.stringify(update(''))}\n`
-    );
-  }
-  return rewriteRows(text, rows.filter((row) => row.section === section), update);
-}
-
-// Stage 1 runs the official SDK but links the checkout's native LLVM.
+// Stage 1 runs the host SDK but links the checkout's native LLVM. Returns the link tokens.
 export function stage1LinkOptions(text, platform, link, nativeDirectory, supportsConfigV1) {
   if (!path.isAbsolute(nativeDirectory) || /\s/.test(nativeDirectory))
     throw Error('invalid stage1 LLVM directory: ' + nativeDirectory);
@@ -109,16 +70,12 @@ export function stage1LinkOptions(text, platform, link, nativeDirectory, support
   const flags = effectiveLinkOptions(text, platform.platform);
   if (flags.filter((token) => token === hostLibrary || token === dynamicHostLibrary).length !== 1)
     throw Error('expected one stage1 LLVM link input');
-  const rewritten = rewriteEffectiveLinkOptions(text, platform.platform, (value) =>
-    value.split(/\s+/)
-      .filter((token) => supportsConfigV1 || token !== '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1')
-      .map((token) => {
-        if (token === hostLibrary || token === dynamicHostLibrary) return link;
-        return token === hostDirectory ? nativeDirectory : token;
-      })
-      .join(' '),
-  );
-  const effective = effectiveLinkOptions(rewritten, platform.platform);
+  const effective = flags
+    .filter((token) => supportsConfigV1 || token !== '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1')
+    .map((token) => {
+      if (token === hostLibrary || token === dynamicHostLibrary) return link;
+      return token === hostDirectory ? nativeDirectory : token;
+    });
   if (effective.some((token) => token.includes('${CANGJIE_HOME}/third_party/llvm')))
     throw Error('unexpected stage1 host LLVM reference');
   if (platform.os === 'darwin') {
@@ -133,5 +90,5 @@ export function stage1LinkOptions(text, platform, link, nativeDirectory, support
     if ([...effective].sort().join('\n') !== [...expected].sort().join('\n'))
       throw Error('unexpected Darwin stage1 link options: ' + effective.join(' '));
   }
-  return rewritten;
+  return effective;
 }

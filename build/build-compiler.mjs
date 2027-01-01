@@ -52,13 +52,10 @@ import {
   verifyWindowsCxxRuntimeImports,
   windowsCxxRuntimeDll,
   windowsMimallocImportLib,
-  withWindowsCompilerLinks,
 } from './compiler/windows.mjs';
 import {
   HOST_TRIPLES,
   effectiveLinkOptions,
-  rewriteEffectiveLinkOptions,
-  rewriteSinglePlatformLinkOption,
   stage1LinkOptions,
   stripLinuxRpathTokens,
   stripRpathPairs,
@@ -104,10 +101,6 @@ export function runtimeConfigDefines(env) {
   ];
 }
 
-export function withBootstrapOptimization(config) {
-  return config.replace(/^(\s*compile-option\s*=\s*")-O2(?=[\s"])/m, '$1-O1');
-}
-
 // cjcj's cjc lists --apc-split-num (since 0.0.2); the upstream C++ cjc has only --apc.
 // The version string cannot tell them apart. Any probe failure counts as upstream.
 export function cjcIsSelfHosted(cjc, env) {
@@ -124,18 +117,20 @@ export function usesBootstrapO1(stage, { selfHostedHost = false } = {}) {
   return stage === 'stage1' && !selfHostedHost;
 }
 
-// Detect whether cjpm supports our first-class CLI overrides (cjcj-tools c9c85b66)
-// and external link-input fingerprinting. Pinned official hostSdk 1.3.0 cjpm lacks
-// these flags and uses the scoped legacy manifest-mutation fallback below.
-export function cjpmSupportsCliOverrides(cjpm, env) {
+// The compiler build passes its optimization level, compile options and link
+// options on the cjpm command line, so the checkout's manifests stay as they are.
+// The 0.0.7 seed and the pinned host SDK both support this; any other cjpm is refused.
+export function requireCjpmCliOverrides(cjpm, env) {
   const result = spawnSync(cjpm, ['build', '--help'], { env, encoding: 'utf8' });
+  if (result.error || result.status !== 0)
+    throw Error(`cannot run ${cjpm} build --help: ${result.error?.message || result.stderr || 'exit ' + (result.status ?? result.signal)}`);
   const text = `${result.stdout || ''}\n${result.stderr || ''}`;
-  return (
-    result.status === 0 &&
-    text.includes('--opt-level') &&
-    text.includes('--override-compile-option') &&
-    text.includes('--override-link-option')
-  );
+  const missing = ['--opt-level', '--override-compile-option', '--override-link-option']
+    .filter((flag) => !text.includes(flag));
+  if (env.CJPM_CJC_WRAPPER?.trim() && !sync.readFileSync(cjpm).includes('CJPM_CJC_WRAPPER'))
+    missing.push('CJPM_CJC_WRAPPER');
+  if (missing.length)
+    throw Error(`unsupported cjpm ${cjpm}: no ${missing.join(', ')}. Use cjcj 0.0.7 or later as the host SDK.`);
 }
 
 // cjcj seed cjpm can pipeline package compilation (start a dependent package's
@@ -188,7 +183,7 @@ export async function buildUnixCompilerOverrideLinkOption(
         ? await fs.readFile(path.join(source, 'cjpm.toml'), 'utf8')
         : '';
   const workspaceTokens = workspaceLinkOptions(rootText);
-  const baseText =
+  const pkgTokens =
     stage1 && stage1LlvmRelative
       ? stage1LinkOptions(
           pkgText,
@@ -197,8 +192,7 @@ export async function buildUnixCompilerOverrideLinkOption(
           path.join(native, 'third_party/llvm', platform.llvmDirectory),
           !legacyHost,
         )
-      : pkgText;
-  const pkgTokens = effectiveLinkOptions(baseText, platformName);
+      : effectiveLinkOptions(pkgText, platformName);
   const tokens = [
     ...workspaceTokens.filter((token) => !pkgTokens.includes(token)),
     ...pkgTokens,
@@ -251,43 +245,6 @@ export async function buildUnixCompilerOverrideLinkOption(
     return { linkOption: [...cleaned, ...rpathArgs].join(' '), temp: null };
   }
   return { linkOption: tokens.join(' '), temp: null };
-}
-
-// cjcj-std/cmake/modules/AddCangjieSource.cmake:125-136:
-// Release trims the source root; debug builds retain source locations.
-export async function prepareTrimpath(
-  sourceRoot,
-  { debug = false, pgoOption = '', extraCompileOptions = [] } = {},
-) {
-  const root = path.resolve(sourceRoot);
-  const file = path.join(root, 'cjpm.toml');
-  const text = await fs.readFile(file, 'utf8');
-  const result = text.replace(
-    /^(\s*compile-option\s*=\s*)("(?:[^"\\]|\\.)*")(.*)$/m,
-    (_, prefix, encoded, suffix) => {
-      const options = JSON.parse(encoded);
-      const tokens = options.match(/"(?:[^"\\]|\\.)*"|'[^']*'|[^\s]+/g) || [];
-      const clean = [];
-      for (let i = 0; i < tokens.length; ++i) {
-        if (tokens[i] === '--trimpath') {
-          ++i;
-          continue;
-        }
-        if (tokens[i].startsWith('--trimpath=')) continue;
-        clean.push(tokens[i]);
-      }
-      if (!debug && !clean.includes('-g') && !clean.includes('--coverage')) {
-        clean.push('--trimpath', JSON.stringify(root.replaceAll('\\', '/')));
-      }
-      if (pgoOption) clean.push(pgoOption);
-      for (const opt of extraCompileOptions) if (opt) clean.push(opt);
-      return prefix + JSON.stringify(clean.join(' ')) + suffix;
-    },
-  );
-  if ((pgoOption || extraCompileOptions.length) && result === text) {
-    throw Error(`missing workspace compile-option in ${file}`);
-  }
-  await fs.writeFile(file, result);
 }
 
 export async function resolveProductBinary(binDir, phase = 'product', { windows = false } = {}) {
@@ -376,82 +333,6 @@ function installNative(native, out, platform, mingw) {
       copyTree(windowsCxxRuntimeDll(native, mingw, dll), path.join(out, 'bin', dll));
     if (isDirectory(path.join(native, 'third_party/mingw')))
       copyTree(path.join(native, 'third_party/mingw'), path.join(out, 'third_party/mingw'));
-  }
-}
-
-export async function withUnixCompilerRpath(
-  source,
-  pkgPath,
-  platformName,
-  platform,
-  { stage1 = false, host, native, darwinSdk = null },
-  build,
-) {
-  const before = await fs.readFile(pkgPath, 'utf8');
-  let temp = null;
-  try {
-    if (platform.os === 'linux') {
-      const rpath = stage1
-        ? path.join(host, 'runtime/lib', platform.tuple) +
-          ':' +
-          path.join(native, 'third_party/llvm/lib')
-        : '$ORIGIN/../runtime/lib/' + platform.tuple + ':$ORIGIN/../third_party/llvm/lib';
-      if (/["\\\r\n]/.test(rpath)) throw Error('LINUX_RPATH_ARGUMENT ' + rpath);
-      temp = path.join(source, '.native-link');
-      rmrf(temp);
-      await fs.mkdir(temp, { recursive: true });
-      await fs.writeFile(
-        path.join(temp, 'linux-rpath.rsp'),
-        '--disable-new-dtags\n-rpath\n"' + rpath + '"\n',
-      );
-      const rspRef = '@.native-link/linux-rpath.rsp';
-      // Ensure link-option never starts with '@' so cjc forwards it to the linker
-      // instead of parsing it as a compiler response file. Strip any pre-existing
-      // Linux -rpath/--disable-new-dtags so installed bin/cjc only carries the
-      // relocatable $ORIGIN rpath from linux-rpath.rsp.
-      const after = rewriteSinglePlatformLinkOption(before, platformName, (value) => {
-        const trimmed = stripLinuxRpathTokens(value.split(/\s+/).filter(Boolean)).join(' ');
-        if (!trimmed) return '--export-dynamic ' + rspRef;
-        return trimmed.startsWith('@')
-          ? '--export-dynamic ' + trimmed + ' ' + rspRef
-          : trimmed + ' ' + rspRef;
-      });
-      await fs.writeFile(pkgPath, after);
-    } else if (platform.os === 'darwin') {
-      const desired = stage1
-        ? [
-            path.join(host, 'runtime/lib', platform.tuple),
-            path.join(native, 'third_party/llvm/lib'),
-          ]
-        : [
-            '@executable_path/../runtime/lib/' + platform.tuple,
-            '@executable_path/../third_party/llvm/lib',
-          ];
-      if (desired.some((entry) => /[\s"\r\n]/.test(entry)))
-        throw Error('DARWIN_RPATH_ARGUMENT ' + desired.join(' '));
-      const oldLlvm = '${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib';
-      const newLlvm = path.join(native, 'third_party/llvm/lib/libLLVM.dylib');
-      if (!stage1 && darwinSdk) {
-        if (!effectiveLinkOptions(before, platformName).includes(oldLlvm))
-          throw Error('missing Darwin LLVM link input');
-        if (/[\s"\r\n]/.test(newLlvm)) throw Error('DARWIN_LLVM_ARGUMENT ' + newLlvm);
-      }
-      const rpathArgs = desired.flatMap((dir) => ['-rpath', dir]);
-      const rewritten = rewriteEffectiveLinkOptions(before, platformName, (value) =>
-        stripRpathPairs(value.split(/\s+/).filter(Boolean))
-          .map((token) => (!stage1 && darwinSdk && token === oldLlvm ? newLlvm : token))
-          .join(' '),
-      );
-      const after = rewriteSinglePlatformLinkOption(rewritten, platformName, (value) => {
-        const tokens = value.split(/\s+/).filter(Boolean);
-        return [...tokens, ...rpathArgs].join(' ');
-      });
-      await fs.writeFile(pkgPath, after);
-    }
-    return await build();
-  } finally {
-    await fs.writeFile(pkgPath, before);
-    if (temp) await fs.rm(temp, { recursive: true, force: true });
   }
 }
 
@@ -608,32 +489,6 @@ export function cjpmBuildEnvironment(stage, env) {
     cjExemptionThreshold: env.cjExemptionThreshold?.trim() || '1.0',
     cjGarbageThreshold: env.cjGarbageThreshold?.trim() || '0.1',
   };
-}
-
-// The official host cjpm predates launcher support and resolves cjc via PATH.
-// Keep the real SDK layout intact so sccache fingerprints the actual compiler.
-export function withCjpmLauncher(cjpm, env, target, build) {
-  const prefix = env.CJPM_CJC_WRAPPER?.trim().split(';').filter(arg => arg.trim());
-  if (!prefix?.length || process.platform === 'win32' || sync.readFileSync(cjpm).includes('CJPM_CJC_WRAPPER'))
-    return build(env);
-  const bin = target + '.launcher';
-  ensureDir(path.dirname(bin));
-  rmrf(bin);
-  sync.mkdirSync(bin);
-  try {
-    // Pass cjpm's semicolon-separated prefix as individual literal arguments.
-    const launched = { ...env, PATH: bin + path.delimiter + env.PATH };
-    const args = prefix.map((value, index) => {
-      const key = 'CJPM_LAUNCH_ARG_' + index;
-      launched[key] = value;
-      return '"$' + key + '"';
-    });
-    const script = `#!/bin/sh\nexec ${args.join(' ')} "$CANGJIE_HOME/bin/cjc" "$@"\n`;
-    sync.writeFileSync(path.join(bin, 'cjc'), script, { mode: 0o755 });
-    return build(launched);
-  } finally {
-    rmrf(bin);
-  }
 }
 
 async function buildStage1Objects(source, native, platform, env, legacyHost, cachedShim) {
@@ -874,7 +729,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       options.stage,
       cleanSdkEnvironment(stage1 ? host : sdk, hostPlatformKey, env, host),
     );
-    // Native Windows stage3 runs official host cjpm.exe (H) against stage2 cjc.exe (R).
+    // Native Windows stage3 runs the host SDK's cjpm.exe (H) against stage2 cjc.exe (R).
     // Stage H runtime DLLs beside a temporary cjpm.exe copy so PATH serves R to cjc.exe.
     if (win && !winCrossSdk && options.stage === 'stage3') {
       cjpmStageDir = out + '.cjpm-host';
@@ -893,7 +748,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       delete cjpmEnv.CJPM_CJC_WRAPPER;
       delete cjpmEnv.CANGJIE_COMPILER_LAUNCHER;
     }
-    const useCliOverrides = cjpmSupportsCliOverrides(cjpm, cjpmEnv);
+    requireCjpmCliOverrides(cjpm, cjpmEnv);
     const pipelineParallel =
       options.bootstrap === 'seed' || cjpmSupportsCompilePipelineParallel(cjpm, cjpmEnv);
     const bootstrapO1 = usesBootstrapO1(options.stage, {
@@ -924,8 +779,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
           objects.push([file, null]);
         }
       }
-      const rootText = saved[0][1].toString();
-      const pkgText = saved[2][1].toString();
       // Probe the seed SDK binary for the legacy ABI. No runtime source checkout is needed.
       if (platform.os === 'linux') {
         legacyHost = !runCapture('nm', [
@@ -947,15 +800,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
         const linkFile = path.join(source, stage1LlvmRelative);
         await fs.symlink(path.join(directory, platform.llvmLibrary), linkFile);
         link = linkFile;
-        if (!useCliOverrides) {
-          await fs.writeFile(
-            pkg,
-            stage1LinkOptions(pkgText, platform, stage1LlvmRelative, directory, !legacyHost),
-          );
-        }
-      }
-      if (!useCliOverrides && bootstrapO1) {
-        await fs.writeFile(manifest, withBootstrapOptimization(rootText));
       }
       await buildStage1Objects(source, native, platform, env, legacyHost, shim);
     } else {
@@ -1005,28 +849,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     if (options.thinlto) extraCompileOptions.push(JSON.stringify('--lto=thin'));
     // The 0.0.7 seed predates package-qualified $devirt$ clones (8b170ba1d3).
     if (stage1 && !bootstrapO1) extraCompileOptions.push('--fno-chir-devirtualization');
-    if (!useCliOverrides) {
-      if (!win) await prepareTrimpath(source, { pgoOption, extraCompileOptions });
-      // Legacy cjpm cannot track changes to the native shim or CJCJ_COMMIT.
-      if (useIncremental) rmrf(path.join(release, 'bin'));
-    }
-    const build = (extraArgs = []) => withCjpmLauncher(cjpm, cjpmEnv, target, (env) =>
-      run(
-        cjpm,
-        [
-          'build',
-          ...(useIncremental ? ['--incremental'] : []),
-          ...(pipelineParallel ? ['--compile-pipeline-parallel'] : []),
-          ...(crossTarget ? ['--target', crossTarget] : []),
-          '--target-dir',
-          target,
-          '-j',
-          budget.jobs,
-          ...extraArgs,
-        ],
-        { cwd: source, env },
-      ),
-    );
     // cjpm --incremental decides from source mtimes alone. Give content-identical
     // package directories the mtimes cjpm last saw so a restored target cache is
     // reused, but only when the compiler binaries, stdlib interfaces and cjpm
@@ -1043,63 +865,53 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
             description: {
               stage: options.stage, platform: platformName, crossTarget,
               pgo: pgoOption ? { option: pgoOption, profileDigest: pgo?.profileDigest || null } : null,
-              cliOverrides: Boolean(useCliOverrides), bootstrapO1, extraCompileOptions,
+              bootstrapO1, extraCompileOptions,
             },
           }),
         })
       : null;
     try {
-      if (useCliOverrides) {
-        let linkOption;
-        if (win) {
-          cliTempDir = path.join(source, '.native-link');
-          rmrf(cliTempDir);
-          linkOption = await buildWindowsCompilerOverrideLinkOption(source, native, mingw, cliTempDir, {
-            supportsConfigV1: !legacyHost,
-          });
-        } else {
-          const unixOverride = await buildUnixCompilerOverrideLinkOption(
-            source,
-            saved[2][1].toString(),
-            platformName,
-            platform,
-            {
-              stage1,
-              host,
-              native,
-              darwinSdk,
-              stage1LlvmRelative,
-              legacyHost,
-              workspaceText: saved[0][1].toString(),
-            },
-          );
-          linkOption = unixOverride.linkOption;
-          cliTempDir = unixOverride.temp;
-        }
-        await build(
-          compilerCliOverrideArgs({
-            bootstrapO1,
-            source,
-            linkOption,
-            pgoOption,
-            extraCompileOptions,
-          }),
-        );
-      } else if (win) {
-        await withWindowsCompilerLinks(source, native, mingw, build, {
-          prepareWorkspace: (workspace) => prepareTrimpath(workspace, { pgoOption, extraCompileOptions }),
+      let linkOption;
+      if (win) {
+        cliTempDir = path.join(source, '.native-link');
+        rmrf(cliTempDir);
+        linkOption = await buildWindowsCompilerOverrideLinkOption(source, native, mingw, cliTempDir, {
           supportsConfigV1: !legacyHost,
         });
       } else {
-        await withUnixCompilerRpath(
+        const unixOverride = await buildUnixCompilerOverrideLinkOption(
           source,
-          pkg,
+          saved[2][1].toString(),
           platformName,
           platform,
-          { stage1, host, native, darwinSdk },
-          build,
+          {
+            stage1,
+            host,
+            native,
+            darwinSdk,
+            stage1LlvmRelative,
+            legacyHost,
+            workspaceText: saved[0][1].toString(),
+          },
         );
+        linkOption = unixOverride.linkOption;
+        cliTempDir = unixOverride.temp;
       }
+      run(
+        cjpm,
+        [
+          'build',
+          ...(useIncremental ? ['--incremental'] : []),
+          ...(pipelineParallel ? ['--compile-pipeline-parallel'] : []),
+          ...(crossTarget ? ['--target', crossTarget] : []),
+          '--target-dir',
+          target,
+          '-j',
+          budget.jobs,
+          ...compilerCliOverrideArgs({ bootstrapO1, source, linkOption, pgoOption, extraCompileOptions }),
+        ],
+        { cwd: source, env: cjpmEnv },
+      );
       sourceStamps?.commit();
     } finally {
       if (cliTempDir) rmrf(cliTempDir);
@@ -1118,7 +930,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
         await fs.rm(file, { force: true });
         continue;
       }
-      // Windows staging already restored the original, possibly read-only, manifest.
+      // Leave an unchanged, possibly read-only, manifest alone.
       if (win && isFile(file) && (await fs.readFile(file)).equals(before)) continue;
       await fs.writeFile(file, before);
     }

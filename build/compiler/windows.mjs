@@ -10,13 +10,7 @@ import path from 'node:path';
 import { compilerInvocation, copyTree, ensureDir, rmrf, run } from '../common.mjs';
 import { WINDOWS_TOOLCHAIN_VARIABLES, shimCompileEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
-import {
-  HOST_TRIPLES,
-  effectiveLinkOptions,
-  linkOptionLines,
-  rewriteSinglePlatformLinkOption,
-  workspaceLinkOptions,
-} from './link-options.mjs';
+import { effectiveLinkOptions, workspaceLinkOptions } from './link-options.mjs';
 
 // Windows wraps the CRT allocator into mimalloc only when the import library
 // AND the runtime DLL it binds to are both present in the SDK: the DLL is the
@@ -49,168 +43,6 @@ async function windowsCxxImportLibrary(cxx, dll) {
     throw Error(`Windows C++ runtime import library required: ${file} (${error.message})`, {
       cause: error,
     });
-  }
-}
-
-// Exclusive creation serializes workspace switches at a stable incremental path.
-async function windowsLinkDirectory(source) {
-  const temp = path.join(source, '.native-link');
-  try {
-    await fs.mkdir(temp);
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    throw Error('Windows link directory already in use: ' + temp, { cause: error });
-  }
-  return temp;
-}
-
-function windowsWorkspace(manifest) {
-  let foundCompiler = false;
-  const staged = manifest.replace(
-    /^\s*(?:build-|test-)?members\s*=\s*\[[^\]]*\]/gm,
-    (list) => list.replace(/(["'])(?:\.\/)?packages\/([^"']+)\1/g, (_, quote, member) => {
-      if (member === 'cjc') foundCompiler = true;
-      return quote + '.native-link/packages/' + member + quote;
-    }),
-  );
-  if (!foundCompiler) throw Error('WINDOWS_COMPILER_WORKSPACE: missing packages/cjc');
-  return staged;
-}
-
-// Exit handlers must restore synchronously. Match rmrf's retry count and
-// backoff for transient Windows file locks on either workspace switch.
-function renameWorkspace(from, to) {
-  makeWritable(from);
-  makeWritable(to);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      sync.renameSync(from, to);
-      return;
-    } catch (error) {
-      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200 * (attempt + 1));
-    }
-  }
-}
-
-export async function withWindowsCompilerLinks(
-  source,
-  sdk,
-  mingw,
-  build,
-  { prepareWorkspace, supportsConfigV1 = true } = {},
-) {
-  const { llvm, isSdkLibrary } = await windowsCompilerLibraries(sdk);
-  const cxx = path.join(mingw, 'x86_64-w64-mingw32/lib');
-  // The compiler driver searches the SDK's MinGW lib directory before user link options.
-  const cxxImportLibraries = await Promise.all(
-    WINDOWS_CXX_RUNTIME_DLLS.map((dll) => windowsCxxImportLibrary(cxx, dll)),
-  );
-  const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
-  const mimallocLib = disableMimalloc ? null : await windowsMimallocImportLib(sdk);
-  const winMimallocShim = path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.o');
-  const useWindowsMimalloc = Boolean(mimallocLib && sync.existsSync(winMimallocShim));
-  const workspace = path.join(source, 'cjpm.toml');
-  const mode = (await fs.stat(workspace)).mode;
-  const temp = await windowsLinkDirectory(source);
-  const packages = path.join(temp, 'packages');
-  const original = path.join(temp, 'workspace.original');
-  const overlay = path.join(temp, 'cjpm.toml');
-  const changes = {};
-  let published = false;
-  let cleaned = false;
-  const restore = () => {
-    if (cleaned) return;
-    if (published) {
-      renameWorkspace(original, workspace);
-      published = false;
-    }
-    try {
-      makeWritable(temp);
-      rmrf(temp);
-      cleaned = true;
-    } finally {
-      // The backup is a hard link, so making it writable affects the original.
-      if (!(mode & 0o200)) sync.chmodSync(workspace, mode);
-    }
-  };
-  const onSignal = (signal) => {
-    restore();
-    process.exit(signal === 'SIGINT' ? 130 : 143);
-  };
-  process.once('exit', restore);
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
-  try {
-    // CJPM rejects source paths outside the module, including symlink targets.
-    await fs.cp(path.join(source, 'packages'), packages, {
-      recursive: true, preserveTimestamps: true, dereference: true,
-    });
-    // Package-relative ffi.c paths use ../../runtime_shim. Linker inputs
-    // continue to resolve from CJPM's working directory in source.
-    const shim = path.resolve(source, 'runtime_shim');
-    if (isDirectory(shim)) await fs.symlink(shim, path.join(temp, 'runtime_shim'), 'junction');
-    for (const member of await fs.readdir(packages, { withFileTypes: true })) {
-      if (!member.isDirectory()) continue;
-      const rel = 'packages/' + member.name + '/cjpm.toml';
-      const file = path.join(packages, member.name, 'cjpm.toml');
-      if (!isFile(file)) continue;
-      const manifest = await fs.readFile(file, 'utf8');
-      const options = effectiveLinkOptions(manifest, 'windows_x86_64');
-      const isCompiler = member.name === 'cjc';
-      const oldResponse = '@.native-link/' + member.name + '.rsp';
-      const stageLibrary = (arg) => isSdkLibrary(arg) || arg === oldResponse;
-      const dropWrap = (arg) => !supportsConfigV1 && arg === '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1';
-      if (!options.some(stageLibrary)) continue;
-      const inputs = options
-        .filter((arg) => !stageLibrary(arg) && !dropWrap(arg))
-        .map((arg) => arg.startsWith('runtime_shim/') ? path.join(source, arg) : arg);
-      const args = [...llvm, ...cxxImportLibraries];
-      if (isCompiler && useWindowsMimalloc) {
-        args.push(
-          winMimallocShim,
-          mimallocLib,
-          '--wrap=malloc',
-          '--wrap=calloc',
-          '--wrap=realloc',
-          '--wrap=free',
-          '--wrap=_heapmin',
-        );
-      }
-      if (args.some((arg) => /["\r\n]/.test(arg))) throw Error('WINDOWS_LINK_ARGUMENT ' + rel);
-      const normalized = args.map((arg) => arg.replaceAll('\\', '/'));
-      let value = normalized.join(' ');
-      let rsp;
-      // CJPM splits link-option on whitespace; paths containing whitespace require a response file.
-      if (normalized.some((arg) => /\s/.test(arg))) {
-        const response = path.join(temp, member.name + '.rsp');
-        rsp = path.relative(source, response).split(path.sep).join('/');
-        await fs.writeFile(response, normalized.map((arg) => '"' + arg + '"').join('\n') + '\n');
-        value = '@' + rsp;
-      }
-      const after = rewriteSinglePlatformLinkOption(manifest, 'windows_x86_64', (before) => {
-        // Keep relative shim inputs and flags in front of any linker response.
-        const prefix = before.split(/\s+/).filter((arg) => !stageLibrary(arg) && !dropWrap(arg));
-        return [...prefix, value].join(' ');
-      });
-      makeWritable(file);
-      await fs.writeFile(file, after);
-      changes[rel] = { args: [...inputs, ...args], rsp };
-    }
-    if (!changes['packages/cjc/cjpm.toml']) throw Error('WINDOWS_COMPILER_LINK_INPUT');
-    // Trim the staging root so release paths start at packages/<member>/src.
-    await fs.writeFile(overlay, windowsWorkspace(await fs.readFile(workspace, 'utf8')));
-    await prepareWorkspace?.(temp);
-    await fs.link(workspace, original);
-    renameWorkspace(overlay, workspace);
-    published = true;
-    await build();
-    return changes;
-  } finally {
-    process.off('SIGTERM', onSignal);
-    process.off('SIGINT', onSignal);
-    process.off('exit', restore);
-    restore();
   }
 }
 
@@ -274,6 +106,8 @@ export async function buildWindowsCompilerOverrideLinkOption(
   const workspaceTokens = sync.existsSync(rootManifestPath)
     ? workspaceLinkOptions(await fs.readFile(rootManifestPath, 'utf8'))
     : [];
+  if (!/^\s*\[target\.x86_64-w64-mingw32\]/m.test(manifest))
+    throw Error('WINDOWS_COMPILER_LINK_INPUT: packages/cjc/cjpm.toml has no [target.x86_64-w64-mingw32]');
   const options = effectiveLinkOptions(manifest, 'windows_x86_64');
   const stageLibrary = (arg) => isSdkLibrary(arg) || arg === '@.native-link/cjc.rsp';
   const dropWrap = (arg) => !supportsConfigV1 && arg === '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1';

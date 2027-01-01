@@ -7,7 +7,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { buildSupport, shimTargetArgs, shimTool, supportArchive } from '../../build/compiler/support.mjs';
-import { effectiveLinkOptions } from '../../build/compiler/link-options.mjs';
 import {
   darwinCrossConfig, darwinLinkerFlags, darwinPackagingExec, darwinToolchain, iosCrossConfig, iosSdkRoot, verifyIosRuntime,
 } from '../../build/lib/darwin-cross.mjs';
@@ -177,7 +176,7 @@ for (const { key, arch, python, triple } of targets) {
       put(source + '/packages/chir/src/Enums.cj', fs.readFileSync(repo + '/packages/chir/src/Enums.cj'));
       put(source + '/schema/StdxChirFormat.fbs');
       put(source + '/schema/chir-attributes.txt');
-      put(host + '/tools/bin/cjpm', 'linux');
+      put(host + '/tools/bin/cjpm', '#!/bin/sh\necho "--opt-level --override-compile-option --override-link-option"\n', 0o755);
       put(native + '/third_party/llvm/lib/libLLVM.dylib');
       put(native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');
       for (const rel of ['lib/' + tuple, 'runtime/lib/' + tuple, 'modules/' + tuple, 'third_party/flatbuffers/modules'])
@@ -199,7 +198,9 @@ for (const { key, arch, python, triple } of targets) {
         continue;
       }
       assert.equal(fs.readFileSync(source + '/packages/cjc/cjpm.toml', 'utf8'), manifest);
-      const flags = effectiveLinkOptions(fs.readFileSync(dir + '/during', 'utf8'), sdkPlatform(key).platform);
+      assert.equal(fs.readFileSync(dir + '/during', 'utf8'), manifest);
+      const build = calls.find((c) => c.cmd === host + '/tools/bin/cjpm' && c.args[0] === 'build');
+      const flags = option(build.args, '--override-link-option')[0].split(/\s+/);
       assert.ok(flags.includes(native + '/third_party/llvm/lib/libLLVM.dylib'));
       assert.ok(flags.includes('@executable_path/../runtime/lib/' + tuple));
       const shim = calls.find((c) => c.args[0]?.endsWith('build_shim.mjs')).env;
@@ -207,7 +208,6 @@ for (const { key, arch, python, triple } of targets) {
         ['darwin', arch, dir + '/MacOSX.sdk', '/usr/bin/clang-19', '/usr/bin/llvm-ar-19', '/usr/bin/llvm-nm-19']);
       // CANGJIE_HOME is the Linux SDK, whose passes archive is ELF.
       assert.equal(shim.CJCJ_LLVM_PASSES_LIB, native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');
-      const build = calls.find((c) => c.cmd === host + '/tools/bin/cjpm' && c.args[0] === 'build');
       assert.deepEqual(option(build.args, '--target'), [triple]);
       assert.equal(build.env.SDKROOT, dir + '/MacOSX.sdk');
       assert.equal(fs.readFileSync(out + '/bin/cjc', 'utf8'), 'macho');

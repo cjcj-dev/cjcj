@@ -142,7 +142,7 @@ test('stage3 discovers platform static profiles, honors CJCJ_PGO_PROFILE, and su
     crypto.createHash('sha256').update('environment profile').digest('hex'));
 });
 
-test('stage3 builds forward gen/use through legacy and modern cjpm, then train and merge with the generated SDK', linux, (t) => {
+test('stage3 builds forward gen/use through cjpm, then train and merge with the generated SDK', linux, (t) => {
   const { file, cli, calls } = fixture(t);
   const source = file('source');
   const host = file('host');
@@ -172,7 +172,7 @@ for (const name of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_conf
 `);
   script(file('host/tools/bin/cjpm'), record + `
 if (args.includes('--help')) {
-  if (env.PGO_TEST_CJPM_CLI === '1') console.log('--opt-level --override-compile-option --override-link-option');
+  console.log('--opt-level --override-compile-option --override-link-option');
 } else {
   log('cjpm', { manifest: fs.readFileSync('cjpm.toml', 'utf8'), launcher: env.CJPM_CJC_WRAPPER });
   const bin = path.join(args[args.indexOf('--target-dir') + 1], 'release', 'bin');
@@ -185,13 +185,13 @@ if (args.includes('--help')) {
     '--std', file('std'), '--source', source, '--out', out, ...args,
   ], { PATH: file('bin') + path.delimiter + process.env.PATH, PGO_TEST_CJC: file('fixture-cjc'), ...extraEnv });
 
-  const instrumented = build(gen, ['--pgo-generate', rawDir], { PGO_TEST_CJPM_CLI: '0' });
+  const instrumented = build(gen, ['--pgo-generate', rawDir]);
   assert.equal(instrumented.status, 0, instrumented.stderr);
   assert.ok(fs.statSync(file('stage3-pgo-gen/bin/cjc')).isFile());
-  const legacy = calls().find(({ kind }) => kind === 'cjpm');
+  const generated = calls().find(({ kind }) => kind === 'cjpm');
   const genFlag = '--pgo-instr-gen=' + path.join(rawDir, 'cjc-%p.profraw');
-  assert.ok(legacy.manifest.includes(JSON.stringify(genFlag).replaceAll('"', '\\"')));
-  assert.equal(fs.readFileSync(file('source/cjpm.toml'), 'utf8'), manifest);
+  assert.ok(generated.args[generated.args.indexOf('--override-compile-option') + 1].includes(JSON.stringify(genFlag)));
+  assert.equal(generated.manifest, manifest);
 
   put(file('raw/old.profraw'), 'stale profile');
   const trained = cli('ci', ['pgo-train', '--sdk', gen, '--source', source, '--profraw-dir', rawDir, '--out', profile]);
@@ -215,7 +215,7 @@ if (args.includes('--help')) {
   assert.deepEqual(merge.args.slice(4), raws.map((raw) => path.join(session, raw)).sort());
 
   const optimized = build(file('stage3'), ['--pgo-profile=' + profile], {
-    PGO_TEST_CJPM_CLI: '1', CJPM_CJC_WRAPPER: '/nonexistent-launcher',
+    CJPM_CJC_WRAPPER: '/nonexistent-launcher',
   });
   assert.equal(optimized.status, 0, optimized.stderr);
   const modern = calls().filter(({ kind }) => kind === 'cjpm').at(-1);
@@ -224,25 +224,20 @@ if (args.includes('--help')) {
   assert.equal(modern.manifest, manifest);
   assert.equal(modern.launcher, undefined);
 
-  for (const modern of [false, true]) {
-    const thin = build(file('thin-' + modern), ['--thinlto', '--pgo-profile', profile], {
-      PGO_TEST_CJPM_CLI: modern ? '1' : '0',
-    });
-    assert.equal(thin.status, 0, thin.stderr);
-    const invocation = calls().filter(c => c.kind === 'cjpm').at(-1);
-    const options = modern ? invocation.args[invocation.args.indexOf('--override-compile-option') + 1]
-      : JSON.parse(invocation.manifest.split('compile-option = ')[1]);
-    assert.ok(options.endsWith(`${JSON.stringify('--pgo-instr-use=' + profile)} "--lto=thin"`), options);
-  }
+  const thin = build(file('thin'), ['--thinlto', '--pgo-profile', profile]);
+  assert.equal(thin.status, 0, thin.stderr);
+  const thinArgs = calls().filter(c => c.kind === 'cjpm').at(-1).args;
+  const thinOptions = thinArgs[thinArgs.indexOf('--override-compile-option') + 1];
+  assert.ok(thinOptions.endsWith(`${JSON.stringify('--pgo-instr-use=' + profile)} "--lto=thin"`), thinOptions);
 
   const beforeDefault = calls().length;
-  const normal = build(file('default'), [], { PGO_TEST_CJPM_CLI: '1', CJPM_CJC_WRAPPER: '', CANGJIE_COMPILER_LAUNCHER: '' });
+  const normal = build(file('default'), [], { CJPM_CJC_WRAPPER: '', CANGJIE_COMPILER_LAUNCHER: '' });
   assert.equal(normal.status, 0, normal.stderr);
   const defaultCalls = calls().slice(beforeDefault);
   assert.deepEqual(defaultCalls.map(({ kind }) => kind), ['cjpm']);
   assert.doesNotMatch(defaultCalls[0].args.join(' '), /--pgo-|--lto/);
   put(file('source/build/profiles/cjc-selfhost.profdata'), indexed);
-  const automatic = build(file('automatic'), [], { PGO_TEST_CJPM_CLI: '1' });
+  const automatic = build(file('automatic'), []);
   assert.equal(automatic.status, 0, automatic.stderr);
   const autoArgs = calls().filter(c => c.kind === 'cjpm').at(-1).args.join(' ');
   assert.ok(autoArgs.includes('--pgo-instr-use=' + file('source/build/profiles/cjc-selfhost.profdata')));

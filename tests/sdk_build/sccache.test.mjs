@@ -457,44 +457,29 @@ test('Windows CPython MSBuild sccache uses CLToolPath and rewrites ProgramDataba
   assert.ok(patchedProps.includes('<DebugInformationFormat>OldStyle</DebugInformationFormat>'));
 });
 
-test('official cjpm resolves a scoped launcher and modern cjpm gets the wrapper directly',
+test('cjpm gets CJPM_CJC_WRAPPER unchanged and a cjpm without wrapper support is refused',
   { skip: process.platform === 'win32' }, async t => {
-    const { cjpmBuildEnvironment, withCjpmLauncher } = await import('../../build/build-compiler.mjs');
+    const { cjpmBuildEnvironment, requireCjpmCliOverrides } = await import('../../build/build-compiler.mjs');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjpm wrapper '));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const wrapper = path.join(dir, 'sccache');
-    const cjpm = path.join(dir, 'cjpm');
-    const target = path.join(dir, 'target');
-    fs.writeFileSync(wrapper, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
-    fs.writeFileSync(cjpm, '#!/bin/sh\ncjc -p "source dir"\n', { mode: 0o755 });
-    const original = {
-      CJCJ_COMMIT: 'must-stay-on-the-native-shim', CANGJIE_HOME: dir,
-      CJPM_CJC_WRAPPER: wrapper, PATH: process.env.PATH,
-    };
+    const original = { CJCJ_COMMIT: 'must-stay-on-the-native-shim', CJPM_CJC_WRAPPER: wrapper, PATH: process.env.PATH };
     const env = cjpmBuildEnvironment('stage3', original);
     assert.equal(env.CJPM_CJC_WRAPPER, wrapper);
+    assert.equal(env.PATH, original.PATH);
     // sccache/action.yml exports CJPM_CJC_WRAPPER itself; cjc launchers are not promoted to it.
     const launcherOnly = cjpmBuildEnvironment('stage3', { CANGJIE_COMPILER_LAUNCHER: wrapper, PATH: process.env.PATH });
     assert.equal(launcherOnly.CJPM_CJC_WRAPPER, undefined);
     assert.equal(env.CJCJ_COMMIT, undefined);
     assert.ok(original.CJCJ_COMMIT);
-    fs.mkdirSync(target + '.launcher');
-    fs.writeFileSync(path.join(target + '.launcher', 'cjc'), 'stale launcher', { mode: 0o644 });
-    const result = withCjpmLauncher(cjpm, env, target, env => spawnSync(cjpm, [], { env, encoding: 'utf8' }));
-    assert.equal(fs.existsSync(target + '.launcher'), false);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, dir + '/bin/cjc\n-p\nsource dir\n');
-    const prefixed = { ...env, CJPM_CJC_WRAPPER: wrapper + ';;--label;two words;' };
-    const launched = withCjpmLauncher(cjpm, prefixed, target, env => spawnSync(cjpm, [], { env, encoding: 'utf8' }));
-    assert.equal(launched.stdout, '--label\ntwo words\n' + result.stdout);
-    assert.throws(() => withCjpmLauncher(cjpm, env, target, () => { throw Error('failed'); }), /failed/);
-    assert.equal(fs.existsSync(target + '.launcher'), false);
-    fs.writeFileSync(cjpm, 'CJPM_CJC_WRAPPER');
-    const explicit = cjpmBuildEnvironment('stage2', { ...original, CJPM_CJC_WRAPPER: '/custom' });
-    withCjpmLauncher(cjpm, explicit, target, current => {
-      assert.equal(current.CJPM_CJC_WRAPPER, '/custom');
-      assert.equal(current.PATH, original.PATH);
-    });
+
+    const cjpm = path.join(dir, 'cjpm');
+    const help = '#!/bin/sh\necho "--opt-level --override-compile-option --override-link-option"\n';
+    fs.writeFileSync(cjpm, help, { mode: 0o755 });
+    assert.throws(() => requireCjpmCliOverrides(cjpm, env), /unsupported cjpm .*: no CJPM_CJC_WRAPPER\./);
+    assert.doesNotThrow(() => requireCjpmCliOverrides(cjpm, launcherOnly));
+    fs.writeFileSync(cjpm, help + '# CJPM_CJC_WRAPPER\n', { mode: 0o755 });
+    assert.doesNotThrow(() => requireCjpmCliOverrides(cjpm, env));
   });
 
 test('only the hosted Windows cache restore gets a temporary scanning exclusion', () => {

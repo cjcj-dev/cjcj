@@ -13,12 +13,18 @@ import {CROSS_STD_UPLOAD_SLOTS, computeReleasePlan, crossStdJobs, formatGithubOu
 import {CORE_HOSTS, CROSS_STD_BUILDS, DARWIN_X64_CORE_HOST, EXTRAS_HOSTS} from '../../build/ci/config.mjs';
 import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
 import {isWasmStdxPackTarget} from '../../build/package/layout.mjs';
-import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
+import {buildWindowsCompilerOverrideLinkOption} from '../../build/compiler/windows.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-release-plan-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   return dir;
+}
+
+// Every supported cjpm lists these flags; build-compiler refuses one that does not.
+function putCjpm(file) {
+  put(file, '#!/bin/sh\necho "--opt-level --override-compile-option --override-link-option"\n');
+  fs.chmodSync(file, 0o755);
 }
 
 function put(file, content = 'fixture') {
@@ -221,7 +227,7 @@ test('parsePlatforms and parseResume reject invalid inputs cleanly', () => {
   assert.throws(() => parseResume('core=1,core=2'), /duplicate resume key/);
 });
 
-test('build-compiler rejects --incremental on stage1 and clears release/bin before incremental stage3', t => {
+test('build-compiler rejects --incremental on stage1 and keeps the cached target directory for incremental stage3', t => {
   if (process.platform !== 'linux') return;
   const dir = fixture(t);
   const bad = spawnSync(process.execPath, [
@@ -252,7 +258,7 @@ test('build-compiler rejects --incremental on stage1 and clears release/bin befo
   put(path.join(parent, 'tools/bin/chir-dis'), 'bin');
   put(path.join(host, 'LICENSE'), 'lic');
   put(path.join(host, 'Open_Source_Software_Notice.docx'), 'oss');
-  put(path.join(host, 'tools/bin/cjpm'), 'cjpm');
+  putCjpm(path.join(host, 'tools/bin/cjpm'));
   put(path.join(nat, 'third_party/llvm/lib/libLLVM.so.23.1'), 'llvm');
   put(path.join(nat, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o'), 'shim');
   put(path.join(nat, 'third_party/flatbuffers/bin/flatc'), 'flatc');
@@ -261,7 +267,7 @@ test('build-compiler rejects --incremental on stage1 and clears release/bin befo
   put(path.join(std, stdArchive), 'std');
   const sourceEpoch = 1700000000;
   fs.utimesSync(path.join(std, stdArchive), sourceEpoch, sourceEpoch);
-  // Pre-seed stale binary in target/release/bin to verify build-compiler deletes it before cjpm runs!
+  // cjpm --incremental decides what to relink, so build-compiler leaves target/release alone.
   put(path.join(target, 'release/bin/cjc'), 'stale-cjc');
   put(path.join(target, 'release/basic@cjcj/basic@cjcj.cjo'), 'cached-cjo');
 
@@ -301,7 +307,7 @@ cp.spawnSync = (cmd, args, opts = {}) => {
   ], {cwd: dir, encoding: 'utf8', env: { ...process.env, CJCJ_CACHE_SOURCE_EPOCH: String(sourceEpoch) }});
   assert.equal(child.status, 0, child.stderr);
   const info = JSON.parse(fs.readFileSync(log, 'utf8'));
-  assert.equal(info.staleBinExists, false, 'stale release/bin/cjc must be deleted before cjpm --incremental');
+  assert.equal(info.staleBinExists, true, 'the previous release/bin/cjc must remain for cjpm --incremental');
   assert.equal(info.cachedCjoExists, true, 'cached package cjo must remain intact for cjpm --incremental');
   // The version is compiled into runtime_shim/cjc_runtime_config.o; Version.cj stays untouched
   // (content and mtime), so a VERSION bump never invalidates incremental package state.
@@ -313,7 +319,7 @@ cp.spawnSync = (cmd, args, opts = {}) => {
   assert.ok(info.args.includes('--incremental'), 'cjpm must receive --incremental');
 });
 
-test('withWindowsCompilerLinks uses fixed .native-link response path and cleans up', async t => {
+test('the Windows link override uses the fixed .native-link response path', async t => {
   const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'win sdk'), mingw = path.join(dir, 'mingw');
   put(path.join(src, 'cjpm.toml'), '[workspace]\nmembers = ["packages/cjc"]\n');
   put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "runtime_shim/cjselfhost_llvmshim.o"\n[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-23.1.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-23.1.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
@@ -322,13 +328,9 @@ test('withWindowsCompilerLinks uses fixed .native-link response path and cleans 
   put(path.join(mingw, 'x86_64-w64-mingw32/lib/libc++.dll.a'), 'cxx');
   put(path.join(mingw, 'x86_64-w64-mingw32/lib/libunwind.dll.a'), 'unwind');
 
-  let seenToml = '';
-  const changes = await withWindowsCompilerLinks(src, sdk, mingw, () => {
-    seenToml = fs.readFileSync(path.join(src, '.native-link/packages/cjc/cjpm.toml'), 'utf8');
-  });
-  assert.equal(changes['packages/cjc/cjpm.toml'].rsp, '.native-link/cjc.rsp');
-  assert.match(seenToml, /link-option = "--stack=0x4000000 @\.native-link\/cjc\.rsp"/);
-  assert.equal(fs.existsSync(path.join(src, '.native-link')), false);
+  const link = await buildWindowsCompilerOverrideLinkOption(src, sdk, mingw, path.join(src, '.native-link'));
+  assert.equal(link, 'runtime_shim/cjselfhost_llvmshim.o --stack=0x4000000 @.native-link/cjc.rsp');
+  assert.ok(fs.existsSync(path.join(src, '.native-link/cjc.rsp')));
 });
 
 test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and mingw32 clang++', t => {
@@ -351,7 +353,7 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   }
   put(path.join(parent, 'bin/cjc'), 'linux-cjc');
   put(path.join(parent, 'third_party/flatbuffers/bin/flatc'), 'linux-flatc');
-  put(path.join(linuxHost, 'tools/bin/cjpm'), 'linux-cjpm');
+  putCjpm(path.join(linuxHost, 'tools/bin/cjpm'));
   put(path.join(winHost, 'LICENSE'), 'lic');
   put(path.join(winHost, 'Open_Source_Software_Notice.docx'), 'oss');
   put(path.join(nat, 'third_party/llvm/bin/libLLVM-23.1.dll'), 'llvm');
@@ -418,11 +420,12 @@ cp.spawnSync = (cmd, args, opts) => {
   // CANGJIE_HOME is the Linux SDK, whose passes archive is ELF.
   assert.equal(shim.passes, path.join(nat, passes));
   const cjpm = calls.find(c => c.cmd.endsWith('/tools/bin/cjpm'));
-  const options = JSON.parse(/compile-option = (.*)/.exec(cjpm.workspace)[1]);
-  assert.equal(options, '-O2 --trimpath ' + JSON.stringify(path.join(src, '.native-link')));
-  assert.match(cjpm.manifest, /libLLVM-23\.1\.dll/);
-  assert.match(cjpm.manifest, /libc\+\+\.dll\.a/);
-  assert.match(cjpm.manifest, /libunwind\.dll\.a/);
+  const override = (flag) => cjpm.args[cjpm.args.indexOf(flag) + 1];
+  assert.equal(override('--override-compile-option'), '--trimpath ' + JSON.stringify(src));
+  for (const library of ['libLLVM-23.1.dll', 'libc++.dll.a', 'libunwind.dll.a'])
+    assert.ok(override('--override-link-option').includes(library), library);
+  assert.equal(cjpm.workspace, fs.readFileSync(path.join(src, 'cjpm.toml'), 'utf8'));
+  assert.equal(cjpm.manifest, cjpm.original);
   assert.equal(cjpm.original, fs.readFileSync(path.join(src, 'packages/cjc/cjpm.toml'), 'utf8'));
   assert.ok(cjpm.args.includes('--target') && cjpm.args.includes('x86_64-w64-mingw32'));
   assert.ok(cjpm.args.includes('--incremental'));
@@ -861,7 +864,7 @@ test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supp
   assert.ok(!hostSdkSteps('stdlib-shard').some((s) => /setup\.mjs host-sdk/.test(s.run ?? '')), 'shards never run cjpm');
 
   // The flags a real cjcj-tools cjpm lists. compile-pipeline-parallel is a [profile.build] key, never a CLI flag.
-  const overrides = ['--override-compile-option <value>', '--override-link-option <value>'];
+  const overrides = ['--opt-level <value>', '--override-compile-option <value>', '--override-link-option <value>'];
   const usable = (files, help = `Options: ${overrides.join(' ')}`, exit = 0) => {
     const dir = fixture(t), cwd = path.join(dir, 'repo');
     fs.mkdirSync(cwd);
