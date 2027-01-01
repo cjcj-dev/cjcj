@@ -141,6 +141,13 @@ internal class CompileRequest {
     var flagRelaxedSimd: Bool = true
 }
 
+// The built-in backend replaces std.core by its own runtime helpers and layouts. From -O2 on, the
+// frontend instantiates and inlines std.core bodies that need the real runtime, so it stays at -O0.
+internal func frontendOptLevelArg(req: CompileRequest): String {
+    if (req.backend != "llvm") { return "-O0" }
+    return optLevelArg(req.optLevel) ?? "-O0"
+}
+
 private func optLevelArg(level: String): Option<String> {
     match (level) {
         case "O0" | "-O0" | "0" => "-O0"
@@ -212,7 +219,7 @@ private func browserCompileImpl(requestJson: String): String {
     if (req.flagFp16) { argv.add("--wasm-fp16") }
     if (req.flagTailCall) { argv.add("--wasm-tail-call") }
     if (req.flagRelaxedSimd) { argv.add("--wasm-relaxed-simd") }
-    argv.add(optLevelArg(req.optLevel) ?? "-O0")
+    argv.add(frontendOptLevelArg(req))
     let outModeArg = req.outputType
     argv.add("--output-type=" + outModeArg)
     argv.add("-j1")

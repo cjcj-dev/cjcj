@@ -156,6 +156,18 @@ class BrowserCompilerTest {
     }
 
     @TestCase
+    func BuiltinBackendKeepsTheFrontendAtO0(): Unit {
+        for (level in ["O0", "O2", "O3"]) {
+            let fast = parseCompileRequest("{\"files\":[],\"optLevel\":\"${level}\"}")
+            @Expect(fast.parseError.isNone(), true)
+            @Expect(frontendOptLevelArg(fast), "-O0")
+            let llvm = parseCompileRequest("{\"files\":[],\"optLevel\":\"${level}\",\"backend\":\"llvm\"}")
+            @Expect(llvm.parseError.isNone(), true)
+            @Expect(frontendOptLevelArg(llvm), "-" + level)
+        }
+    }
+
+    @TestCase
     func WellFormedRequestKeepsEveryField(): Unit {
         let req = parseCompileRequest(#" {"files": [ {"path":"a.cj","extra":[1,{"k":null}],"content":"x\ty"}, 7 ],
             "entry":"e","optLevel":"O2","backend":null,"unknown":{"a":[],"b":{}},
