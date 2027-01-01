@@ -45,13 +45,14 @@ public class ArenaCallGraph {
     }
 
     private func BuildDirectEdges(pkg: ChirArenaPackage, jobs: Int64): Unit {
-        let counts = Array<HashMap<FuncId, UInt32>>(min(jobs, directEdges.size), { _ => HashMap<FuncId, UInt32>() })
+        let count = directEdges.size
+        let counts = Array<HashMap<FuncId, UInt32>>(min(jobs, count), { _ => HashMap<FuncId, UInt32>() })
         // Direct edges use only body-local operands and function IDs. CodeGen
         // can request them while it holds the arena's read-only type scope.
         ArenaForEachFunctionWorker(pkg, jobs, { worker =>
             let calls = counts[worker]
+            let seen = Array<FuncId>(count, repeat: ARENA_INVALID_ID)
             { id: FuncId, body: ChirFuncArena =>
-                let seen = HashSet<FuncId>()
                 let outgoing = ArrayList<FuncId>()
                 for (expr in 0..body.ExprCount()) {
                     if (body.IsDeleted(expr)) { continue }
@@ -61,7 +62,10 @@ public class ArenaCallGraph {
                     if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
                     let target = body.ReadValue(value).meta
                     calls[target] = (calls.get(target) ?? 0u32) + 1
-                    if (seen.add(target)) { outgoing.add(target) }
+                    if (seen[Int64(target)] != id) {
+                        seen[Int64(target)] = id
+                        outgoing.add(target)
+                    }
                 }
                 if (!outgoing.isEmpty()) { directEdges[Int64(id)] = Some(outgoing) }
             }
@@ -220,7 +224,7 @@ public class ArenaOptEffectMap {
             }
             i++
         }
-        pending.remove(at: 0)
-        return pending.toArray()
+        if (pending.size <= 1) { return Array<FuncId>() }
+        return Array<FuncId>(pending.size - 1, { idx => pending[idx + 1] })
     }
 }

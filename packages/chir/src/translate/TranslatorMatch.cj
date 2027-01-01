@@ -443,10 +443,8 @@ extend Translator {
         return (CurrentBlock(), trueBlock)
     }
 
-    private func DispatchingPattern(queue: ArrayList<(AstPattern, IrVal)>, finalMatchedBlock: BlockId,
-        nextConditionBlock: BlockId, originLoc: DebugLocation): Option<IrVal> {
-        let (pattern, value) = queue[0]
-        queue.remove(at: 0)
+    private func DispatchingPattern(pattern: AstPattern, value: IrVal, queue: ArrayList<(AstPattern, IrVal)>,
+        finalMatchedBlock: BlockId, nextConditionBlock: BlockId, originLoc: DebugLocation): Option<IrVal> {
         if (pattern.astKind == ASTKind.VAR_OR_ENUM_PATTERN) {
             let varOrEnumPattern = (pattern as AstVarOrEnumPattern) ??
                 throw IllegalStateException("faithful AST2CHIR expected var-or-enum pattern")
@@ -490,6 +488,7 @@ extend Translator {
         let trueBlock = CreateBlock()
         let queue = ArrayList<(AstPattern, IrVal)>()
         queue.add((pattern, selectorVal))
+        var head = 0i64
         var newBlock = CreateBlock()
         let patternLoc = if (let Some(matched) <- matchedBlockLoc) { matched } else { TranslateLocation(pattern) }
         if (sourceExpr != SourceExpr.QUEST) {
@@ -498,10 +497,13 @@ extend Translator {
         if (TranslatorAST.IsMatchSource(sourceExpr)) {
             AppendAttrs(emit.body.ReadBlock(CurrentBlock()).value, ArenaAttr(Attribute.MATCH_PATTERN), 0)
         }
-        while (!queue.isEmpty()) {
-            let cond = DispatchingPattern(queue, trueBlock, newBlock, originLoc)
+        while (head < queue.size) {
+            let (curPattern, curValue) = queue[head]
+            head++
+            let cond = DispatchingPattern(curPattern, curValue, queue, trueBlock, newBlock, originLoc)
+            let empty = head >= queue.size
             if (let Some(condValue) <- cond) {
-                let nextBlock = if (queue.isEmpty()) { trueBlock } else { newBlock }
+                let nextBlock = if (empty) { trueBlock } else { newBlock }
                 if (sourceExpr != SourceExpr.QUEST) {
                     SetBlockLocation(nextBlock, patternLoc)
                 }
@@ -510,10 +512,10 @@ extend Translator {
                 }
                 CreateWrappedBranch(sourceExpr, GetDerefedValue(condValue), nextBlock, falseBlock, CurrentBlock())
                 currentBlock = nextBlock
-                if (!queue.isEmpty()) {
+                if (!empty) {
                     newBlock = CreateBlock()
                 }
-            } else if (queue.isEmpty()) {
+            } else if (empty) {
                 if (sourceExpr != SourceExpr.QUEST) {
                     SetBlockLocation(CurrentBlock(), patternLoc)
                 }
@@ -1019,21 +1021,25 @@ extend Translator {
                 queue.add((current.ep.patterns[patternIdx], elementVal))
             }
             var newBlock = CreateBlock()
-            while (!queue.isEmpty()) {
-                let originLoc = if (let Some(ctxExpr) <- current.ep.ctxExpr) {
-                    TranslateLocation(ctxExpr.begin, ctxExpr.end)
-                } else {
-                    TranslateLocation(current.ep)
-                }
-                let cond = DispatchingPattern(queue, trueBlock, newBlock, originLoc)
+            let originLoc = if (let Some(ctxExpr) <- current.ep.ctxExpr) {
+                TranslateLocation(ctxExpr.begin, ctxExpr.end)
+            } else {
+                TranslateLocation(current.ep)
+            }
+            var head = 0i64
+            while (head < queue.size) {
+                let (curPattern, curValue) = queue[head]
+                head++
+                let cond = DispatchingPattern(curPattern, curValue, queue, trueBlock, newBlock, originLoc)
+                let empty = head >= queue.size
                 if (let Some(condValue) <- cond) {
-                    let nextBlock = if (queue.isEmpty()) { trueBlock } else { newBlock }
+                    let nextBlock = if (empty) { trueBlock } else { newBlock }
                     CreateWrappedBranch(patternSourceExpr, condValue, nextBlock, falseBlock, CurrentBlock())
                     currentBlock = nextBlock
-                } else if (queue.isEmpty()) {
+                } else if (empty) {
                     emit.CreateGoTo(trueBlock, CurrentBlock())
                 }
-                if (cond.isSome() && !queue.isEmpty()) {
+                if (cond.isSome() && !empty) {
                     newBlock = CreateBlock()
                 }
             }

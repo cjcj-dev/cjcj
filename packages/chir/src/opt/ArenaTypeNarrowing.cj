@@ -59,6 +59,8 @@ class ArenaTypeNarrowing {
     private let protectedValues: HashSet<ValId>
     private let facts = HashMap<ValId, ArrayList<ArenaObjectFact>>()
     private let staticInfo = HashMap<ChirTypeId, ArrayList<ArenaObjectFact>>()
+    private let subtypeCache = HashMap<UInt64, Bool>()
+    private let rootedCache = HashMap<ChirTypeId, Bool>()
     private var changed = 0i64
 
     private init(body: ChirFuncArena, truth: ArenaTruthConstants, hierarchy: Bool) {
@@ -120,11 +122,6 @@ class ArenaTypeNarrowing {
         if (known.size < FACTS_PER_OBJECT) { known.add(fact) }
     }
 
-    private func Known(object: ValId, block: BlockId): Iterable<ArenaObjectFact> {
-        let known = facts.get(object) ?? ArrayList<ArenaObjectFact>()
-        return known.iterator().filter({ fact => tree.Dominates(fact.block, block) })
-    }
-
     // Reusing a value may not make a nested group capture something new.
     private func LocalTo(value: ValId, block: BlockId): Bool {
         let group = body.ReadBlock(block).group
@@ -155,8 +152,9 @@ class ArenaTypeNarrowing {
             view = row.op0
         } else if (body.ReadValue(object).typeId == ty && LocalTo(object, block)) {
             view = object
-        } else {
-            for (fact in Known(object, block)) {
+        } else if (let Some(known) <- facts.get(object)) {
+            for (fact in known) {
+                if (!tree.Dominates(fact.block, block)) { continue }
                 match (fact.kind) {
                     case ViewFact => if (body.ReadValue(fact.value).typeId == ty) { view = fact.value }
                     case _ => ()
@@ -177,18 +175,22 @@ class ArenaTypeNarrowing {
         var answer: Option<Bool> = None
         var earlier = ARENA_INVALID_ID
         if (ArenaObjectReference(types, body.ReadValue(row.op0).typeId)) {
-            for (view in [row.op0, object]) {
-                if (answer.isNone()) { answer = Decide(types.TypeArgument(body.ReadValue(view).typeId, 0), target) }
+            answer = Decide(types.TypeArgument(body.ReadValue(row.op0).typeId, 0), target)
+            if (answer.isNone() && object != row.op0) {
+                answer = Decide(types.TypeArgument(body.ReadValue(object).typeId, 0), target)
             }
             if (answer.isNone()) { answer = DecideExact(object, target) }
         }
-        for (fact in Known(object, block)) {
-            if (answer.isSome()) { break }
-            match (fact.kind) {
-                case ViewFact | IsFact => answer = Decide(fact.typeId, target)
-                case IsNotFact => if (Subtype(target, fact.typeId)) { answer = Some(false) }
-                case TestFact => if (fact.typeId == target) { earlier = fact.value }
-                case InfoFact => ()
+        if (answer.isNone() && let Some(known) <- facts.get(object)) {
+            for (fact in known) {
+                if (!tree.Dominates(fact.block, block)) { continue }
+                match (fact.kind) {
+                    case ViewFact | IsFact => answer = Decide(fact.typeId, target)
+                    case IsNotFact => if (Subtype(target, fact.typeId)) { answer = Some(false) }
+                    case TestFact => if (fact.typeId == target) { earlier = fact.value }
+                    case InfoFact => ()
+                }
+                if (answer.isSome()) { break }
             }
         }
         if (let Some(known) <- answer) {
@@ -209,10 +211,13 @@ class ArenaTypeNarrowing {
         let object = ArenaObjectRoot(body, row.op0)
         // Static dispatch reads TypeInfo as Unit, guards read it as a pointer.
         let ty = body.ReadValue(row.result).typeId
-        for (fact in Known(object, block)) {
-            match (fact.kind) {
-                case InfoFact => if (fact.typeId == ty && Reuse(expr, fact.value)) { return }
-                case _ => ()
+        if (let Some(known) <- facts.get(object)) {
+            for (fact in known) {
+                if (!tree.Dominates(fact.block, block)) { continue }
+                match (fact.kind) {
+                    case InfoFact => if (fact.typeId == ty && Reuse(expr, fact.value)) { return }
+                    case _ => ()
+                }
             }
         }
         Add(object, ArenaObjectFact(InfoFact, ty, row.result, block))
@@ -294,21 +299,26 @@ class ArenaTypeNarrowing {
         if (child == parent) { return true }
         if (!hierarchy || !ArenaOptKind(types, child, TypeKind.TYPE_CLASS) ||
             !ArenaOptKind(types, parent, TypeKind.TYPE_CLASS)) { return false }
+        let key = (UInt64(child) << 32) | UInt64(parent)
+        if (let Some(cached) <- subtypeCache.get(key)) { return cached }
+        var found = false
         let seen = HashSet<ChirTypeId>([child])
         let work = ArrayList<ChirTypeId>([child])
         while (!work.isEmpty()) {
             let id = types.ReadType(work.remove(at: work.size - 1)).defId
             if (id == ARENA_INVALID_ID) { continue }
             let def = types.ReadDefinition(id)
-            if (def.superClass == parent) { return true }
+            if (def.superClass == parent) { found = true; break }
             if (def.superClass != ARENA_INVALID_ID && seen.add(def.superClass)) { work.add(def.superClass) }
             for (i in 0..def.parents.len) {
                 let base = types.DeclarationIdAt(def.parents, i)
-                if (base == parent) { return true }
+                if (base == parent) { found = true; break }
                 if (seen.add(base)) { work.add(base) }
             }
+            if (found) { break }
         }
-        return false
+        subtypeCache[key] = found
+        return found
     }
 
     // Superclass chain by definition, ignoring type arguments.
@@ -327,16 +337,20 @@ class ArenaTypeNarrowing {
 
     // An incompletely imported chain proves nothing about unrelated classes.
     private func RootedAtObject(ty: ChirTypeId): Bool {
+        if (let Some(cached) <- rootedCache.get(ty)) { return cached }
         var id = types.ReadType(ty).defId
+        var rooted = false
         for (_ in 0..SUPERCLASS_LIMIT) {
-            if (id == ARENA_INVALID_ID) { return false }
+            if (id == ARENA_INVALID_ID) { break }
             let def = types.ReadDefinition(id)
             if (def.superClass == ARENA_INVALID_ID) {
-                return def.sourceName != ARENA_INVALID_ID && def.packageName != ARENA_INVALID_ID &&
+                rooted = def.sourceName != ARENA_INVALID_ID && def.packageName != ARENA_INVALID_ID &&
                     types.ReadString(def.sourceName) == "Object" && types.ReadString(def.packageName) == "std.core"
+                break
             }
             id = types.ReadType(def.superClass).defId
         }
-        return false
+        rootedCache[ty] = rooted
+        return rooted
     }
 }
