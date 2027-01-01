@@ -23,12 +23,17 @@ public func VerifyModule(module: LLVMModuleHandle,
     if (module.raw.isNull()) {
         return LLVMModuleVerifyResult(false, message: "cannot verify null LLVM module")
     }
-    var result = LLVMModuleVerifyResult(false, message: "failed to verify LLVM module")
+    var result = LLVMModuleVerifyResult(false, message: "LLVM module verification failed")
     try (outMessage = LibC.malloc<CString>().asResource()) {
         unsafe { outMessage.value.write(CString(CPointer<UInt8>())) }
         let status = unsafe { LLVMVerifyModule(module.raw, LLVMVerifierFailureActionValue(action), outMessage.value) }
         let message = LLVMConsumeMessage(unsafe { outMessage.value.read() })
-        result = LLVMModuleVerifyResult(status == 0, message: message)
+        if (status == 0) {
+            result = LLVMModuleVerifyResult(true, message: message)
+        } else {
+            let detail = if (message.isEmpty()) { "LLVM module verification failed" } else { message }
+            result = LLVMModuleVerifyResult(false, message: detail)
+        }
     }
     return result
 }

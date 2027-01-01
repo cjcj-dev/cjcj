@@ -92,12 +92,24 @@ unsafe func LLVMWriteBitcodeToMemoryBuffer(module: LLVMModuleRef): LLVMMemoryBuf
 
 @When[os == "JS"]
 unsafe func LLVMVerifyModule(module: LLVMModuleRef, action: Int32, outMessage: CPointer<CString>): Int32 {
-    if (!outMessage.isNull()) { outMessage.write(LibC.mallocCString("")) }
+    let result = VerifyTextModuleByHandle(module.toUIntNative())
+    if (!outMessage.isNull()) {
+        outMessage.write(LibC.mallocCString(result.message))
+    }
+    if (!result.ok) {
+        DispatchTextVerifyFailure(action, result.message)
+        return 1i32
+    }
     return 0i32
 }
 
 @When[os == "JS"]
 unsafe func LLVMVerifyFunction(fn: LLVMValueRef, action: Int32): Int32 {
+    let result = VerifyTextFunctionByHandle(fn.toUIntNative())
+    if (!result.ok) {
+        DispatchTextVerifyFailure(action, result.message)
+        return 1i32
+    }
     return 0i32
 }
 
