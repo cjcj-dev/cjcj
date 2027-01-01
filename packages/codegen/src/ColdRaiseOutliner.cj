@@ -750,7 +750,7 @@ private func ColdRaiseFunctionType(context: LLVMContextRef, params: ArrayList<LL
 
 private func StripColdRaiseHelperDebugInfo(cgMod: CGModule, helper: LLVMValueRef): Unit {
     if (!unsafe { LLVMGetSubprogram(helper) }.isNull()) {
-        // LLVM implements setSubprogram(nullptr) as removing MD_dbg; its C setter requires a nonnull DISubprogram.
+        // Remove dbg directly because LLVM's C setter requires a nonnull DISubprogram.
         LLVMEraseGlobalMetadata(cgMod.GetLLVMContext(), helper, "dbg")
     }
     var bb = unsafe { LLVMGetFirstBasicBlock(helper) }

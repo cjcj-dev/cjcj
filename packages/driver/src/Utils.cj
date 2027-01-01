@@ -31,13 +31,11 @@ public func SplitString(value: String, delimiter: String): Array<String> {
 
 public func JoinStrings(values: ArrayList<String>, delimiter: String): String {
     let builder = StringBuilder()
-    var idx: Int64 = 0
-    while (idx < values.size) {
+    for (idx in 0..values.size) {
         if (idx > 0) {
             builder.append(delimiter)
         }
         builder.append(values[idx])
-        idx++
     }
     return builder.toString()
 }

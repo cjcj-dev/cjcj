@@ -78,7 +78,7 @@ public class InvalidType <: Type {
 }
 
 public class RefType <: Type {
-    private var storedRef: Reference = Reference()
+    private var storedRef: Reference
     public mut prop ref: Reference {
         get() { return storedRef }
         set(value) {
@@ -133,21 +133,22 @@ public class RefType <: Type {
 
     public init() {
         super(ASTKind.REF_TYPE)
+        storedRef = Reference()
         storedRef.SetOwner(this)
     }
 
     public init(id: SrcIdentifier) {
         super(ASTKind.REF_TYPE)
+        storedRef = Reference(id)
         storedRef.SetOwner(this)
-        ref = Reference(id)
         begin = id.Begin()
         end = id.End()
     }
 
     public init(name: String) {
         super(ASTKind.REF_TYPE)
+        storedRef = Reference(name)
         storedRef.SetOwner(this)
-        ref = Reference(name)
     }
 
     public override func Clear(): Unit {

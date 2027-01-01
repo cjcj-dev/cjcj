@@ -26,14 +26,12 @@ func StripPartitionPrefix(fileName: String): String {
 private func GetElementFromOrderVector(
     orderVector: ArrayList<OrderedInput>, name: String
 ): Option<OrderedInput> {
-    var index: Int64 = 0
-    while (index < orderVector.size) {
+    for (index in 0..orderVector.size) {
         let item = orderVector[index]
         if (item.value == name) {
             orderVector.remove(at: index)
             return Some(item)
         }
-        index++
     }
     return None
 }
@@ -455,8 +453,7 @@ public open class ToolChain {
     }
 
     protected func GetOutputFileInfo(objFiles: ArrayList<TempFileInfo>): TempFileInfo {
-        // Faithful port of C++ ToolChain::GetOutputFileInfo (src/Driver/Toolchains/ToolChain.cpp:271-280):
-        // a macro-definition package links to a 'lib-macro_<pkg>' dynamic library (O_MACRO), which the
+        // A macro-definition package links to a 'lib-macro_<pkg>' dynamic library (O_MACRO), which the
         // macro evaluator dlopens by that exact name; it must not be named like an ordinary 'lib<pkg>'
         // shared library. --compile-macro sets outputMode = SHARED_LIB, so this case must win over it.
         let kind = if (driverOptions.compileMacroPackage) {

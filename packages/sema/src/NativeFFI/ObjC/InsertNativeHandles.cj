@@ -4,7 +4,6 @@ import cjcj::ast.*
 import cjcj::sema.NativeFFI.BodyOf
 import cjcj::utils.CJC_ABORT
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertNativeHandleGetterDecl.cpp:20-90.
 public class InsertNativeHandleGetterDecl <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {
@@ -24,7 +23,6 @@ public class InsertNativeHandleGetterDecl <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertFinalizer.cpp:21-94.
 public class InsertFinalizer <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {
@@ -43,7 +41,6 @@ public class InsertFinalizer <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertNativeHandleGetterBody.cpp:22-83.
 public class InsertNativeHandleGetterBody <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {
@@ -64,7 +61,6 @@ public class InsertNativeHandleGetterBody <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertNativeHandleField.cpp:19-72.
 public class InsertNativeHandleField <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {

@@ -9,6 +9,9 @@ import cjcj::ast.Walker
 import cjcj::option.IsUnsafeBackend as OptionIsUnsafeBackend
 import cjcj::utils.CJC_ASSERT
 
+private let CONTEXTUAL_KEYWORDS = GetContextualKeyword()
+private let NAMED_ARG_COLON = [TokenKind.COLON]
+
 public func GetTypeFirst(): Array<TokenKind> {
     return [TokenKind.INT8, TokenKind.INT16, TokenKind.INT32, TokenKind.INT64, TokenKind.INTNATIVE,
         TokenKind.UINT8, TokenKind.UINT16, TokenKind.UINT32, TokenKind.UINT64, TokenKind.UINTNATIVE,
@@ -42,10 +45,7 @@ func GetMemberAccessEndPos(memberAccess: MemberAccess): Unit {
 
 extend Parser {
     func SeeingNamedFuncArgs(): Bool {
-        if (SeeingContextualKeyword() || Seeing(TokenKind.IDENTIFIER)) {
-            return lexer.Seeing([TokenKind.COLON], skipNewline: true)
-        }
-        return false
+        return SeeingIdentifierLike() && lexer.Seeing(NAMED_ARG_COLON, skipNewline: true)
     }
 
     func LookupExprsFollowedCommas(ek: ExprKind): Option<(TokenKind, TokenKind)> {
@@ -84,7 +84,6 @@ extend Parser {
         } while (!Seeing(end))
     }
 
-    // C++: Parse/ParserUtils.cpp:303-314 ParserImpl::ParseZeroOrMoreSepTrailing.
     func ParseZeroOrMoreSepTrailing(
         storeSeparator: (Position) -> Unit,
         parseElement: () -> Unit,
@@ -101,7 +100,6 @@ extend Parser {
         }
     }
 
-    // C++: Parse/ParserUtils.cpp:279-288 ParserImpl::ParseOneOrMoreWithSeparator.
     func ParseOneOrMoreWithSeparator(
         separator: TokenKind,
         storeSeparator: (Position) -> Unit,
@@ -256,7 +254,6 @@ extend Parser {
         return true
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParserUtils.cpp:331-337
     func SpreadAttrAndConsume(source: Node, target: Node, kinds: Array<TokenKind>): Unit {
         if (source.TestAttr(Attribute.IS_BROKEN)) {
             target.EnableAttr(Attribute.IS_BROKEN)
@@ -334,8 +331,7 @@ extend Parser {
             return false
         }
         var previous = PeekView()
-        var index: Int64 = 1
-        while (index < kinds.size) {
+        for (index in 1..kinds.size) {
             let token = ahead[index - 1]
             if (token.kind != kinds[index]) {
                 return false
@@ -344,7 +340,6 @@ extend Parser {
                 return false
             }
             previous = token
-            index++
         }
         return true
     }
@@ -357,20 +352,16 @@ extend Parser {
         if (ahead.size < cmb.size) {
             return false
         }
-        var index: Int64 = 0
-        while (index < cmb.size) {
+        for (index in 0..cmb.size) {
             if (ahead[index].kind != cmb[index]) {
                 return false
             }
-            index++
         }
-        index = 1
-        while (index < cmb.size) {
+        for (index in 1..cmb.size) {
             if (ahead[index].Begin().line != ahead[index - 1].Begin().line ||
                 ahead[index].Begin().column != ahead[index - 1].Begin().column + 1) {
                 return false
             }
-            index++
         }
         return true
     }
@@ -379,10 +370,8 @@ extend Parser {
         if (!SeeingCombinator(kinds)) {
             return false
         }
-        var index: Int64 = 0
-        while (index < kinds.size) {
+        for (_ in 0..kinds.size) {
             Next()
-            index++
         }
         return true
     }
@@ -412,12 +401,7 @@ extend Parser {
     }
 
     func SeeingContextualKeyword(): Bool {
-        for (kind in GetContextualKeyword()) {
-            if (Seeing(kind)) {
-                return true
-            }
-        }
-        return false
+        return CONTEXTUAL_KEYWORDS.contains(PeekView().kind)
     }
 
     func SeeingKeywordAndOperater(): Bool {
@@ -543,15 +527,7 @@ extend Parser {
     }
 
     func IsIdentifierOrContextualKeyword(kind: TokenKind): Bool {
-        if (kind == TokenKind.IDENTIFIER) {
-            return true
-        }
-        for (contextual in GetContextualKeyword()) {
-            if (kind == contextual) {
-                return true
-            }
-        }
-        return false
+        return kind == TokenKind.IDENTIFIER || CONTEXTUAL_KEYWORDS.contains(kind)
     }
 
     func IsPackageIdentifierOrContextualKeyword(kind: TokenKind): Bool {
@@ -563,12 +539,9 @@ extend Parser {
     }
 
     func SkipKeyWordIdentifier(): Bool {
-        for (kind in GetContextualKeyword()) {
-            if (Skip(kind)) {
-                return true
-            }
-        }
-        return false
+        if (!SeeingContextualKeyword()) { return false }
+        Next()
+        return true
     }
 
     func SeeingIdentifierAndTargetOp(tokenKinds: Array<TokenKind>): Bool {
@@ -636,7 +609,6 @@ extend Parser {
         return true
     }
 
-    // C++: Parse/ParserUtils.cpp:734-765 ParserImpl::SeeingInvaildOperaterInLambdaExpr.
     func SeeingInvaildOperaterInLambdaExpr(): Bool {
         let tokenKinds = [TokenKind.COMMA, TokenKind.COLON, TokenKind.DOUBLE_ARROW]
         if (SeeingIdentifierLike()) {
@@ -670,14 +642,12 @@ extend Parser {
         return false
     }
 
-    // C++: Parse/ParserUtils.cpp:767-779 ParserImpl::SeeingAnnotationTrailingClosure.
-    func SeeingAnnotationTrailingClosure(tokenKinds: Array<TokenKind>): Bool {
-        if (!SeeingAny([TokenKind.AT, TokenKind.AT_EXCL])) {
+    func SeeingAnnotationTrailingClosure(): Bool {
+        if (!Seeing(TokenKind.AT) && !Seeing(TokenKind.AT_EXCL)) {
             return false
         }
-        let tokens = lexer.LookAheadViewsSkipNL(tokenKinds.size + 1)
-        let contextual = GetContextualKeyword()
-        if (tokens[0].kind == TokenKind.IDENTIFIER || contextual.contains(tokens[0].kind)) {
+        let tokens = lexer.LookAheadViewsSkipNL(2)
+        if (IsIdentifierOrContextualKeyword(tokens[0].kind)) {
             return tokens[tokens.size - 1].kind == TokenKind.LSQUARE
         }
         return false
@@ -779,7 +749,6 @@ extend Parser {
         return generic
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1774-1822
     func ParseGenericParamDecl(): GenericParamDecl {
         let ret = GenericParamDecl()
         try (cs = ChainScope(this, ret)) {
@@ -791,7 +760,6 @@ extend Parser {
         return ret
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1785-1822
     func ParseGeneric(): Generic {
         CJC_ASSERT(lastView.kind == TokenKind.LT)
         let ret = Generic()
@@ -815,8 +783,7 @@ extend Parser {
                         TryConsumeUntilAny([TokenKind.COMMA, TokenKind.GT])
                         ret.EnableAttr(Attribute.IS_BROKEN)
                     }
-                    // C++ Next resets lookahead to SENTINEL (ParserUtils.cpp:126), so the
-                    // lookView.kind != GT guard at ParseDecl.cpp:1809 is true after a parsed parameter.
+                    // Next resets lookahead after a parsed parameter.
                     if (let Some(genericParam) <- genericParamDecl) {
                         ret.typeParameters.add(genericParam)
                     }

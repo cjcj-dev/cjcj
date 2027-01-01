@@ -69,7 +69,6 @@ extend Parser {
     func ParseAnnotationLambdaExpr(isTailClosure: Bool): LambdaExpr {
         let annos = ArrayList<Annotation>()
         ParseAnnotations(annos)
-        // C++ ParseAtom.cpp:1427-1432 ParseAnnotationLambdaExpr.
         Next()
         let expr = if (isTailClosure) { ParseLambdaExprWithTrailingClosure() } else { ParseLambdaExpr() }
         for (anno in annos) {
@@ -516,8 +515,7 @@ extend Parser {
             let lexerForExpr = Lexer(strPart.begin.fileID, strPart.value, basicDiag, sourceManager, strPart.begin)
             let tokens = lexerForExpr.GetTokens()
             CJC_ASSERT(!tokens.isEmpty())
-            var index: Int64 = 2
-            while (index < tokens.size - 1) {
+            for (index in 2..(tokens.size - 1)) {
                 var token = tokens[index]
                 if (token.kind != TokenKind.COMMENT) {
                     var begin = token.Begin()
@@ -525,7 +523,6 @@ extend Parser {
                     token.SetValuePos(token.Value(), begin, token.End())
                     invocation.macroCallDiagInfo.originPosMap.put(token.Begin(), begin)
                 }
-                index++
             }
         }
     }
@@ -576,7 +573,6 @@ extend Parser {
         return ParseNodesImpl(None, Some(scope), currentMacroCall, modifiers, annos)
     }
 
-    // Mirrors ParseMacro.cpp:57-125; split only to represent C++'s std::variant<ScopeKind, ExprKind>.
     private func ParseNodesImpl(
         scopeKind: Option<ScopeKind>,
         exprKind: Option<ExprKind>,

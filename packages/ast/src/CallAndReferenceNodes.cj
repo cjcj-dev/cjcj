@@ -670,7 +670,7 @@ public class MemberAccess <: NameReferenceExpr {
 }
 
 public class RefExpr <: NameReferenceExpr {
-    private var storedRef: Reference = Reference()
+    private var storedRef: Reference
     public mut prop ref: Reference {
         get() { return storedRef }
         set(value) {
@@ -695,13 +695,14 @@ public class RefExpr <: NameReferenceExpr {
 
     public init() {
         super(ASTKind.REF_EXPR)
+        storedRef = Reference()
         storedRef.SetOwner(this)
     }
 
     public init(identifier: SrcIdentifier) {
         super(ASTKind.REF_EXPR)
+        storedRef = Reference(identifier)
         storedRef.SetOwner(this)
-        ref.identifier = identifier
         if (!identifier.IsRaw()) {
             isThis = identifier == "this"
             isSuper = identifier == "super"

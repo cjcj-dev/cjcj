@@ -240,7 +240,6 @@ extend GlobalOptions {
             emitOptionDiag(BasicDiagKindRefactor.driver_require_package_directory)
             return false
         }
-        // C++ src/Option/Option.cpp:894-908 (dev_perf ancestor 18da0bfb).
         if (compilePackage && packagePaths.size > 1) {
             let seenPaths = HashSet<String>()
             for (packagePath in packagePaths) {

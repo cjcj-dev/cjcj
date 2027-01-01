@@ -6,7 +6,6 @@ import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{BodyOf, CreateType, CreateUnitType, TyOf, WithinFile}
 import cjcj::utils.{CJC_ASSERT, NATIVE_HANDLE_IDENT, REGISTRY_ID_IDENT}
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:37.
 private let VALUE_IDENT: String = "value"
 
 extend ASTFactory {
@@ -34,7 +33,6 @@ extend ASTFactory {
         wrapper
     }
 
-    // Upstream a51ced71 ASTFactory.cpp:670-907: ObjC wrappers reconstruct the impl receiver.
     public func CreateGetterWrapper(pd: PropDecl, impl: ClassDecl): FuncDecl {
         let wrapperParamList = FuncParamList()
         let wrapperParams = wrapperParamList.params

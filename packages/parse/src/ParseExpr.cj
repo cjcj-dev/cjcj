@@ -15,6 +15,12 @@ import cjcj::utils.IF_AVAILABLE
 // Precedence-only operators have a zero position and empty spelling.
 let INITIAL_DOT = TokenStream("", 0).synthetic(TokenKind.DOT, "", INVALID_POSITION, INVALID_POSITION)
 private let INITIAL_RANGE = TokenStream("", 0).synthetic(TokenKind.RANGEOP, "", INVALID_POSITION, INVALID_POSITION)
+private let MINUS_NEWLINE = [TokenKind.SUB, TokenKind.NL]
+private let NOT_NEWLINE = [TokenKind.NOT, TokenKind.NL]
+private let OPTIONAL_DOT = [TokenKind.QUEST, TokenKind.DOT]
+private let OPTIONAL_CALL = [TokenKind.QUEST, TokenKind.LPAREN]
+private let OPTIONAL_INDEX = [TokenKind.QUEST, TokenKind.LSQUARE]
+private let OPTIONAL_CLOSURE = [TokenKind.QUEST, TokenKind.LCURL]
 
 private let G_NO_NEED_SEMI_EXPR_LIST: Array<ASTKind> = [
     ASTKind.THROW_EXPR, ASTKind.RETURN_EXPR, ASTKind.ASSIGN_EXPR, ASTKind.UNARY_EXPR, ASTKind.SPAWN_EXPR,
@@ -180,8 +186,7 @@ extend Parser {
     }
 
     func ParseUnaryExpr(ek: ExprKind): Expr {
-        if (Seeing([TokenKind.SUB, TokenKind.NL], skipNewline: false) ||
-            Seeing([TokenKind.NOT, TokenKind.NL], skipNewline: false)) {
+        if (Seeing(MINUS_NEWLINE, skipNewline: false) || Seeing(NOT_NEWLINE, skipNewline: false)) {
             DiagExpectedNoNewLine()
             return InvalidExpr(PeekView().Begin())
         }
@@ -438,7 +443,7 @@ extend Parser {
 
     private func ParseIncOrDec(baseExpr: Expr): Expr {
         var base = baseExpr
-        while (SeeingAny([TokenKind.INCR, TokenKind.DECR]) && !newlineSkipped) {
+        while ((Seeing(TokenKind.INCR) || Seeing(TokenKind.DECR)) && !newlineSkipped) {
             let validSuffix = [ASTKind.REF_EXPR, ASTKind.MEMBER_ACCESS, ASTKind.SUBSCRIPT_EXPR]
             if (!validSuffix.contains(base.astKind) && !base.TestAttr(Attribute.HAS_BROKEN) &&
                 !base.TestAttr(Attribute.IS_BROKEN)) {
@@ -486,7 +491,8 @@ extend Parser {
             baseExpr.astKind != ASTKind.ARRAY_EXPR) {
             return false
         }
-        return SeeingAnnotationLambdaExpr() || SeeingAnnotationTrailingClosure([TokenKind.LSQUARE])
+        if (lookView.kind != TokenKind.AT && lookView.kind != TokenKind.AT_EXCL) { return false }
+        return SeeingAnnotationLambdaExpr() || SeeingAnnotationTrailingClosure()
     }
 
     func ParseTrailingClosureExpr(baseExpr: Expr): TrailingClosureExpr {
@@ -514,9 +520,10 @@ extend Parser {
     }
 
     func SeeingOptionalSuffix(): Bool {
-        return Seeing([TokenKind.QUEST, TokenKind.DOT]) || Seeing([TokenKind.QUEST, TokenKind.LPAREN], skipNewline: false) ||
-            Seeing([TokenKind.QUEST, TokenKind.LSQUARE], skipNewline: false) ||
-            Seeing([TokenKind.QUEST, TokenKind.LCURL], skipNewline: false)
+        // When the lexer still owns lookahead, the dot probe can skip a newline.
+        if (lookView.kind != TokenKind.SENTINEL && lookView.kind != TokenKind.QUEST) { return false }
+        return Seeing(OPTIONAL_DOT) || Seeing(OPTIONAL_CALL, skipNewline: false) ||
+            Seeing(OPTIONAL_INDEX, skipNewline: false) || Seeing(OPTIONAL_CLOSURE, skipNewline: false)
     }
 
     func ParseQuestSuffixExpr(expr: Expr): OptionalExpr {

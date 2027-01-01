@@ -1388,14 +1388,12 @@ func VerifyConstValueVector(data: Array<UInt8>, verifier: VerifierTemplate, valu
             if (valueVec.size() != typeVec.size()) {
                 return false
             }
-            var i = 0u32
-            while (i < valueVec.size()) {
+            for (i in 0u32..valueVec.size()) {
                 let elemPos = valueVec.GetOffset(i)
                 let elemType = typeVec.Get(i, 0u8)
                 if (!VerifyConstValue(data, verifier, Some(elemPos), elemType)) {
                     return false
                 }
-                i++
             }
             return true
         case _ => return false

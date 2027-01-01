@@ -4,7 +4,7 @@ import cjcj::ast.*
 import cjcj::basic.{DiagKindRefactor, StringConvertor}
 import std.collection.*
 
-// ModuleFormat.fbs enum LitConstKind (fbs:388-397). Mirrors ASTLoader.cpp LIT_CONST_KIND_RMAP.
+// ModuleFormat.fbs enum LitConstKind (fbs:388-397).
 private func FlatToLitConstKind(value: UInt8): LitConstKind {
     return match (value) {
         case 0u8 => LitConstKind.INTEGER
@@ -35,11 +35,7 @@ extend CjoSignatureMaterializer {
         pendingExprs.add(wire)
     }
 
-    // Generic LoadExpr<Expr> entry: loads the raw expr then applies the C++ dummy-RefExpr wrap when
-    // the loaded node is a Block (ExprLoader.cpp:417-443 — the `if constexpr (!is_same<ExprT,Block>)`
-    // branch creates a COMPILER_ADD RefExpr whose desugarExpr is the Block, so CHIR can generate the
-    // 'goto'). Used for sub-expr operands (default ExprT). For funcBody.body, the un-wrapped Block is
-    // needed, so that call site uses LoadFlatExprRaw + a direct Block cast instead.
+    // Wrap block operands in a synthetic reference for CHIR. Function bodies use LoadFlatExprRaw.
     func LoadFlatExpr(reader: CjoFlatBuffer, exprIndex: UInt32): Option<Expr> {
         let loaded = LoadFlatExprRaw(reader, exprIndex)
         if (let Some(expr) <- loaded) {
@@ -60,8 +56,7 @@ extend CjoSignatureMaterializer {
     }
 
     // Recursive EXPR-load dispatcher. Loads an Expr by its 1-based index from the package allExprs
-    // vector (root field 9, slot 22). Mirrors ExprLoader.cpp LoadExpr (:417-443) + per-kind loaders.
-    // Bounded faithful slice: all expression kinds materialized by C++ ExprLoader.cpp.
+    // vector (root field 9, slot 22).
     // Returns None for INVALID_FORMAT_INDEX (0) and malformed FuncArg/subnode wrapper records only.
     func LoadFlatExprRaw(reader: CjoFlatBuffer, exprIndex: UInt32): Option<Expr> {
         if (exprIndex == 0u32 || flatAllExprs < 0) {
@@ -176,7 +171,6 @@ extend CjoSignatureMaterializer {
             return Some(LoadFlatLambdaExpr(reader, exprTable, exprIndex))
         }
         if (kind == MF_EXPR_KIND_CALL_EXPR) {
-            // Mirrors ExprLoader.cpp:92-115 LoadCallExpr and ExprLoader.cpp:516-531 LoadFuncArg.
             let ce = CallExpr()
             if (!allLoadedExprs.contains(exprIndex)) {
                 RecordExpr(exprIndex, ce)
@@ -191,15 +185,13 @@ extend CjoSignatureMaterializer {
             } else {
                 return None
             }
-            var argIdx: Int64 = 1
             let argCount = reader.VectorLength(operands)
-            while (argIdx < argCount) {
+            for (argIdx in 1..argCount) {
                 if (let Some(arg) <- LoadFlatFuncArg(reader, reader.VectorU32(operands, argIdx))) {
                     ce.args.add(arg)
                 } else {
                     return None
                 }
-                argIdx++
             }
             let desugarArgs = ArrayList<Option<FuncArg>>()
             for (arg in ce.args) {
@@ -249,7 +241,7 @@ extend CjoSignatureMaterializer {
         return Some(LoadFlatInvalidExpr(reader, exprTable, exprIndex))
     }
 
-    // Mirrors ExprLoader.cpp:25-31 LoadInvalidExpr, used when Expr.kind has no registered loader.
+    // Used when Expr.kind has no registered loader.
     private func LoadFlatInvalidExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): InvalidExpr {
         diag.DiagnoseRefactor(DiagKindRefactor.package_unsupported_load, DEFAULT_POSITION,
             arguments: ["expression"])
@@ -261,8 +253,8 @@ extend CjoSignatureMaterializer {
         return invalidExpr
     }
 
-    // Mirrors ExprLoader.cpp:348-358 LoadLambdaExpr: LambdaInfo owns a nested FuncBody and
-    // supportMock restores Attribute.MOCK_SUPPORTED. LoadFuncBody is called with C++ defaults
+    // LambdaInfo owns a nested FuncBody and
+    // supportMock restores Attribute.MOCK_SUPPORTED. LoadFuncBody is called with default arguments
     // (isInline=false, isConst=true), so the lambda body is imported when source is present.
     private func LoadFlatLambdaExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): LambdaExpr {
         let le = LambdaExpr()
@@ -284,7 +276,7 @@ extend CjoSignatureMaterializer {
         return le
     }
 
-    // Mirrors ExprLoader.cpp:33-37 LoadWildcardExpr. WildcardExpr has no extra ExprInfo table.
+    // WildcardExpr has no extra ExprInfo table.
     private func LoadFlatWildcardExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): WildcardExpr {
         let we = WildcardExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -295,7 +287,7 @@ extend CjoSignatureMaterializer {
         return we
     }
 
-    // Mirrors ExprLoader.cpp:39-48 LoadPrimitiveTypeExpr. The serialized Expr.type field points to
+    // The serialized Expr.type field points to
     // the PackageFormat::Type; the type kind is recovered through the same primitive type map used by
     // LoadFlatType.
     private func LoadFlatPrimitiveTypeExpr(reader: CjoFlatBuffer, exprTable: Int64,
@@ -324,7 +316,7 @@ extend CjoSignatureMaterializer {
         return FlatPrimitiveTypeKind(reader.U16Field(typeTable, 4, 1u16)) ?? TypeKind.TYPE_INVALID
     }
 
-    // Mirrors ExprLoader.cpp:58-66 LoadJumpExpr. JumpInfo carries only isBreak.
+    // JumpInfo carries only isBreak.
     private func LoadFlatJumpExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): JumpExpr {
         let je = JumpExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -339,7 +331,7 @@ extend CjoSignatureMaterializer {
         return je
     }
 
-    // Mirrors ExprLoader.cpp:130-138 LoadIncOrDecExpr. Operand 0 is expr; IncOrDecInfo field 0
+    // Operand 0 is expr; IncOrDecInfo field 0
     // (slot 4) is the OperatorKind encoded through OP_KIND_RMAP.
     private func LoadFlatIncOrDecExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): IncOrDecExpr {
         let ide = IncOrDecExpr()
@@ -359,7 +351,7 @@ extend CjoSignatureMaterializer {
         return ide
     }
 
-    // Mirrors ExprLoader.cpp:220-227 LoadTypeConvExpr. Operand 0 is the converted expr.
+    // Operand 0 is the converted expr.
     private func LoadFlatTypeConvExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): TypeConvExpr {
         let tce = TypeConvExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -374,7 +366,7 @@ extend CjoSignatureMaterializer {
         return tce
     }
 
-    // Mirrors ExprLoader.cpp:228-233 LoadThrowExpr. Operand 0 is the thrown expr.
+    // Operand 0 is the thrown expr.
     private func LoadFlatThrowExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ThrowExpr {
         let te = ThrowExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -389,7 +381,7 @@ extend CjoSignatureMaterializer {
         return te
     }
 
-    // Mirrors ExprLoader.cpp:236-241 LoadPerformExpr. Operand 0 is the performed expr.
+    // Operand 0 is the performed expr.
     private func LoadFlatPerformExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): PerformExpr {
         let pe = PerformExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -404,7 +396,6 @@ extend CjoSignatureMaterializer {
         return pe
     }
 
-    // Mirrors ExprLoader.cpp:244-247 LoadResumeExpr, plus optional withExpr/throwingExpr operands.
     private func LoadFlatResumeExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ResumeExpr {
         let re = ResumeExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -431,7 +422,7 @@ extend CjoSignatureMaterializer {
         return re
     }
 
-    // Mirrors ExprLoader.cpp:250-262 LoadSpawnExpr. Operand 0 is the optional thread-context arg;
+    // Operand 0 is the optional thread-context arg;
     // SpawnInfo.future is a local VarDecl FullId.
     private func LoadFlatSpawnExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): SpawnExpr {
         let se = SpawnExpr()
@@ -453,7 +444,7 @@ extend CjoSignatureMaterializer {
         return se
     }
 
-    // Mirrors ExprLoader.cpp:198-208 LoadArrayExpr and ReferenceLoader.cpp:622-630 for optional
+    // Non-VArray constructors may have an optional
     // ArrayInfo.initFunc on non-VArray array constructor expressions.
     private func LoadFlatArrayExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ArrayExpr {
         let ae = ArrayExpr()
@@ -463,13 +454,11 @@ extend CjoSignatureMaterializer {
         CreateAndLoadBasicInfo(reader, exprTable, ae)
         let operands = reader.VectorField(exprTable, 12)
         if (operands >= 0) {
-            var idx: Int64 = 0
             let count = reader.VectorLength(operands)
-            while (idx < count) {
+            for (idx in 0..count) {
                 if (let Some(arg) <- LoadFlatFuncArg(reader, reader.VectorU32(operands, idx))) {
                     ae.args.add(arg)
                 }
-                idx++
             }
         }
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -480,7 +469,7 @@ extend CjoSignatureMaterializer {
         return ae
     }
 
-    // Mirrors ExprLoader.cpp:211-217 LoadPointerExpr. Optional operand 0 is a FuncArg wrapper.
+    // Optional operand 0 is a FuncArg wrapper.
     private func LoadFlatPointerExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): PointerExpr {
         let pe = PointerExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -495,7 +484,7 @@ extend CjoSignatureMaterializer {
         return pe
     }
 
-    // Mirrors ExprLoader.cpp:303-327 LoadTryExpr and ReferenceLoader.cpp:676-682. Operands are
+    // Operands are
     // tryBlock, zero or more catch blocks, then finallyBlock-or-0; TryInfo owns catch patterns and
     // resource VarDecl FullIds (ModuleFormat.fbs:486-489).
     private func LoadFlatTryExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): TryExpr {
@@ -509,15 +498,13 @@ extend CjoSignatureMaterializer {
             if (let Some(tryExpr) <- LoadFlatExprRaw(reader, reader.VectorU32(operands, 0))) {
                 te.tryBlock = tryExpr as Block
             }
-            var operandIdx: Int64 = 1
             let operandCount = reader.VectorLength(operands)
-            while (operandIdx < operandCount - 1) {
+            for (operandIdx in 1..(operandCount - 1)) {
                 if (let Some(catchExpr) <- LoadFlatExprRaw(reader, reader.VectorU32(operands, operandIdx))) {
                     if (let Some(catchBlock) <- (catchExpr as Block)) {
                         te.catchBlocks.add(catchBlock)
                     }
                 }
-                operandIdx++
             }
             let finallyIndex = reader.VectorU32(operands, operandCount - 1)
             if (let Some(finallyExpr) <- LoadFlatExprRaw(reader, finallyIndex)) {
@@ -528,27 +515,23 @@ extend CjoSignatureMaterializer {
         if (infoTable >= 0) {
             let resources = reader.VectorField(infoTable, 4)
             if (resources >= 0) {
-                var resourceIdx: Int64 = 0
                 let resourceCount = reader.VectorLength(resources)
-                while (resourceIdx < resourceCount) {
+                for (resourceIdx in 0..resourceCount) {
                     if (let Some(resourceDecl) <- LoadFlatLocalDeclFromFullId(reader,
                         reader.VectorOffsetElement(resources, resourceIdx))) {
                         if (let Some(varDecl) <- (resourceDecl as VarDecl)) {
                             te.resourceSpec.add(varDecl)
                         }
                     }
-                    resourceIdx++
                 }
             }
             let patterns = reader.VectorField(infoTable, 6)
             if (patterns >= 0) {
-                var patternIdx: Int64 = 0
                 let patternCount = reader.VectorLength(patterns)
-                while (patternIdx < patternCount) {
+                for (patternIdx in 0..patternCount) {
                     if (let Some(pattern) <- LoadFlatPattern(reader, reader.VectorOffsetElement(patterns, patternIdx))) {
                         te.catchPatterns.add(pattern)
                     }
-                    patternIdx++
                 }
             }
             let handlerPatterns = reader.VectorField(infoTable, Int64(MF_TRY_INFO_VT_HANDLER_PATTERNS))
@@ -560,8 +543,7 @@ extend CjoSignatureMaterializer {
             } else {
                 0
             }
-            var handlerIdx: Int64 = 0
-            while (handlerIdx < handlerCount) {
+            for (handlerIdx in 0..handlerCount) {
                 let handler = Handler()
                 if (handlerPatterns >= 0 && handlerIdx < reader.VectorLength(handlerPatterns)) {
                     handler.commandPattern = LoadFlatPattern(reader,
@@ -587,14 +569,13 @@ extend CjoSignatureMaterializer {
                     }
                 }
                 te.handlers.add(handler)
-                handlerIdx++
             }
         }
         te.EnableAttr(Attribute.IMPORTED)
         return te
     }
 
-    // Mirrors ExprLoader.cpp:285-300 LoadIfExpr. Operands are condExpr, thenBody, elseBody; hasElse
+    // Operands are condExpr, thenBody, elseBody; hasElse
     // and isElseIf are recovered from the loaded else node rather than serialized as fields.
     private func LoadFlatIfExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): IfExpr {
         let ie = IfExpr()
@@ -624,8 +605,8 @@ extend CjoSignatureMaterializer {
         return ie
     }
 
-    // Mirrors ExprLoader.cpp:330-337 LoadWhileExpr. Operands are condExpr then body; the body is
-    // loaded raw as Block, matching C++ LoadExpr<Block>.
+    // Operands are condExpr then body; the body is
+    // loaded raw as Block.
     private func LoadFlatWhileExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): WhileExpr {
         let we = WhileExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -643,8 +624,8 @@ extend CjoSignatureMaterializer {
         return we
     }
 
-    // Mirrors ExprLoader.cpp:339-346 LoadDoWhileExpr. Operands are body then condExpr; the body is
-    // loaded raw as Block, matching C++ LoadExpr<Block>.
+    // Operands are body then condExpr; the body is
+    // loaded raw as Block.
     private func LoadFlatDoWhileExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): DoWhileExpr {
         let dwe = DoWhileExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -662,7 +643,7 @@ extend CjoSignatureMaterializer {
         return dwe
     }
 
-    // Mirrors ExprLoader.cpp:383-402 LoadMatchExpr. MatchInfo.matchMode decides whether operands are
+    // MatchInfo.matchMode decides whether operands are
     // selector + MatchCase indexes or MatchCaseOther indexes.
     private func LoadFlatMatchExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): MatchExpr {
         let me = MatchExpr()
@@ -679,26 +660,22 @@ extend CjoSignatureMaterializer {
             if (me.matchMode) {
                 if (reader.VectorLength(operands) >= 1) {
                     me.selector = LoadFlatExpr(reader, reader.VectorU32(operands, 0))
-                    var idx: Int64 = 1
                     let count = reader.VectorLength(operands)
-                    while (idx < count) {
+                    for (idx in 1..count) {
                         if (let Some(matchCase) <- LoadFlatMatchCase(reader, reader.VectorU32(operands, idx))) {
                             if (let Some(selector) <- me.selector) {
                                 matchCase.SetCtxExprForPatterns(selector)
                             }
                             me.matchCases.add(matchCase)
                         }
-                        idx++
                     }
                 }
             } else {
-                var idx: Int64 = 0
                 let count = reader.VectorLength(operands)
-                while (idx < count) {
+                for (idx in 0..count) {
                     if (let Some(matchCase) <- LoadFlatMatchCaseOther(reader, reader.VectorU32(operands, idx))) {
                         me.matchCaseOthers.add(matchCase)
                     }
-                    idx++
                 }
             }
         }
@@ -706,8 +683,7 @@ extend CjoSignatureMaterializer {
         return me
     }
 
-    // Mirrors ExprLoader.cpp:445-458 LoadMatchCase plus ReferenceLoader.cpp:732-743: this loader
-    // restores the wrapper ty and pattern tys immediately so imported Frozen bodies can CHIR-lower.
+    // Restore the wrapper ty and pattern tys immediately so imported Frozen bodies can CHIR-lower.
     private func LoadFlatMatchCase(reader: CjoFlatBuffer, exprIndex: UInt32): Option<MatchCase> {
         let exprTable = FlatExprTable(reader, exprIndex)
         if (exprTable < 0 || reader.U16Field(exprTable, 4, 0u16) != MF_EXPR_KIND_MATCH_CASE) {
@@ -726,13 +702,11 @@ extend CjoSignatureMaterializer {
         if (infoTable >= 0) {
             let patterns = reader.VectorField(infoTable, 4)
             if (patterns >= 0) {
-                var idx: Int64 = 0
                 let count = reader.VectorLength(patterns)
-                while (idx < count) {
+                for (idx in 0..count) {
                     if (let Some(pattern) <- LoadFlatPattern(reader, reader.VectorOffsetElement(patterns, idx))) {
                         mc.patterns.add(pattern)
                     }
-                    idx++
                 }
             }
         }
@@ -740,7 +714,7 @@ extend CjoSignatureMaterializer {
         return Some(mc)
     }
 
-    // Mirrors ExprLoader.cpp:478-486 LoadMatchCaseOther; this wrapper has no ExprInfo table.
+    // This wrapper has no ExprInfo table.
     private func LoadFlatMatchCaseOther(reader: CjoFlatBuffer, exprIndex: UInt32): Option<MatchCaseOther> {
         let exprTable = FlatExprTable(reader, exprIndex)
         if (exprTable < 0 || reader.U16Field(exprTable, 4, 0u16) != MF_EXPR_KIND_MATCH_CASE_OTHER) {
@@ -759,8 +733,7 @@ extend CjoSignatureMaterializer {
         return Some(mco)
     }
 
-    // Mirrors ExprLoader.cpp:404-414 LoadLetPatternDestructor plus ReferenceLoader.cpp:717-724:
-    // the selfhost loader restores expr and pattern tys eagerly instead of in a later refs pass.
+    // Restore expr and pattern tys eagerly instead of in a later refs pass.
     private func LoadFlatLetPatternDestructor(reader: CjoFlatBuffer, exprTable: Int64,
         exprIndex: UInt32): LetPatternDestructor {
         let lpd = LetPatternDestructor()
@@ -776,13 +749,11 @@ extend CjoSignatureMaterializer {
         if (infoTable >= 0) {
             let patterns = reader.VectorField(infoTable, 4)
             if (patterns >= 0) {
-                var idx: Int64 = 0
                 let count = reader.VectorLength(patterns)
-                while (idx < count) {
+                for (idx in 0..count) {
                     if (let Some(pattern) <- LoadFlatPattern(reader, reader.VectorOffsetElement(patterns, idx))) {
                         lpd.patterns.add(pattern)
                     }
-                    idx++
                 }
             }
         }
@@ -790,8 +761,8 @@ extend CjoSignatureMaterializer {
         return lpd
     }
 
-    // Mirrors ExprLoader.cpp:460-475 LoadForInExpr. Desugared for-in variants have non-invalid
-    // ForInKind and load operand 0 as a raw Block, matching C++ LoadExpr<Block>.
+    // Desugared for-in variants have non-invalid
+    // ForInKind and load operand 0 as a raw Block.
     private func LoadFlatForInExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ForInExpr {
         let fie = ForInExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -841,7 +812,7 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // Mirrors ExprLoader.cpp:118-127 LoadUnaryExpr. Operand 0 is expr; UnaryInfo field 0 (slot 4)
+    // Operand 0 is expr; UnaryInfo field 0 (slot 4)
     // is the OperatorKind encoded through OP_KIND_RMAP.
     private func LoadFlatUnaryExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): UnaryExpr {
         let ue = UnaryExpr()
@@ -861,7 +832,7 @@ extend CjoSignatureMaterializer {
         return ue
     }
 
-    // Mirrors ExprLoader.cpp:154-163 LoadBinaryExpr. Operands are left then right; BinaryInfo field
+    // Operands are left then right; BinaryInfo field
     // 0 (slot 4) is the OperatorKind encoded through OP_KIND_RMAP.
     private func LoadFlatBinaryExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): BinaryExpr {
         let be = BinaryExpr()
@@ -885,7 +856,7 @@ extend CjoSignatureMaterializer {
         return be
     }
 
-    // Mirrors ExprLoader.cpp:166-183 LoadSubscriptExpr. Operand 0 is baseExpr; remaining operands are
+    // Operand 0 is baseExpr; remaining operands are
     // indexExprs. SubscriptInfo.isTupleAccess is restored from ModuleFormat.fbs:477-479.
     private func LoadFlatSubscriptExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): SubscriptExpr {
         let se = SubscriptExpr()
@@ -896,13 +867,11 @@ extend CjoSignatureMaterializer {
         let operands = reader.VectorField(exprTable, 12)
         if (operands >= 0 && reader.VectorLength(operands) > 1) {
             se.baseExpr = LoadFlatExpr(reader, reader.VectorU32(operands, 0))
-            var idx: Int64 = 1
             let count = reader.VectorLength(operands)
-            while (idx < count) {
+            for (idx in 1..count) {
                 if (let Some(indexExpr) <- LoadFlatExpr(reader, reader.VectorU32(operands, idx))) {
                     se.indexExprs.add(indexExpr)
                 }
-                idx++
             }
             if (let Some(base) <- se.baseExpr) {
                 if (let Some(nameRef) <- (base as NameReferenceExpr)) {
@@ -918,7 +887,7 @@ extend CjoSignatureMaterializer {
         return se
     }
 
-    // Mirrors ExprLoader.cpp:186-195 LoadAssignExpr. Operands are leftValue then rightExpr; AssignInfo
+    // Operands are leftValue then rightExpr; AssignInfo
     // restores op and isCompound through OP_KIND_RMAP.
     private func LoadFlatAssignExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): AssignExpr {
         let ae = AssignExpr()
@@ -940,8 +909,7 @@ extend CjoSignatureMaterializer {
         return ae
     }
 
-    // Mirrors ExprLoader.cpp:265-272 LoadArrayLit for children and ReferenceLoader.cpp:612-620 for
-    // ArrayInfo.initFunc on non-VArray literals.
+    // Load ArrayInfo.initFunc on non-VArray literals.
     private func LoadFlatArrayLit(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ArrayLit {
         let al = ArrayLit()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -953,7 +921,7 @@ extend CjoSignatureMaterializer {
         return al
     }
 
-    // Mirrors ExprLoader.cpp:275-282 LoadTupleLit. Operands are tuple element expressions.
+    // Operands are tuple element expressions.
     private func LoadFlatTupleLit(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): TupleLit {
         let tl = TupleLit()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -970,18 +938,15 @@ extend CjoSignatureMaterializer {
         if (operands < 0) {
             return
         }
-        var idx: Int64 = 0
         let count = reader.VectorLength(operands)
-        while (idx < count) {
+        for (idx in 0..count) {
             if (let Some(child) <- LoadFlatExpr(reader, reader.VectorU32(operands, idx))) {
                 out.add(child)
             }
-            idx++
         }
     }
 
-    // Mirrors ExprLoader.cpp:67-79 LoadMemberAccess, plus ReferenceLoader.cpp:586-600 deferred
-    // reference restoration for target, instTys, and matchedParentTy.
+    // Defer restoring target, instTys, and matchedParentTy.
     private func LoadFlatMemberAccess(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): MemberAccess {
         let ma = MemberAccess()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -1011,8 +976,7 @@ extend CjoSignatureMaterializer {
         return SrcIdentifier(name, INVALID_POSITION, INVALID_POSITION, isRaw)
     }
 
-    // Mirrors ExprLoader.cpp:81-90 LoadRefExpr, plus ReferenceLoader.cpp:586-610 deferred
-    // reference restoration for target, instTys, and matchedParentTy.
+    // Defer restoring target, instTys, and matchedParentTy.
     private func LoadFlatRefExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): RefExpr {
         let infoTable = reader.OffsetField(exprTable, 20)
         let re = if (infoTable >= 0) { RefExpr(LoadFlatReferenceIdentifier(reader, infoTable)) } else { RefExpr() }
@@ -1046,7 +1010,7 @@ extend CjoSignatureMaterializer {
         return reader.VectorOffsetElement(flatAllExprs, idx)
     }
 
-    // Mirrors ExprLoader.cpp:516-531 LoadFuncArg. FuncArg is encoded as an Expr table with no
+    // FuncArg is encoded as an Expr table with no
     // Expr.kind, operand 0 for the value expression, and ExprInfo_FuncArgInfo at slot 20.
     private func LoadFlatFuncArg(reader: CjoFlatBuffer, argExprIndex: UInt32): Option<FuncArg> {
         let argTable = FlatExprTable(reader, argExprIndex)
@@ -1080,7 +1044,7 @@ extend CjoSignatureMaterializer {
         return None
     }
 
-    // Mirrors ExprLoader.cpp:50-56 LoadReturnExpr. Operand 0 = return value sub-expr.
+    // Operand 0 = return value sub-expr.
     private func LoadFlatReturnExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ReturnExpr {
         let re = ReturnExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
@@ -1095,7 +1059,7 @@ extend CjoSignatureMaterializer {
         return re
     }
 
-    // Mirrors ExprLoader.cpp:361-381 LoadBlock + BlockInfo (fbs:483-485). operands[i] is an Expr when
+    // operands[i] is an Expr when
     // BlockInfo.isExpr[i] is true, else a Decl; the trailing isExpr entry is the 'unsafe' flag.
     private func LoadFlatBlock(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): Block {
         let block = Block()
@@ -1108,8 +1072,7 @@ extend CjoSignatureMaterializer {
         let operands = reader.VectorField(exprTable, 12)
         if (operands >= 0) {
             let size = reader.VectorLength(operands)
-            var i = 0
-            while (i < size) {
+            for (i in 0..size) {
                 let childIndex = reader.VectorU32(operands, i)
                 let isExpr = isExprVec >= 0 && i < reader.VectorLength(isExprVec) && reader.VectorBool(isExprVec, i)
                 if (isExpr) {
@@ -1123,9 +1086,8 @@ extend CjoSignatureMaterializer {
                         }
                     }
                 }
-                i++
             }
-            // Trailing isExpr entry encodes the block's 'unsafe' attribute (ExprWriter.cpp:538).
+            // Trailing isExpr entry encodes the block's 'unsafe' attribute.
             if (isExprVec >= 0 && reader.VectorLength(isExprVec) > size && reader.VectorBool(isExprVec, size)) {
                 block.EnableAttr(Attribute.UNSAFE)
             }
@@ -1134,7 +1096,6 @@ extend CjoSignatureMaterializer {
         return block
     }
 
-    // Mirrors ExprLoader.cpp:141-152 LoadLitConstExpr + LitConstInfo (fbs:446-450).
     private func LoadFlatLitConstExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): LitConstExpr {
         // Expr field 7 (slot 18) = info_type, field 8 (slot 20) = info (LitConstInfo table).
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -1150,7 +1111,7 @@ extend CjoSignatureMaterializer {
             lce.stringKind = FlatToStringKind(reader.U8Field(infoTable, 8, 0u8))
         }
         lce.rawString = lce.stringValue
-        // ExprLoader.cpp:148-150: compute codepoints for RUNE/STRING literals.
+        // Compute codepoints for RUNE/STRING literals.
         if (lce.kind == LitConstKind.RUNE || lce.kind == LitConstKind.STRING) {
             for (point in StringConvertor.UTF8ToCodepoint(lce.stringValue)) {
                 lce.codepoint.add(point)
@@ -1168,14 +1129,13 @@ extend CjoSignatureMaterializer {
         }
         varDecl.isVar = reader.U8Field(infoTable, 4, 0u8) != 0u8
         varDecl.isConst = reader.U8Field(infoTable, 6, 0u8) != 0u8
-        // Mirrors ASTLoader.cpp:742-743: initializer is field 3, irrefutablePattern is field 2.
+        // Initializer is field 3, irrefutablePattern is field 2.
         if (let Some(initializer) <- LoadFlatExpr(reader, reader.U32Field(infoTable, 10, 0u32))) {
             varDecl.initializer = Some(initializer)
         }
         varDecl.irrefutablePattern = LoadFlatPattern(reader, reader.OffsetField(infoTable, 8))
     }
 
-    // Mirrors ExprLoader.cpp:534-634 and ReferenceLoader.cpp:745-785 for cjo Pattern records.
     private func LoadFlatPattern(reader: CjoFlatBuffer, patternTable: Int64): Option<Pattern> {
         if (patternTable < 0) {
             return None
@@ -1286,13 +1246,11 @@ extend CjoSignatureMaterializer {
         if (children < 0) {
             return
         }
-        var idx: Int64 = 0
         let count = reader.VectorLength(children)
-        while (idx < count) {
+        for (idx in 0..count) {
             if (let Some(child) <- LoadFlatPattern(reader, reader.VectorOffsetElement(children, idx))) {
                 out.add(child)
             }
-            idx++
         }
     }
 

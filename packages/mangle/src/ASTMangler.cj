@@ -192,7 +192,6 @@ private func sortedStrings(values: ArrayList<String>): ArrayList<String> {
     return out
 }
 
-// Direct AST implementation: upstream src/Mangle/ASTMangler.cpp:245-552.
 private class ASTManglerImpl {
     private let fullPackageName: String
     private var mangled = StringBuilder()

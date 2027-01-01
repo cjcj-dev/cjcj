@@ -4,11 +4,10 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{BodyOf, CreateSuperCall, CreateThisCall, IsSuperConstructorCall, IsThisConstructorCall,
-    TyOf, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CloneExpr, CreateSuperCall, CreateThisCall, IsSuperConstructorCall,
+    IsThisConstructorCall, TyOf, WithinFile}
 import cjcj::utils.CJC_ASSERT
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarImpls.cpp:56-145.
 private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: FuncDecl): Unit {
     if (!IsObjCImplRegDataCtor(ctor)) { return }
     let funcBody = BodyOf(ctor)
@@ -25,7 +24,7 @@ private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: Fu
 
     let superClass = impl.GetSuperClassDecl().getOrThrow()
     if (IsObjCImpl(superClass)) {
-        let args = ArrayList<FuncArg>([CreateFuncArg((ASTCloner.Clone(regDataRef) as Expr).getOrThrow())])
+        let args = ArrayList<FuncArg>([CreateFuncArg(CloneExpr(regDataRef))])
         for (arg in callExpr.args) { args.add(arg) }
         callExpr.args.clear()
         let realTarget = GetObjCImplRegDataCtor(superClass, targetFd).getOrThrow()
@@ -35,14 +34,14 @@ private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: Fu
         callExpr.desugarExpr = Some(superCall)
     } else {
         CJC_ASSERT(IsObjCMirror(superClass))
-        let objCSelf = CreateTupleAccess((ASTCloner.Clone(regDataRef) as Expr).getOrThrow(), 0, indexTy: TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
+        let objCSelf = CreateTupleAccess(CloneExpr(regDataRef), 0, indexTy: TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
         objCSelf.curFile = curFile
         let withSuper = WithinFile<Expr>(ctx.factory.CreateWithObjCSuperScope(objCSelf, impl,
             TyOf(impl), { receiver: Expr, objCSuper: Expr =>
                 let args = ArrayList<Expr>()
                 for (arg in callExpr.args) {
                     args.add(ctx.factory.UnwrapEntity(WithinFile<Expr>(
-                        (ASTCloner.Clone(arg.expr.getOrThrow()) as Expr).getOrThrow(), curFile)))
+                        CloneExpr(arg.expr.getOrThrow()), curFile)))
                 }
                 let nodes = ArrayList<Node>()
                 nodes.add(ctx.factory.CreateMethodCallViaMsgSendSuper(targetFd, receiver, objCSuper, args))
@@ -63,7 +62,6 @@ private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: Fu
     body.add(CreateAssignExpr(lhs, rhs, TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)), at: 1)
 }
 
-// Upstream a51ced71, DesugarImpls.cpp:146-185.
 private func DesugarThisCtorCall(impl: ClassDecl, ctor: FuncDecl): Unit {
     if (!IsObjCImplRegDataCtor(ctor)) { return }
     let funcBody = BodyOf(ctor)
@@ -82,7 +80,6 @@ private func DesugarThisCtorCall(impl: ClassDecl, ctor: FuncDecl): Unit {
     call.desugarExpr = CreateThisCall(impl, realTarget, TyOf(realTarget), call.curFile.getOrThrow(), args)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarImpls.cpp:26-326.
 public class DesugarImpls <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (impl in ctx.impls where !impl.TestAttr(Attribute.IS_BROKEN)) {
@@ -138,20 +135,20 @@ public class DesugarImpls <: Handler<InteropContext> {
         if (IsObjCMirrorBaseCtor(targetFd)) {
             return
         }
-        let targetFdTy = (TyOf(targetFd) as FuncTy).getOrThrow()
+        let targetFdTy = FunctionTypeOf(targetFd)
         let curFile = ce.curFile
         if (!IsObjCMirror(TyOf(targetFd.outerDecl.getOrThrow()))) {
             return
         }
         let msgSendSuperArgs = ArrayList<Expr>()
         for (arg in ce.args) {
-            let clonedArg = (ASTCloner.Clone(arg.expr.getOrThrow()) as Expr).getOrThrow()
+            let clonedArg = CloneExpr(arg.expr.getOrThrow())
             msgSendSuperArgs.add(ctx.factory.UnwrapEntity(WithinFile<Expr>(clonedArg, curFile)))
         }
         let nativeHandle = ctx.factory.CreateNativeHandleExpr(impl, false, ce.curFile)
         let withObjCSuperCall = ctx.factory.CreateWithObjCSuperScope(nativeHandle, impl,
             targetFdTy.retTy, {receiver: Expr, objCSuper: Expr =>
-                let clonedObjCSuper = (ASTCloner.Clone(objCSuper) as Expr).getOrThrow()
+                let clonedObjCSuper = CloneExpr(objCSuper)
                 let msgSendSuperCall: Expr
                 if (let Some(propDecl) <- targetFd.propDecl) {
                     if (!msgSendSuperArgs.isEmpty()) {

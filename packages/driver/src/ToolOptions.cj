@@ -166,7 +166,6 @@ public func OPTSetVerifyOptions(setOptionHandler: (String) -> Unit, driverOption
     setOptionHandler("--only-verify-out")
 }
 
-// Upstream 1d3c3833, src/Driver/ToolOptions.cpp:152-166.
 public func LinksStdReflect(driverOptions: DriverOptions): Bool {
     let reflectName = "std.reflect.cjo"
     let matchDeps = { deps: HashSet<String> =>
@@ -269,7 +268,7 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler, driverOptions.enableBasicBlockAddressMap && !driverOptions.IsLTOEnabled(),
         "-basic-block-address-map")
     let effectiveOpt = GetEffectiveOptimizationLevel(driverOptions)
-    // Match the in-process backend (cjc_llvm_backend.cpp): emit .llvm_addrsig
+    // Match the in-process backend: emit .llvm_addrsig
     // on optimized hosted ELF objects so ld.lld --icf=safe can fold identical
     // functions while preserving function-pointer identity semantics.
     let optimizedCodeGen = effectiveOpt == OptimizationLevel.O2 || effectiveOpt == OptimizationLevel.O3 ||
@@ -277,7 +276,7 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     SetOptionIf(setOptionHandler,
         optimizedCodeGen && !driverOptions.freestanding && driverOptions.target.os == OSType.LINUX,
         "--addrsig")
-    // Match the in-process backend (cjc_llvm_backend.cpp): enable EXT-TSP
+    // Match the in-process backend: enable EXT-TSP
     // intra-function block placement at -O2/-O3 for external llc and LTO.
     SetOptionIf(setOptionHandler, effectiveOpt == OptimizationLevel.O2 || effectiveOpt == OptimizationLevel.O3,
         "-enable-ext-tsp-block-placement=true")
@@ -337,7 +336,6 @@ public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
         setOptionHandler("--lto-sample-profile=" + driverOptions.sampleProfileFile)
     }
     setOptionHandler("--allow-multiple-definition")
-    // C++: src/Driver/ToolOptions.cpp:309-320
     // Linux dylib LTO and iOS native LTO staticlib both need --visible-pkgs.
     let shouldSetVisiblePkgs = (driverOptions.outputMode == OutputMode.SHARED_LIB &&
             driverOptions.target.os == OSType.LINUX) ||

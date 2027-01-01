@@ -8,7 +8,6 @@ import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{BodyOf, INIT_IDENT, TOSTRING_METHOD_IDENT}
 import cjcj::utils.{CJC_ASSERT, STD_LIB_STRING}
 
-// Upstream a51ced71, BeforeTypeCheck/Utils/BeforeTypeCheckASTTransformer.cpp:23-35.
 private func CloneVisibilityAttribute(from: Decl, to: Decl): Unit {
     if (from.TestAttr(Attribute.PUBLIC)) {
         to.EnableAttr(Attribute.PUBLIC)
@@ -22,7 +21,6 @@ private func CloneVisibilityAttribute(from: Decl, to: Decl): Unit {
 }
 
 public class BeforeTypeCheckASTTransformer {
-    // Upstream a51ced71, BeforeTypeCheck/Utils/BeforeTypeCheckASTTransformer.cpp:38-73.
     public func TransformToRegistryCompanion(regComp: ClassDecl, impl: ClassDecl): Unit {
         CloneVisibilityAttribute(impl, regComp)
         if (impl.IsOpen()) {
@@ -79,7 +77,6 @@ public class PrepareTypeCheckContext {
 }
 
 public class WarmupContext <: Handler<PrepareTypeCheckContext> {
-    // Upstream a51ced71, BeforeTypeCheck/WarmupContext.cpp:21-39.
     public func HandleImpl(ctx: PrepareTypeCheckContext): Unit {
         for (file in ctx.pkg.files) {
             for (decl in file.decls) {
@@ -146,7 +143,6 @@ public class InsertFromStringCtor <: Handler<PrepareTypeCheckContext> {
 }
 
 public class InsertRegCompanionDecl <: Handler<PrepareTypeCheckContext> {
-    // Upstream a51ced71, BeforeTypeCheck/InsertRegCompanionDecl.cpp:21-34.
     public func HandleImpl(ctx: PrepareTypeCheckContext): Unit {
         for (impl in ctx.impls) {
             let decl = ClassDecl()
@@ -160,7 +156,6 @@ public class InsertRegCompanionDecl <: Handler<PrepareTypeCheckContext> {
 }
 
 public class InsertHandleWrapperDecl <: Handler<PrepareTypeCheckContext> {
-    // Upstream a51ced71, BeforeTypeCheck/InsertHandleWrapperDecl.cpp:21-38.
     public func HandleImpl(ctx: PrepareTypeCheckContext): Unit {
         for (mirror in ctx.mirrors) {
             if (mirror.astKind != ASTKind.INTERFACE_DECL) {
@@ -176,7 +171,6 @@ public class InsertHandleWrapperDecl <: Handler<PrepareTypeCheckContext> {
     }
 }
 
-// Upstream a51ced71, BeforeTypeCheck/Desugar.cpp:21-32.
 public func PrepareTypeCheck(pkg: Package, importManager: SemaImportManager, typeManager: TypeManager): Unit {
     let ctx = PrepareTypeCheckContext(pkg, typeManager, importManager)
     HandlerFactory.Start<PrepareTypeCheckContext>(WarmupContext())

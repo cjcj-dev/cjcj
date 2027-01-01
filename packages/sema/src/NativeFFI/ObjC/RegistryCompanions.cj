@@ -4,7 +4,6 @@ import std.collection.HashMap
 import cjcj::ast.*
 import cjcj::utils.CJC_NULLPTR_CHECK
 
-// Upstream a51ced71, AfterTypeCheck/Interop/PropagateBrokenToSubtypes.cpp:23-72.
 private func IsObjCClass(decl: ClassDecl): Bool {
     return IsObjCImpl(decl) || IsObjCMirror(decl)
 }
@@ -45,7 +44,6 @@ public class PropagateBrokenToSubtypes <: Handler<InteropContext> {
     }
 }
 
-// Upstream a51ced71, AfterTypeCheck/Interop/MapImplToRegCompanion.cpp:26-56.
 private func GetRegistryCompanionDecl(regCompByName: HashMap<String, ClassDecl>,
     impl: ClassDecl): Option<ClassDecl> {
     return regCompByName.get(NameGenerator.GenerateRegistryCompanionName(impl))
@@ -68,7 +66,6 @@ public class MapImplToRegCompanion <: Handler<InteropContext> {
     }
 }
 
-// Upstream a51ced71, AfterTypeCheck/Interop/RestoreRegCompanionsTypeHierarchy.cpp:22-61.
 private func ReplaceSuperClassDecl(target: ClassDecl, newSuperClass: ClassDecl): Unit {
     for (i in 0..target.inheritedTypes.size) {
         if (let Some(ty) <- target.inheritedTypes[i].GetTy()) {
@@ -86,22 +83,16 @@ public class RestoreRegCompanionsTypeHierarchy <: Handler<InteropContext> {
             if (impl.TestAttr(Attribute.IS_BROKEN)) {
                 continue
             }
-            let implParent = impl.GetSuperClassDecl()
-            if (implParent.isNone() || !IsObjCImpl(implParent.getOrThrow())) {
-                continue
-            }
-            let parentRegCompanion = ctx.GetRegCompanion(implParent.getOrThrow())
-            let regCompanion = ctx.GetRegCompanion(impl)
-            if (parentRegCompanion.isNone() || regCompanion.isNone()) {
-                continue
-            }
-            ReplaceSuperClassDecl(regCompanion.getOrThrow(), parentRegCompanion.getOrThrow())
-            parentRegCompanion.getOrThrow().subDecls.add(regCompanion.getOrThrow())
+            let implParent = impl.GetSuperClassDecl() ?? continue
+            if (!IsObjCImpl(implParent)) { continue }
+            let parentRegCompanion = ctx.GetRegCompanion(implParent) ?? continue
+            let regCompanion = ctx.GetRegCompanion(impl) ?? continue
+            ReplaceSuperClassDecl(regCompanion, parentRegCompanion)
+            parentRegCompanion.subDecls.add(regCompanion)
         }
     }
 }
 
-// Upstream a51ced71, AfterTypeCheck/Interop/InsertObjCImplRegCompanionField.cpp:23-36.
 public class InsertObjCImplRegCompanionField <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (impl in ctx.impls) {
@@ -116,7 +107,6 @@ public class InsertObjCImplRegCompanionField <: Handler<InteropContext> {
     }
 }
 
-// Upstream a51ced71, AfterTypeCheck/Interop/RestoreCurFile.cpp:20-25.
 public class RestoreCurFile <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (file in ctx.pkg.files) { AddCurFile(file, file: Some(file)) }

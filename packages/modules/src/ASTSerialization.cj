@@ -4,7 +4,7 @@ import cjcj::ast.CjoExportHashes
 import cjcj::flatbuffers.{VerifierOptions, VerifierTemplate}
 import cjcj::basic.{CANGJIE_VERSION, DEFAULT_POSITION, DiagKindRefactor, DiagnosticEngine}
 
-// ASTLoader.cpp:30-56 (ed8c7bc5): validate each access independently of
+// Validate each access independently of
 // full package verification, which has already failed at the call site.
 public func ReadPackageVersionForDiagnostic(data: Array<UInt8>): String {
     if (data.size < 4) { return "" }
@@ -20,11 +20,11 @@ public func ReadPackageVersionForDiagnostic(data: Array<UInt8>): String {
     if (versionOffset == 0u16 || verifier.VerifyOffset(rootOffset, versionOffset) == 0) {
         return ""
     }
-    let version = packageTable.GetVersion()
-    if (version.isNone() || !verifier.VerifyString(packageTable.GetPointer(MF_PACKAGE_VT_VERSION))) {
+    let version = packageTable.GetVersion() ?? return ""
+    if (!verifier.VerifyString(packageTable.GetPointer(MF_PACKAGE_VT_VERSION))) {
         return ""
     }
-    return version.getOrThrow().str()
+    return version.str()
 }
 
 // Binary header reader. CjoSignatureMaterializer loads the complete package.
@@ -87,10 +87,7 @@ public class ASTLoader {
 
     private func ReadCjoVersion(): (CjoVersionTriplet, Bool) {
         var result = CjoVersionTriplet()
-        if (packageTable.isNone()) { return (result, false) }
-        let cjoVer = packageTable.getOrThrow().GetCjoVersion()
-        if (cjoVer.isNone()) { return (result, false) }
-        let version = cjoVer.getOrThrow()
+        let version = packageTable.flatMap({ table => table.GetCjoVersion() }) ?? return (result, false)
         result.major = version.GetMajorNum()
         result.minor = version.GetMinorNum()
         result.patch = version.GetPatchNum()
@@ -101,16 +98,10 @@ public class ASTLoader {
         cjoPath = path
     }
 
-    // ASTLoader.cpp:352-390, called after verification and package assignment.
+    // Called after verification and package assignment.
     private func CheckCjoVersion(diagnose!: Bool = true): Bool {
-        let cjoVer = packageTable.getOrThrow().GetCjoVersion()
-        if (cjoVer.isNone()) {
-            if (diagnose) { DiagnoseVersionMismatch() }
-            return false
-        }
-        let ver = cjoVer.getOrThrow()
-        let compat = CheckCjoVersionCompat(ver.GetMajorNum(), ver.GetMinorNum())
-        if (let CjoVersionCompat.COMPATIBLE <- compat) {
+        if (let Some(ver) <- packageTable.getOrThrow().GetCjoVersion() &&
+            let CjoVersionCompat.COMPATIBLE <- CheckCjoVersionCompat(ver.GetMajorNum(), ver.GetMinorNum())) {
             return true
         }
         if (diagnose) { DiagnoseVersionMismatch() }

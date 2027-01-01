@@ -70,7 +70,7 @@ public class PackageManager {
         return ret
     }
 
-    // C++ Modules/PackageManager.h:62-65: build order contains dependency
+    // Build order contains dependency
     // metadata, not owning references to the AST packages being compiled.
     public func GetBuildOrders(): ArrayList<ArrayList<PackageInfo>> {
         return orderedPackageInfos
@@ -92,11 +92,7 @@ public class PackageManager {
     private func CollectDepsInFile(file: File, pkgInfo: PackageInfo, pkg: Package): Unit {
         for (importSpec in file.imports) {
             var fullPkgName = importManager.GetPackageNameByImport(importSpec)
-            let pdOpt = importManager.GetPackageDecl(fullPkgName)
-            if (let None <- pdOpt) {
-                continue
-            }
-            let importPkg = pdOpt.getOrThrow().srcPackage
+            let importPkg = importManager.GetPackageDecl(fullPkgName)?.srcPackage ?? continue
             if (importPkg.TestAttr(Attribute.TOOL_ADD)) {
                 continue
             }

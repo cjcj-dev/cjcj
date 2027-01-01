@@ -60,12 +60,10 @@ public class InterfaceTy <: ClassLikeTy {
             if (typeArgs.size != rightInterface.typeArgs.size || name != rightInterface.name) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightInterface.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             if (let Some(leftDecl) <- declPtr) {
                 if (let Some(rightDecl) <- rightInterface.declPtr) {
@@ -160,12 +158,10 @@ public open class ClassTy <: ClassLikeTy {
             if (typeArgs.size != rightClass.typeArgs.size || name != rightClass.name) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightClass.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             if (let Some(leftDecl) <- declPtr) {
                 if (let Some(rightDecl) <- rightClass.declPtr) {
@@ -202,12 +198,10 @@ public class ClassThisTy <: ClassTy {
             if (typeArgs.size != rightThis.typeArgs.size || name != rightThis.name) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightThis.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             if (let Some(leftDecl) <- declPtr) {
                 if (let Some(rightDecl) <- rightThis.declPtr) {
@@ -247,12 +241,10 @@ public class TypeAliasTy <: Ty {
             if (typeArgs.size != rightAlias.typeArgs.size || name != rightAlias.name) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightAlias.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             if (let Some(leftDecl) <- declPtr) {
                 if (let Some(rightDecl) <- rightAlias.declPtr) {
@@ -369,12 +361,10 @@ public open class EnumTy <: Ty {
             if (typeArgs.size != rightEnum.typeArgs.size || name != rightEnum.name) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightEnum.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             if (let Some(leftDecl) <- declPtr) {
                 if (let Some(rightDecl) <- rightEnum.declPtr) {
@@ -412,12 +402,10 @@ public class RefEnumTy <: EnumTy {
             if (typeArgs.size != rightRefEnum.typeArgs.size || name != rightRefEnum.name) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightRefEnum.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             if (let Some(leftDecl) <- declPtr) {
                 if (let Some(rightDecl) <- rightRefEnum.declPtr) {
@@ -459,12 +447,10 @@ public class StructTy <: Ty & Equatable<StructTy> {
             if (typeArgs.size != rightStruct.typeArgs.size || name != rightStruct.name) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightStruct.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             if (let Some(leftDecl) <- declPtr) {
                 if (let Some(rightDecl) <- rightStruct.declPtr) {

@@ -9,6 +9,9 @@ import cjcj::lex.{TokenId, TokenView}
 import cjcj::option.EnvironmentType
 import std.collection.*
 
+private let NEXT_NEWLINE = [TokenKind.NL]
+private let NEXT_COMMENT = [TokenKind.COMMENT]
+
 public func IsArkTSOnlyAnnotationKind(kind: AnnotationKind): Bool {
     return match (kind) {
         case AnnotationKind.ARKTS | AnnotationKind.ARKTS_RAW_VALUE | AnnotationKind.ARKTS_REST_PARAM |
@@ -266,13 +269,15 @@ public class Parser {
             firstNLPosition = lookView.Begin()
             firstNLFlag = false
         }
-        while ((skipNL && lexer.Seeing([TokenKind.NL])) || lexer.Seeing([TokenKind.COMMENT])) {
-            if (lexer.Seeing([TokenKind.NL])) {
+        while (true) {
+            if (skipNL && lexer.Seeing(NEXT_NEWLINE)) {
                 newlineSkipped = true
                 if (firstNLFlag) {
                     firstNLPosition = lexer.LookAheadViews(1)[0].Begin()
                     firstNLFlag = false
                 }
+            } else if (!lexer.Seeing(NEXT_COMMENT)) {
+                break
             }
             lexer.NextView()
         }
@@ -299,7 +304,8 @@ public class Parser {
     }
 
     public func Seeing(kind: TokenKind): Bool {
-        return PeekView().kind == kind
+        if (lookView.kind == TokenKind.SENTINEL) { PeekView() }
+        return lookView.kind == kind
     }
 
     public func Seeing(left: TokenKind, right: TokenKind): Bool {

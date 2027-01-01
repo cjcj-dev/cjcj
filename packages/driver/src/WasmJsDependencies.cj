@@ -62,15 +62,13 @@ class WasmJsDependencies {
     func Collect(args: Array<String>): Unit {
         let dirs = ArrayList<String>()
         let libs = ArrayList<String>()
-        var i = 0
-        while (i < args.size) {
-            let arg = args[i]
-            if ((arg == "-L" || arg == "-l") && i + 1 < args.size) {
-                i++
-                if (arg == "-L") { dirs.add(args[i]) } else { libs.add("-l" + args[i]) }
+        let options = args.iterator()
+        while (let Some(arg) <- options.next()) {
+            if (arg == "-L" || arg == "-l") {
+                let value = options.next() ?? ""
+                if (arg == "-L") { dirs.add(value) } else { libs.add("-l" + value) }
             } else if (arg.startsWith("-L")) { dirs.add(arg[2..]) }
             else if (arg.startsWith("-l") || arg.endsWith(".a")) { libs.add(arg) }
-            i++
         }
         let seen = HashSet<String>()
         for (lib in libs) {

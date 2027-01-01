@@ -6,8 +6,6 @@ import cjcj::basic.Warningln
 import cjcj::sema.NativeFFI.{BodyOf, GetCangjieLibName, GetForeignNameAnnotation, TyOf}
 import cjcj::utils.{CJC_ASSERT, FileUtil, OBJECT_NAME}
 
-// C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/Transpiler.h:32-116 and
-// Transpiler.cpp:30-567.
 public class Transpiler {
     private static let DEFAULT_OUTPUT_DIR: String = "objc-gen"
     private static let DEFAULT_OUTPUT_DIR_WARNING: String =
@@ -33,7 +31,6 @@ public class Transpiler {
     private let decl: Decl
     private let ctx: InteropContext
 
-    // C++ Transpiler.cpp:30-43.
     public init(ctx: InteropContext, declArg: Decl, outputFilePath: String,
         cjLibOutputPath: String) {
         this.ctx = ctx
@@ -45,7 +42,6 @@ public class Transpiler {
         }
     }
 
-    // C++ Transpiler.cpp:63-84.
     private func CheckFunction(arg: Decl): Bool {
         if (IsGeneratedMember(arg)) {
             return false
@@ -60,28 +56,10 @@ public class Transpiler {
         return false
     }
 
-    // C++ Transpiler.cpp:86-119.
-    private func CheckCtor(arg: Decl): Bool {
-        if (!arg.TestAttr(Attribute.PUBLIC)) {
-            return false
-        }
-        if (IsGeneratedMember(arg)) {
-            return false
-        }
-        if (!arg.TestAttr(Attribute.CONSTRUCTOR)) {
-            return false
-        }
-        if (arg.astKind != ASTKind.FUNC_DECL) {
-            return false
-        }
-        let funcDecl = (arg as FuncDecl).getOrThrow()
-        if (let None <- funcDecl.funcBody) {
-            return false
-        }
-        return true
+    private func CheckCtor(arg: FuncDecl): Bool {
+        return arg.TestAttr(Attribute.PUBLIC) && !IsGeneratedMember(arg) && arg.TestAttr(Attribute.CONSTRUCTOR)
     }
 
-    // C++ Transpiler.cpp:121-142.
     private func CheckProp(arg: Decl): Bool {
         if (arg.astKind != ASTKind.VAR_DECL && arg.astKind != ASTKind.PROP_DECL) {
             return false
@@ -95,7 +73,6 @@ public class Transpiler {
         return true
     }
 
-    // C++ Transpiler.cpp:144-163.
     private func CollectDependencies(ty: Ty): Unit {
         if (IsObjCObjectType(ty)) {
             if (IsObjCId(ty)) {
@@ -113,7 +90,6 @@ public class Transpiler {
         }
     }
 
-    // C++ Transpiler.cpp:165-179.
     private func FormatCJLibName(): String {
         var cjLibName = GetCangjieLibName(cjLibOutputPath, decl.fullPackageName, trimmed: false)
         if (!cjLibName.startsWith("lib")) {
@@ -130,7 +106,6 @@ public class Transpiler {
         return cjLibName
     }
 
-    // C++ Transpiler.cpp:181-200.
     private func ProcessPreamble(metainfo: EmittableObjCClassMetainfo,
         hasImplicitImplParent: Bool): Unit {
         Emitter.EmitFileImport(sourceImport, metainfo.className)
@@ -148,7 +123,6 @@ public class Transpiler {
         }
     }
 
-    // C++ Transpiler.cpp:202-219.
     private func ProcessSuffix(cjLibName: String, metainfo: EmittableObjCClassMetainfo,
         hasImplicitImplParent: Bool): Unit {
         Emitter.EmitAdditionalStaticReferences(staticReferences)
@@ -161,52 +135,29 @@ public class Transpiler {
         Emitter.EmitInitialize(initialize, cjLibName, metainfo)
     }
 
-    // C++ Transpiler.cpp:221-337.
     private func ProcessMemberDecls(metainfo: EmittableObjCClassMetainfo,
-        classDecl: Option<ClassDecl>): Unit {
+        classDecl: ClassDecl): Unit {
         let generatedCtors = ArrayList<ArrayList<String>>()
         for (declPtr in decl.GetMemberDecls()) {
-            match (declPtr.astKind) {
-                case ASTKind.FUNC_DECL =>
-                    if (CheckFunction(declPtr)) {
-                        let funcDecl = (declPtr as FuncDecl).getOrThrow()
+            match (declPtr) {
+                case funcDecl: FuncDecl where funcDecl.astKind == ASTKind.FUNC_DECL =>
+                    if (CheckFunction(funcDecl)) {
                         let funcMeta = GetObjCFuncMetainfo(funcDecl)
                         Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, funcMeta)
                         Emitter.EmitObjCFuncInitialization(funcInitialization, funcMeta)
                         Emitter.EmitDefaultFunctionImplementation(defaultFuncImpls, funcMeta)
                         CollectDependencies(TyOf(funcDecl))
                     }
-                    if (CheckCtor(declPtr)) {
-                        let funcDecl = (declPtr as FuncDecl).getOrThrow()
-                        if (let Some(funcBody) <- funcDecl.funcBody) {
-                            if (funcBody.retType.isSome()) {
-                                let funcMeta = GetObjCCtorMetainfo(funcDecl)
-                                Emitter.EmitCtor(ctors, funcMeta, metainfo)
-                                Emitter.EmitObjCFuncInitialization(funcInitialization, funcMeta)
-                                Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, funcMeta)
-                                CollectDependencies(TyOf(funcDecl))
-                                generatedCtors.add(funcMeta.selectorComponents)
-                            }
-                        }
+                    if (CheckCtor(funcDecl) && let Some(body) <- funcDecl.funcBody && body.retType.isSome()) {
+                        let funcMeta = GetObjCCtorMetainfo(classDecl, funcDecl)
+                        Emitter.EmitCtor(ctors, funcMeta, metainfo)
+                        Emitter.EmitObjCFuncInitialization(funcInitialization, funcMeta)
+                        Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, funcMeta)
+                        CollectDependencies(TyOf(funcDecl))
+                        generatedCtors.add(funcMeta.selectorComponents)
                     }
-                case ASTKind.VAR_DECL =>
-                    if (CheckProp(declPtr)) {
-                        let propDecl = (declPtr as VarDeclAbstract).getOrThrow()
-                        let propMeta = GetObjCPropMetainfoFromProp(propDecl)
-                        Emitter.EmitObjCFuncInitialization(funcInitialization, propMeta.getter)
-                        Emitter.EmitDefaultFunctionImplementation(defaultFuncImpls, propMeta.getter)
-                        Emitter.EmitProperty(headerBody, propMeta)
-                        Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, propMeta.getter)
-                        if (propMeta.isReadwrite) {
-                            Emitter.EmitObjCFuncInitialization(funcInitialization, propMeta.setter)
-                            Emitter.EmitDefaultFunctionImplementation(defaultFuncImpls, propMeta.setter)
-                            Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, propMeta.setter)
-                        }
-                        CollectDependencies(TyOf(propDecl))
-                    }
-                case ASTKind.PROP_DECL =>
-                    if (CheckProp(declPtr)) {
-                        let propDecl = (declPtr as VarDeclAbstract).getOrThrow()
+                case propDecl: VarDecl =>
+                    if (CheckProp(propDecl)) {
                         let propMeta = GetObjCPropMetainfoFromProp(propDecl)
                         Emitter.EmitObjCFuncInitialization(funcInitialization, propMeta.getter)
                         Emitter.EmitDefaultFunctionImplementation(defaultFuncImpls, propMeta.getter)
@@ -228,9 +179,8 @@ public class Transpiler {
                 declPtr.TestAttr(Attribute.FOREIGN)) {
                 continue
             }
-            if (declPtr.astKind == ASTKind.FUNC_DECL && CheckFunction(declPtr)) {
-                Emitter.EmitObjCFuncStaticReference(staticReferences,
-                    GetObjCFuncMetainfo((declPtr as FuncDecl).getOrThrow(), mangled: true))
+            if (let Some(fd) <- (declPtr as FuncDecl) && CheckFunction(fd)) {
+                Emitter.EmitObjCFuncStaticReference(staticReferences, GetObjCFuncMetainfo(fd, mangled: true))
             }
         }
 
@@ -247,64 +197,52 @@ public class Transpiler {
             Emitter.EmitTypedef(headerImport, typedef)
         }
 
-        if (let Some(concreteClassDecl) <- classDecl) {
-                let ctorsToGenerate = ctx.factory.GetAllParentCtors(concreteClassDecl)
-                for (ctor in ctorsToGenerate) {
-                    if (!ctor.TestAttr(Attribute.PUBLIC) && ctor.outerDecl != Some(decl)) {
-                        continue
-                    }
-                    if (IsGeneratedMember(ctor)) {
-                        continue
-                    }
-                    let funcBody = BodyOf(ctor)
-                    if (funcBody.paramLists[0].params.size > 1 &&
-                        NameGenerator.GetUserDefinedObjCName(ctor).isNone()) {
-                        continue
-                    }
-                    let selectorComponents = ctx.nameGenerator.GetObjCDeclSelectorComponents(ctor)
-                    if (generatedCtors.contains(selectorComponents)) {
-                        continue
-                    }
-                    var funcMeta = GetObjCFuncMetainfo(ctor)
-                    funcMeta.retType = ObjCParamMapper.ID_TYPE
-                    Emitter.EmitDoesNotRecognizeSelectorCtor(ctors, funcMeta)
-                    Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, funcMeta)
-                    generatedCtors.add(selectorComponents)
-                }
+        for (ctor in ctx.factory.GetAllParentCtors(classDecl)) {
+            if (!ctor.TestAttr(Attribute.PUBLIC) && ctor.outerDecl != Some(decl)) {
+                continue
             }
+            if (IsGeneratedMember(ctor)) {
+                continue
+            }
+            let funcBody = BodyOf(ctor)
+            if (funcBody.paramLists[0].params.size > 1 &&
+                NameGenerator.GetUserDefinedObjCName(ctor).isNone()) {
+                continue
+            }
+            let selectorComponents = ctx.nameGenerator.GetObjCDeclSelectorComponents(ctor)
+            if (generatedCtors.contains(selectorComponents)) {
+                continue
+            }
+            var funcMeta = GetObjCFuncMetainfo(ctor)
+            funcMeta.retType = ObjCParamMapper.ID_TYPE
+            Emitter.EmitDoesNotRecognizeSelectorCtor(ctors, funcMeta)
+            Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, funcMeta)
+            generatedCtors.add(selectorComponents)
+        }
     }
 
-    // C++ Transpiler.cpp:368-383.
     public func Generate(): Unit {
         let cjLibName = FormatCJLibName()
-        let classDecl = decl as ClassDecl
-        let concreteClassDecl = classDecl.getOrThrow()
+        let classDecl = (decl as ClassDecl) ?? throw NoneValueException("Expected Objective-C class")
         let metainfo = GetObjCClassMetainfo(classDecl)
-        let hasImplicitImplParent = HasImplSuperClass(concreteClassDecl)
+        let hasImplicitImplParent = HasImplSuperClass(classDecl)
         ProcessPreamble(metainfo, hasImplicitImplParent)
         ProcessMemberDecls(metainfo, classDecl)
         ProcessSuffix(cjLibName, metainfo, hasImplicitImplParent)
         WriteToFile()
     }
 
-    // C++ Transpiler.cpp:386-396.
-    private func GetObjCClassMetainfo(classDecl: Option<ClassDecl>): EmittableObjCClassMetainfo {
-        let concreteClassDecl = classDecl.getOrThrow()
-        let className = NameGenerator.GetObjCDeclName(concreteClassDecl)
-        let superClassPtr = concreteClassDecl.GetSuperClassDecl()
-        let isClassInheritedFromClass = if (let Some(superClass) <- superClassPtr) {
-            superClass.identifier.Val() != OBJECT_NAME
-        } else {
-            false
-        }
-        let superclassName = if (isClassInheritedFromClass) {
-            NameGenerator.GetObjCDeclName(superClassPtr.getOrThrow())
+    private func GetObjCClassMetainfo(classDecl: ClassDecl): EmittableObjCClassMetainfo {
+        let className = NameGenerator.GetObjCDeclName(classDecl)
+        let superclassName = if (let Some(parent) <- classDecl.GetSuperClassDecl() &&
+            parent.identifier.Val() != OBJECT_NAME) {
+            NameGenerator.GetObjCDeclName(parent)
         } else {
             ""
         }
         let isFinal = !decl.IsOpen()
         let interfaceNames = ArrayList<String>()
-        for (interfaceTy in concreteClassDecl.GetSuperInterfaceTys()) {
+        for (interfaceTy in classDecl.GetSuperInterfaceTys()) {
             if (!IsObjCId(interfaceTy)) {
                 interfaceNames.add(NameGenerator.GetObjCDeclName(interfaceTy.decl.getOrThrow()))
             }
@@ -317,8 +255,7 @@ public class Transpiler {
         return result
     }
 
-    // C++ Transpiler.cpp:434-437.
-    private func GetObjCPropMetainfoFromProp(varDecl: VarDeclAbstract): EmittableObjCPropMetainfo {
+    private func GetObjCPropMetainfoFromProp(varDecl: VarDecl): EmittableObjCPropMetainfo {
         var result = EmittableObjCPropMetainfo()
         result.isStatic = varDecl.TestAttr(Attribute.STATIC)
         result.`type` = ObjCParamMapper.MapCJTypeToObjCType(typedefs, TyOf(varDecl))
@@ -327,16 +264,15 @@ public class Transpiler {
         let varTy = TyOf(varDecl)
         let bridge = IsObjCObjectType(varTy) || IsObjCBlock(varTy)
         result.getter = ObjCParamMapper.GetGetterForProp(result, ctx.nameGenerator.GetObjCGetterName(varDecl),
-            ctx.nameGenerator.GetFieldGetterWrapperName((varDecl as VarDecl).getOrThrow()), bridge)
+            ctx.nameGenerator.GetFieldGetterWrapperName(varDecl), bridge)
         if (result.isReadwrite) {
             result.setter = ObjCParamMapper.GetSetterForProp(result, varTy,
                 ctx.nameGenerator.GetObjCSetterName(varDecl),
-                ctx.nameGenerator.GetFieldSetterWrapperName((varDecl as VarDecl).getOrThrow()))
+                ctx.nameGenerator.GetFieldSetterWrapperName(varDecl))
         }
         return result
     }
 
-    // C++ Transpiler.cpp:470-505.
     private func GetObjCFuncMetainfo(funcDecl: FuncDecl, mangled!: Bool = false): EmittableObjCFuncMetainfo {
         var result = EmittableObjCFuncMetainfo()
         result.isStatic = funcDecl.TestAttr(Attribute.STATIC)
@@ -347,7 +283,7 @@ public class Transpiler {
             ctx.nameGenerator.GenerateMethodWrapperName(funcDecl)
         }
         result.identifier = result.selectorComponents[0]
-        let retTy = (TyOf(funcDecl) as FuncTy).getOrThrow().retTy
+        let retTy = FunctionTypeOf(funcDecl).retTy
         result.retType = ObjCParamMapper.MapCJTypeToObjCType(typedefs, retTy)
         let funcBody = BodyOf(funcDecl)
         result.paramsDecl = ObjCParamMapper.GenerateFuncParamLists(typedefs, funcBody.paramLists,
@@ -370,10 +306,9 @@ public class Transpiler {
         return result
     }
 
-    // C++ Transpiler.cpp:507-541.
-    private func GetObjCCtorMetainfo(funcDecl: FuncDecl): EmittableObjCFuncMetainfo {
+    private func GetObjCCtorMetainfo(owner: ClassDecl, funcDecl: FuncDecl): EmittableObjCFuncMetainfo {
         var result = EmittableObjCFuncMetainfo()
-        let ctor = GetObjCImplRegDataCtor((decl as ClassDecl).getOrThrow(), funcDecl).getOrThrow()
+        let ctor = GetObjCImplRegDataCtor(owner, funcDecl).getOrThrow()
         let selectorComponents = ctx.nameGenerator.GetObjCDeclSelectorComponents(funcDecl)
         CJC_ASSERT(!selectorComponents.isEmpty())
         let cjWrapperName = ctx.nameGenerator.GenerateInitCjObjectName(ctor)
@@ -398,20 +333,17 @@ public class Transpiler {
         return result
     }
 
-    // C++ Transpiler.cpp:543-559.
     private func WriteToFile(): Unit {
         WriteToHeader(Emitter.GENERATED_FILE_PREAMBULE + headerImport.toString() + dependenciesStream.toString() + headerBody.toString() + Emitter.END)
         WriteToSource(Emitter.GENERATED_FILE_PREAMBULE + sourceImport.toString() + staticReferences.toString() + sourceBody.toString() +
             ctors.toString() + initialize.toString() + defaultFuncImpls.toString() + Emitter.END)
     }
 
-    // C++ Transpiler.cpp:561-567.
     private func WriteToHeader(content: String): Unit {
         let objCDeclName = NameGenerator.GetObjCDeclName(decl)
         FileUtil.WriteToFile(FileUtil.JoinPath(outputFilePath, objCDeclName + ".h"), content)
     }
 
-    // C++ Transpiler.cpp:569-575.
     private func WriteToSource(content: String): Unit {
         let objCDeclName = NameGenerator.GetObjCDeclName(decl)
         FileUtil.WriteToFile(FileUtil.JoinPath(outputFilePath, objCDeclName + ".m"), content)

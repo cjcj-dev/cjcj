@@ -11,7 +11,6 @@ import cjcj::utils.FileUtil
 import std.collection.*
 
 extend Parser {
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1913-1921
     func HasAnnotation(annos: ArrayList<Annotation>, annotationKind: AnnotationKind): Bool {
         for (anno in annos) {
             if (anno.kind == annotationKind) {

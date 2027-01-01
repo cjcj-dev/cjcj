@@ -5,7 +5,6 @@ import cjcj::sema.NativeFFI.TyOf
 import cjcj::basic.DiagKindRefactor
 
 public class CheckImplAttr <: Handler<TypeCheckContext> {
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckImplAttr.cpp:20-34.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
         let ty = TyOf(ctx.target)
         if (!IsObjCMirrorSubtype(ty)) {

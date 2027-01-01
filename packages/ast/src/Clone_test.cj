@@ -8,6 +8,26 @@ import cjcj::lex.*
 @Test
 class CloneTest {
     @TestCase
+    func refTypeCloneKeepsNodeSpanAndIndependentReference(): Unit {
+        let id = SrcIdentifier("T", Position(1, 2, 3), Position(1, 2, 4), true)
+        let source = RefType(id)
+        source.begin = Position(1, 1, 1)
+        let decl = GenericParamDecl()
+        source.ref.target = decl
+        source.ref.targets.add(decl)
+        let clone = (ASTCloner.Clone(source) as RefType).getOrThrow()
+        @Expect(clone.begin, source.begin)
+        @Expect(clone.ref.identifier.Begin(), id.Begin())
+        @Expect(clone.ref.identifier.IsRaw())
+        @Expect(refEq(clone.ref.target.getOrThrow(), decl))
+        @Expect(refEq(clone.ref.targets[0].getOrThrow(), decl))
+        clone.ref.identifier.SetValue("U")
+        clone.ref.targets.clear()
+        @Expect(id.Val(), "T")
+        @Expect(source.ref.targets.size, 1)
+    }
+
+    @TestCase
     func ifAvailableLambdaIndexSkipsNamedArgument(): Unit {
         let expr = MacroExpandExpr()
         expr.invocation.macroCallDiagInfo.fullName = "IfAvailable"

@@ -4,7 +4,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
 
-// Upstream 293cf32a, unittests/Parse/ParserTest.cpp:329-417.
 @Test
 class ParserTestClassRecovery {
     @TestCase

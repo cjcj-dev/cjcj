@@ -28,7 +28,6 @@ public open class FFIParserImpl {
         return op
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/NativeFFI/FFIParserImpl.cpp:47-70
     public func CheckAnnotationsConflict(annos: ArrayList<Annotation>): Unit {
         let candidates = ArrayList<Annotation>()
         for (anno in annos) {
@@ -40,18 +39,15 @@ public open class FFIParserImpl {
             return
         }
         let first = candidates[0]
-        var index: Int64 = 1
-        while (index < candidates.size) {
+        for (index in 1..candidates.size) {
             let current = candidates[index]
             let arktsConflict = first.kind == AnnotationKind.ARKTS || current.kind == AnnotationKind.ARKTS
             if (first.identifier.Val() != current.identifier.Val() && (!arktsConflict || parser.compileOptions.experimentalMode)) {
                 DiagConflictingAnnos(parser.diag, first, current, parser.lookView.Value())
             }
-            index++
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/NativeFFI/FFIParserImpl.cpp:72-107
     public func CheckAnnotations(annos: ArrayList<Annotation>, scopeKind: ScopeKind): Unit {
         let java = Java()
         let objc = ObjC()

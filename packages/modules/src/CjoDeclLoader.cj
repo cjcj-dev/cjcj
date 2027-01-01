@@ -17,12 +17,13 @@ class DecodedDeclHeader {
     let attributes = ArrayList<Attribute>(4)
 
     init(loader: CjoSignatureMaterializer, reader: CjoFlatBuffer, table: Int64) {
-        name = reader.StringField(table, 18)
-        exportId = reader.StringField(table, 30)
-        mangled = reader.StringField(table, 28)
-        raw = reader.StringField(table, 32)
-        packageName = reader.StringField(table, 8)
-        let attrs = reader.VectorField(table, 22)
+        let vt = reader.TableVTable(table)
+        name = reader.StringField(table, vt, 18)
+        exportId = reader.StringField(table, vt, 30)
+        mangled = reader.StringField(table, vt, 28)
+        raw = reader.StringField(table, vt, 32)
+        packageName = reader.StringField(table, vt, 8)
+        let attrs = reader.Indirect(reader.TableField(table, vt, 22))
         if (attrs >= 0) {
             for (i in 0..reader.VectorLength(attrs)) {
                 let word = reader.VectorU64(attrs, i)
@@ -101,12 +102,13 @@ extend CjoSignatureMaterializer {
     }
 
     private func ApplyFlatDeclBasicInfo(reader: CjoFlatBuffer, record: CjoFlatDecl, decl: Decl): Unit {
-        decl.begin = LoadFlatPosition(reader, reader.TableField(record.table, 14))
-        decl.end = LoadFlatPosition(reader, reader.TableField(record.table, 16))
+        let vt = reader.TableVTable(record.table)
+        decl.begin = LoadFlatPosition(reader, reader.TableField(record.table, vt, 14))
+        decl.end = LoadFlatPosition(reader, reader.TableField(record.table, vt, 16))
         // Read strings only when this indexed record is actually materialized.
         let header: Option<DecodedDeclHeader> = if (decodedHeaders.isEmpty()) { None } else { decodedHeaders[Int64(record.index) - 1] }
-        let identifier = header?.name ?? reader.StringField(record.table, 18)
-        let identifierPos = LoadFlatPosition(reader, reader.TableField(record.table, 20))
+        let identifier = header?.name ?? reader.StringField(record.table, vt, 18)
+        let identifierPos = LoadFlatPosition(reader, reader.TableField(record.table, vt, 20))
         let identifierEnd = if (identifierPos == INVALID_POSITION || identifierPos == DEFAULT_POSITION) {
             identifierPos
         } else {
@@ -114,9 +116,9 @@ extend CjoSignatureMaterializer {
         }
         let isRaw = reader.U8Field(record.table, Int64(MF_DECL_VT_ISRAWIDENTIFIER), 0u8) != 0u8
         decl.identifier = SrcIdentifier(identifier, identifierPos, identifierEnd, isRaw)
-        decl.exportId = header?.exportId ?? reader.StringField(record.table, 30)
-        decl.mangledName = header?.mangled ?? reader.StringField(record.table, 28)
-        decl.rawMangleName = header?.raw ?? reader.StringField(record.table, 32)
+        decl.exportId = header?.exportId ?? reader.StringField(record.table, vt, 30)
+        decl.mangledName = header?.mangled ?? reader.StringField(record.table, vt, 28)
+        decl.rawMangleName = header?.raw ?? reader.StringField(record.table, vt, 32)
         let entries = reader.VectorField(record.table, Int64(MF_DECL_VT_PLUGINMETA))
         if (entries >= 0) {
             let meta = HashMap<String, String>()
@@ -127,7 +129,7 @@ extend CjoSignatureMaterializer {
             decl.pluginMeta = Some(meta)
         }
         decl.resolvedMode = FlatMode(reader, record.table, 42)
-        let serializedPackage = header?.packageName ?? reader.StringField(record.table, 8)
+        let serializedPackage = header?.packageName ?? reader.StringField(record.table, vt, 8)
         decl.fullPackageName = if (serializedPackage.isEmpty()) { packageName } else { serializedPackage }
         decl.moduleName = RootPackageName(decl.fullPackageName)
         decl.toBeCompiled = false
@@ -284,18 +286,11 @@ extend CjoSignatureMaterializer {
         if (attrs < 0) {
             return
         }
-        var wordIdx: Int64 = 0
-        let wordCount = reader.VectorLength(attrs)
-        while (wordIdx < wordCount) {
+        for (wordIdx in 0..reader.VectorLength(attrs)) {
             let word = reader.VectorU64(attrs, wordIdx)
-            var bit: Int64 = 0
-            while (bit < 64) {
-                if ((word & (1u64 << UInt64(bit))) != 0u64) {
-                    EnableFlatAttribute(decl, wordIdx * 64 + bit)
-                }
-                bit++
+            if (word != 0u64) {
+                ForEachCjoWireAttrBit(word, wordIdx * 64, { bit => EnableFlatAttribute(decl, bit) })
             }
-            wordIdx++
         }
     }
 

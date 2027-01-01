@@ -8,7 +8,6 @@ import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, OBJ_C_BLOCK_IDENT, OBJ_C_FUNC_IDENT,
     OBJ_C_ID_IDENT, OBJ_C_LANG_PACKAGE_IDENT, OBJ_C_POINTER_IDENT}
 
-// Upstream a51ced71, ObjC/Utils/ASTQuery.cpp: IsObjCImplRegistryCompanion / GetOwnerClass.
 public func IsObjCImplRegistryCompanion(decl: Decl): Bool {
     return decl.TestAttr(Attribute.OBJ_C_EXPORT_REGISTRY_COMPANION)
 }
@@ -97,7 +96,6 @@ public func IsObjCCompatible(ty: Ty, pos: TypePosition): Bool {
     return false
 }
 
-// Upstream 1e741869, TypeMapper.cpp:304; type predicates live in ASTQuery.
 public func IsObjCCompatibleFuncTy(ty: Ty): Bool {
     let fTy = ty as FuncTy
     let value = fTy ?? return false
@@ -115,6 +113,14 @@ public func IsObjCCompatibleFuncTy(ty: Ty): Bool {
     return true
 }
 
+func FunctionTypeOf(node: Node): FuncTy {
+    (TyOf(node) as FuncTy) ?? throw NoneValueException("Expected an Objective-C function type")
+}
+
+func ClassLikeTypeOf(node: Node): ClassLikeTy {
+    (TyOf(node) as ClassLikeTy) ?? throw NoneValueException("Expected an Objective-C class or interface type")
+}
+
 public func IsObjCMirror(decl: Decl): Bool { return decl.TestAttr(Attribute.OBJ_C_FOREIGN) }
 public func IsObjCMirrorInterfaceHandleWrapper(decl: Decl): Bool { return decl.TestAttr(Attribute.OBJ_C_FOREIGN_INTERFACE_HANDLE_WRAPPER) }
 public func IsObjCMirrorSubtype(decl: Decl): Bool { let ty = decl.GetTy(); CJC_NULLPTR_CHECK(ty); return IsObjCMirrorSubtype(ty.getOrThrow()) }
@@ -124,13 +130,11 @@ public func IsObjCMirrorSubtype(ty: Ty): Bool {
     if (let Some(it) <- (ty as InterfaceTy)) {
         return HasMirrorSuperInterface(it.declPtr.getOrThrow())
     }
-    let ctOpt = ty as ClassTy
-    let ct = ctOpt ?? return false
-    let value = ct
+    let value = (ty as ClassTy) ?? return false
     let hasMirrorSuperInterface = HasMirrorSuperInterface(value.decl.getOrThrow())
-    let parent = value.GetSuperClassTy()
-    if (parent.isNone() || parent.getOrThrow().IsObject()) { return hasMirrorSuperInterface }
-    return hasMirrorSuperInterface || IsObjCMirrorSubtype(parent.getOrThrow()) || IsObjCMirror(parent.getOrThrow())
+    let parent = value.GetSuperClassTy() ?? return hasMirrorSuperInterface
+    if (parent.IsObject()) { return hasMirrorSuperInterface }
+    return hasMirrorSuperInterface || IsObjCMirrorSubtype(parent) || IsObjCMirror(parent)
 }
 
 public func IsObjCImpl(ty: Ty): Bool { if (let Some(value) <- (ty as ClassLikeTy)) { if (let Some(decl) <- value.commonDecl) { return IsObjCImpl(decl) } }; return false }
@@ -147,7 +151,6 @@ public func IsObjCFuncOrBlock(decl: Decl): Bool { return IsObjCFunc(decl) || IsO
 public func IsObjCFuncOrBlock(ty: Ty): Bool { return IsObjCFunc(ty) || IsObjCBlock(ty) }
 public func IsObjCId(ty: Ty): Bool { if (let Some(value) <- (ty as InterfaceTy)) { if (let Some(decl) <- value.declPtr) { return IsObjCId(decl) } }; return false }
 public func IsObjCId(decl: Decl): Bool { return decl.fullPackageName == OBJ_C_LANG_PACKAGE_IDENT && decl.identifier.Val() == OBJ_C_ID_IDENT }
-// Upstream a51ced71, ObjC/Utils/ASTQuery.cpp:419-650.
 public func IsNativeObjCIdMarker(ty: Ty): Bool {
     if (let Some(st) <- (ty as StructTy)) {
         if (let Some(decl) <- st.decl) {
@@ -158,10 +161,10 @@ public func IsNativeObjCIdMarker(ty: Ty): Bool {
 }
 
 private func GetCtorParams(fd: FuncDecl): Option<ArrayList<FuncParam>> {
-    if (!fd.TestAttr(Attribute.CONSTRUCTOR) || fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) {
-        return None
-    }
-    return Some(BodyOf(fd).paramLists[0].params)
+    if (!fd.TestAttr(Attribute.CONSTRUCTOR)) { return None }
+    let body = fd.funcBody ?? return None
+    if (body.paramLists.isEmpty()) { return None }
+    return Some(body.paramLists[0].params)
 }
 
 private func IsNativeObjCIdMarkerParam(param: FuncParam): Bool {
@@ -199,8 +202,9 @@ public func GetFuncMember(decl: ClassDecl, predicate: (FuncDecl) -> Bool): Optio
 }
 
 public func HasNativeObjCIdMarkerParam(fd: FuncDecl): Bool {
-    if (fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) { return false }
-    for (param in BodyOf(fd).paramLists[0].params) {
+    let body = fd.funcBody ?? return false
+    if (body.paramLists.isEmpty()) { return false }
+    for (param in body.paramLists[0].params) {
         if (IsNativeObjCIdMarkerParam(param)) { return true }
     }
     return false
@@ -286,7 +290,6 @@ public func IsObjCImplUserCtor(fd: FuncDecl): Bool {
     return fd.TestAttr(Attribute.CONSTRUCTOR) && !IsObjCImplBaseCtor(fd) && !IsObjCImplRegDataCtor(fd)
 }
 
-// Upstream a51ced71, ASTQuery.cpp:674-694.
 public func IsGeneratedMember(decl: Decl): Bool {
     if (decl.isObjCGeneratedMember || IsObjCImplRegistryCompanionField(decl)) { return true }
     if (let Some(fd) <- (decl as FuncDecl)) {
@@ -295,7 +298,6 @@ public func IsGeneratedMember(decl: Decl): Bool {
     return false
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:22-36.
 private func GetMirrorSuperClass(target: ClassLikeDecl): Option<ClassDecl> {
     if (let Some(classDecl) <- (target as ClassDecl)) {
         if (let Some(superClass) <- classDecl.GetSuperClassDecl()) {
@@ -310,7 +312,6 @@ private func GetMirrorSuperClass(target: ClassLikeDecl): Option<ClassDecl> {
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:82-91.
 public func FindMirrorMember(mirrorMemberIdent: String, target: InheritableDecl): Option<Decl> {
     for (memberDecl in target.GetMemberDeclPtrs()) {
         if (memberDecl.identifier == mirrorMemberIdent) {
@@ -320,7 +321,6 @@ public func FindMirrorMember(mirrorMemberIdent: String, target: InheritableDecl)
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:93-101.
 public func FindMirrorMember(target: InheritableDecl, pred: (Decl) -> Bool): Option<Decl> {
     for (decl in target.GetMemberDeclPtrs()) {
         if (pred(decl)) {
@@ -330,12 +330,10 @@ public func FindMirrorMember(target: InheritableDecl, pred: (Decl) -> Bool): Opt
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:103-106.
 public func HasMirrorSuperClass(target: ClassLikeDecl): Bool {
     return GetMirrorSuperClass(target).isSome()
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:108-117.
 public func HasMirrorSuperInterface(target: ClassLikeDecl): Bool {
     for (parentTy in target.GetSuperInterfaceTys()) {
         if (IsObjCMirror(parentTy)) {
@@ -345,7 +343,6 @@ public func HasMirrorSuperInterface(target: ClassLikeDecl): Bool {
     return false
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:119-130.
 public func GetNativeHandleField(target: ClassDecl): Option<VarDecl> {
     var current: Option<ClassDecl> = Some(target)
     while (let Some(decl) <- current) {
@@ -359,10 +356,8 @@ public func GetNativeHandleField(target: ClassDecl): Option<VarDecl> {
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:132-140.
 public func IsObjCInitMethod(fd: FuncDecl): Bool { return fd.TestAttr(Attribute.OBJ_C_INIT) }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:142-153.
 public func IsNativeHandleGetter(decl: Decl): Bool {
     return decl.identifier.Val() == NATIVE_HANDLE_GETTER_IDENT
 }
@@ -370,9 +365,7 @@ public func IsNativeHandleGetter(decl: Decl): Bool {
 public func GetNativeHandleGetter(target: ClassLikeDecl): Option<FuncDecl> {
     var owner = target
     while (let Some(cd) <- (owner as ClassDecl)) {
-        let parent = GetMirrorSuperClass(cd)
-        if (parent.isNone()) { break }
-        owner = parent.getOrThrow()
+        owner = GetMirrorSuperClass(cd) ?? break
     }
     for (member in owner.GetMemberDeclPtrs()) {
         if (let Some(fd) <- (member as FuncDecl)) {
@@ -382,7 +375,6 @@ public func GetNativeHandleGetter(target: ClassLikeDecl): Option<FuncDecl> {
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:155-165.
 public func GetObjCMirrorInterfaceHandleWrapper(importManager: SemaImportManager, target: ClassLikeDecl): Option<ClassDecl> {
     CJC_ASSERT(IsObjCMirror(TyOf(target)))
     let synthetic = importManager.GetImportedDecl<ClassDecl>(target.fullPackageName,
@@ -392,7 +384,6 @@ public func GetObjCMirrorInterfaceHandleWrapper(importManager: SemaImportManager
     return synthetic
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:167-176.
 public func GetFinalizer(target: ClassDecl): Option<FuncDecl> {
     for (member in target.GetMemberDeclPtrs()) {
         if (member.TestAttr(Attribute.FINALIZER)) {
@@ -402,7 +393,6 @@ public func GetFinalizer(target: ClassDecl): Option<FuncDecl> {
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:206-212.
 public func GetImplSuperClass(target: ClassDecl): Option<ClassDecl> {
     let superClass = target.GetSuperClassDecl()
     CJC_NULLPTR_CHECK(superClass)
@@ -412,7 +402,6 @@ public func GetImplSuperClass(target: ClassDecl): Option<ClassDecl> {
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:214-217.
 public func HasImplSuperClass(target: ClassDecl): Bool {
     return GetImplSuperClass(target).isSome()
 }
@@ -420,17 +409,14 @@ public func HasImplSuperClass(target: ClassDecl): Bool {
 public func IsNSObject(decl: ClassDecl): Bool { return NameGenerator.GetObjCDeclName(decl) == "NSObject" }
 public func IsNSString(decl: ClassDecl): Bool { return NameGenerator.GetObjCDeclName(decl) == "NSString" }
 public func IsGeneratedNSStringCtor(fd: FuncDecl): Bool {
-    if (fd.identifier.Val() != "init" || !fd.TestAttr(Attribute.CONSTRUCTOR) ||
-        !fd.TestAttr(Attribute.COMPILER_ADD) || fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) {
-        return false
-    }
-    let params = BodyOf(fd).paramLists[0].params
+    if (fd.identifier.Val() != "init" || !fd.TestAttr(Attribute.COMPILER_ADD)) { return false }
+    let params = GetCtorParams(fd) ?? return false
     return params.size == 1 && params[0].typeNode.getOrThrow().symbol.getOrThrow().name == "String"
 }
 public func IsGeneratedNSObjectToString(fd: FuncDecl): Bool {
-    if (fd.identifier.Val() != "toString" || !fd.TestAttr(Attribute.COMPILER_ADD) ||
-        fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) { return false }
-    return BodyOf(fd).paramLists[0].params.isEmpty()
+    if (fd.identifier.Val() != "toString" || !fd.TestAttr(Attribute.COMPILER_ADD)) { return false }
+    let body = fd.funcBody ?? return false
+    return !body.paramLists.isEmpty() && body.paramLists[0].params.isEmpty()
 }
 private func IsGeneratedStringConversion(fd: FuncDecl): Bool {
     let owner = GetOwnerClass(fd) ?? return false
@@ -439,15 +425,12 @@ private func IsGeneratedStringConversion(fd: FuncDecl): Bool {
 }
 
 public func IsValidObjCMirror(ty: Ty): Bool {
-    let classLikeTyOpt = ty as ClassLikeTy
-    let classLikeTy = classLikeTyOpt ?? return false
-    let value = classLikeTy
-    if (let None <- value.commonDecl) { return false }
-    if (!IsObjCMirror(value.commonDecl.getOrThrow())) { return false }
+    let value = (ty as ClassLikeTy) ?? return false
+    let decl = value.commonDecl ?? return false
+    if (!IsObjCMirror(decl)) { return false }
     for (parent in value.GetSuperInterfaceTys()) { if (!IsValidObjCMirror(parent)) { return false } }
     if (let Some(classTy) <- (ty as ClassTy)) {
-        if (let None <- classTy.GetSuperClassTy()) { return true }
-        let superTy = classTy.GetSuperClassTy().getOrThrow()
+        let superTy = classTy.GetSuperClassTy() ?? return true
         if (superTy.IsObject()) { return true }
         return IsValidObjCMirror(superTy)
     }
@@ -461,7 +444,7 @@ public func IsValidObjCMirrorSubtype(ty: Ty): Bool {
         if (!IsValidObjCMirror(parent)) { return false }
         hasMirrorSuperInterface = true
     }
-    let parent = classTy.GetSuperClassTy()
-    if (parent.isNone() || parent.getOrThrow().IsObject()) { return hasMirrorSuperInterface }
-    return IsValidObjCMirrorSubtype(parent.getOrThrow()) || IsValidObjCMirror(parent.getOrThrow())
+    let parent = classTy.GetSuperClassTy() ?? return hasMirrorSuperInterface
+    if (parent.IsObject()) { return hasMirrorSuperInterface }
+    return IsValidObjCMirrorSubtype(parent) || IsValidObjCMirror(parent)
 }

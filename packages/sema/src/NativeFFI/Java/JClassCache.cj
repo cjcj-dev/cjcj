@@ -7,7 +7,7 @@ import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{CreateIsPtrNullCheckCall, InteropLibBridge, WithinFile}
 
 public class JClassCache {
-    private static var nextId: Int64 = 0
+    private var nextId: Int64 = 0
     private let importManager: SemaImportManager
     private let typeManager: TypeManager
     private let ilib: InteropLibBridge
@@ -24,8 +24,8 @@ public class JClassCache {
     }
 
     private func GetNewAccessorName(classTypeJniName: String): String {
-        let id = JClassCache.nextId
-        JClassCache.nextId = id + 1
+        let id = nextId
+        nextId++
         return "jclass$" + UnqualifiedJniTypeName(classTypeJniName) + "${id}"
     }
 

@@ -506,7 +506,6 @@ class ParseTypePortTest {
         @Expect(countErrors(parsed[1]) > 0, true)
     }
 
-    // Upstream 5fd26cc0 unittests/Parse/ParseTypeTest.cpp ParseOptionTypeWithNewlines.
     @TestCase
     func parseOptionTypeWithNewlines(): Unit {
         let sources = [
@@ -549,7 +548,6 @@ class ParseTypePortTest {
         }
     }
 
-    // Upstream 5fd26cc0 unittests/Parse/ParseTypeTest.cpp RejectNewlineAfterOptionPrefix.
     @TestCase
     func rejectNewlineAfterOptionPrefix(): Unit {
         let sources = ["?\nInt64", "?\n?Int64"]
@@ -566,7 +564,6 @@ class ParseTypePortTest {
         }
     }
 
-    // Upstream a496a600 unittests/Parse/ParseTypeTest.cpp UnclosedOptionalTypeArgumentPosition.
     @TestCase
     func unclosedOptionalTypeArgumentPosition(): Unit {
         let types = ["A<O", "?A<O", "? ?A<O", "?A<OtherType"]
@@ -686,6 +683,21 @@ private func callDepth(expr: Expr): Int64 {
 
 @Test
 class ParserPortTest {
+    @TestCase
+    func contextualNameAndOptionalSuffixLookahead(): Unit {
+        let parser = Parser("public /* comment */\n\nname?\n.field", DiagnosticEngine(), SourceManager())
+        @Assert(parser.SkipKeyWordIdentifier())
+        @Expect(parser.newlineSkipped)
+        @Expect(parser.firstNLPosition.line, 1)
+        @Expect(!parser.SkipKeyWordIdentifier())
+        @Assert(parser.Skip(TokenKind.IDENTIFIER))
+        @Expect(parser.SeeingOptionalSuffix())
+        @Assert(parser.Seeing(TokenKind.QUEST))
+        @Expect(parser.SeeingOptionalSuffix())
+        let call = Parser("?\n()", DiagnosticEngine(), SourceManager())
+        @Expect(!call.SeeingOptionalSuffix())
+    }
+
     @TestCase
     func primaryConstructorAbstractnessTracksBodyPresence(): Unit {
         let parser = Parser("", DiagnosticEngine(), SourceManager())

@@ -493,9 +493,8 @@ extend Translator {
         }
         let intrinsicKind = LookupPackageIntrinsicKind(packageName, identifier) ?? IntrinsicKind.NOT_INTRINSIC
 
-        // Translate arguments (mirrors TranslateFuncArgs(expr, nullptr, nullptr)): generate the
-        // `this` object first for a non-static member intrinsic, then the explicit args with no
-        // expected-type coercion.
+        // Translate the receiver first for a non-static member intrinsic, then the explicit
+        // arguments without expected-type coercion.
         let args = ArrayList<IrVal>()
         let previousDefaultArgs = ArrayList<IrVal>()
         if (let Some(callee) <- expr.resolvedFunction) {

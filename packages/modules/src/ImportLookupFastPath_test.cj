@@ -20,13 +20,11 @@ private func OracleAddDeclIfMissing(values: ArrayList<Decl>, decl: Decl): Unit {
             return
         }
     }
-    var idx: Int64 = 0
-    while (idx < values.size) {
+    for (idx in 0..values.size) {
         if (OracleCompDeclByPos(decl, values[idx])) {
             values.add(decl, at: idx)
             return
         }
-        idx++
     }
     values.add(decl)
 }

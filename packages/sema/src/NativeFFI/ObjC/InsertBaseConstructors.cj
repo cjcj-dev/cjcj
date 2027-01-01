@@ -5,7 +5,6 @@ import cjcj::ast.*
 import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{BodyOf, CreateSuperCall, TyOf, WithinFile}
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertBaseCtorDecl.cpp:21-71.
 public class InsertBaseCtorDecl <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {
@@ -28,7 +27,6 @@ public class InsertBaseCtorDecl <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertBaseCtorBody.cpp:25-108.
 public class InsertBaseCtorBody <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {

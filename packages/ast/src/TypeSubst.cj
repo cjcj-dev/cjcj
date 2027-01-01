@@ -114,10 +114,8 @@ public class TypeSubst {
 
     public func Clone(): TypeSubst {
         let out = TypeSubst()
-        var idx: Int64 = 0
-        while (idx < entries.size) {
+        for (idx in 0..entries.size) {
             out.Put(entries.KeyAt(idx).value, entries.ValueAt(idx))
-            idx++
         }
         return out
     }

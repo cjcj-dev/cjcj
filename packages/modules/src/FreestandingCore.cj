@@ -214,7 +214,7 @@ private func populateMissingFreestandingCoreDecls(typeManager: CjoTypeManager, p
     var ctypeDeclOpt: Option<InterfaceDecl> = None
     for (f in pkg.files) {
         for (d in f.decls) {
-            if (d.identifier.Val() == CTYPE_NAME && (d as InterfaceDecl).isSome()) {
+            if (d.identifier.Val() == CTYPE_NAME && (d is InterfaceDecl)) {
                 ctypeDeclOpt = d as InterfaceDecl
                 break
             }

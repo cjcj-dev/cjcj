@@ -5,7 +5,6 @@ import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::basic.DiagKindRefactor
 
 public class CheckTopLevelFuncTypes <: Handler<TypeCheckContext> {
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckTopLevelFuncTypes.cpp:19-43.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
         let fdOpt = ctx.target as FuncDecl
         let fd = fdOpt ?? return ()

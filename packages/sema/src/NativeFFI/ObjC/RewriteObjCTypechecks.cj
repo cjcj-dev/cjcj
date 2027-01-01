@@ -4,11 +4,10 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateType, FFICreateOptionNoneRef, FFICreateOptionSomeCall, FFIGetOptionTy, TyOf,
-    WithinFile}
+import cjcj::sema.NativeFFI.{CloneExpr, CreateType, FFICreateOptionNoneRef, FFICreateOptionSomeCall, FFIGetOptionTy,
+    TyOf, WithinFile}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, V_COMPILER}
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:29-40.
 private func ShouldDesugarTypecheck(typeNode: Type, expr: Expr): Bool {
     let castTarget = Ty.GetDeclOfTy(typeNode.GetTy()) ?? return false
     let objTarget = Ty.GetDeclOfTy(expr.GetTy()) ?? return false
@@ -29,7 +28,6 @@ private func CreateRuntimeTypeCheck(ctx: InteropContext, kind: TypeKind, name: S
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:42-112.
 private func DesugarIsExpr(ctx: InteropContext, expr: IsExpr): Unit {
     let isType = expr.isType.getOrThrow()
     let leftExpr = expr.leftExpr.getOrThrow()
@@ -37,7 +35,7 @@ private func DesugarIsExpr(ctx: InteropContext, expr: IsExpr): Unit {
         return
     }
 
-    let classLikeTy = (TyOf(isType) as ClassLikeTy).getOrThrow()
+    let classLikeTy = ClassLikeTypeOf(isType)
     let typeDecl = classLikeTy.commonDecl.getOrThrow()
     let targetName = NameGenerator.GetObjCDeclName(typeDecl)
     if (IsObjCId(typeDecl)) {
@@ -71,7 +69,6 @@ private func DesugarIsExpr(ctx: InteropContext, expr: IsExpr): Unit {
     expr.desugarExpr = WithinFile<MatchExpr>(CreateMatchExpr(leftExpr, matchCases, boolTy), curFile)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:114-200.
 private func DesugarAsExpr(ctx: InteropContext, expr: AsExpr): Unit {
     let asType = expr.asType.getOrThrow()
     let leftExpr = expr.leftExpr.getOrThrow()
@@ -82,9 +79,8 @@ private func DesugarAsExpr(ctx: InteropContext, expr: AsExpr): Unit {
     let curFile = expr.curFile
     CJC_NULLPTR_CHECK(curFile)
     CJC_ASSERT(expr.desugarExpr.isNone())
-    let castTy = TyOf(asType)
-    let classLikeTy = (castTy as ClassLikeTy).getOrThrow()
-    let typeDecl = classLikeTy.commonDecl.getOrThrow()
+    let castTy = ClassLikeTypeOf(asType)
+    let typeDecl = castTy.commonDecl.getOrThrow()
     if (IsObjCId(typeDecl)) {
         return
     }
@@ -116,11 +112,10 @@ private func DesugarAsExpr(ctx: InteropContext, expr: AsExpr): Unit {
     let objCIdMatchCase = CreateMatchCase(objCIdTypePattern, objCIdBranch)
     objCIdMatchCase.patternGuard = checkCall
     matchCases.add(objCIdMatchCase)
-    matchCases.add(CreateMatchCase(WildcardPattern(), FFICreateOptionNoneRef(ctx.importManager, ctx.typeManager, classLikeTy)))
+    matchCases.add(CreateMatchCase(WildcardPattern(), FFICreateOptionNoneRef(ctx.importManager, ctx.typeManager, castTy)))
     expr.desugarExpr = WithinFile<MatchExpr>(CreateMatchExpr(leftExpr, matchCases, castResultTy), curFile)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:202-221.
 private func CollectTypePatternWithObjCClass(_: InteropContext, pattern: Pattern): ArrayList<TypePattern> {
     let result = ArrayList<TypePattern>()
     let walker = Walker(pattern, visitPre: { node: Node =>
@@ -139,7 +134,6 @@ private func CollectTypePatternWithObjCClass(_: InteropContext, pattern: Pattern
     return result
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:223-247.
 private func CollectTypePatternWithObjCClass(
     ctx: InteropContext, patterns: ArrayList<Pattern>): ArrayList<TypePattern> {
     let result = ArrayList<TypePattern>()
@@ -161,7 +155,6 @@ private func CollectTypePatternWithObjCClass(
     return result
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:249-258.
 private func CreateTmpVarPattern(ty: Ty): VarPattern {
     let variable = CreateTmpVarDecl()
     let varPattern = VarPattern()
@@ -172,14 +165,14 @@ private func CreateTmpVarPattern(ty: Ty): VarPattern {
     return varPattern
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:260-294.
 private func CastAndSubstituteVars(
     ctx: InteropContext, expr: Expr, patternVars: ArrayList<(VarDecl, Ty)>): Block {
     let curFile = expr.curFile
     let varsBlock = WithinFile<Block>(Block(), curFile)
     let varsMapping = HashMap<Decl, Decl>()
     for ((varDecl, castTy) in patternVars) {
-        let castDecl = (Ty.GetDeclOfTy(Some(castTy)).getOrThrow() as ClassLikeDecl).getOrThrow()
+        let castDecl = Ty.GetDeclOfTy(Some(castTy)).flatMap({ value => value as ClassLikeDecl }) ??
+            throw NoneValueException("Expected ClassLikeDecl")
         let nativeHandle = ctx.factory.CreateNativeHandleExpr(
             WithinFile<RefExpr>(CreateRefExpr(varDecl), curFile))
         let initializer = ctx.factory.WrapEntity(nativeHandle, castTy, withRetain: Retain.RETAINED)
@@ -204,7 +197,6 @@ private func CastAndSubstituteVars(
     return varsBlock
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:296-372.
 private func DesugarMatchCaseExpr(ctx: InteropContext, expr: MatchCase): Unit {
     let typePatterns = CollectTypePatternWithObjCClass(ctx, expr.patterns)
     if (typePatterns.isEmpty()) {
@@ -215,19 +207,22 @@ private func DesugarMatchCaseExpr(ctx: InteropContext, expr: MatchCase): Unit {
     let interopGuards = ArrayList<Expr>()
     let patternVars = ArrayList<(VarDecl, Ty)>()
     for (typePattern in typePatterns) {
-        if (typePattern.pattern.getOrThrow() is WildcardPattern) {
-            typePattern.pattern = CreateTmpVarPattern(TyOf(typePattern.typeNode.getOrThrow()))
-            typePattern.pattern.getOrThrow().curFile = expr.curFile
+        let varPattern = match (typePattern.pattern.getOrThrow()) {
+            case _: WildcardPattern =>
+                let tmp = CreateTmpVarPattern(TyOf(typePattern.typeNode.getOrThrow()))
+                tmp.curFile = expr.curFile
+                typePattern.pattern = tmp
+                tmp
+            case binding: VarPattern => binding
+            case _ => throw NoneValueException("Expected a variable or wildcard pattern")
         }
-
-        let varPattern = (typePattern.pattern.getOrThrow() as VarPattern).getOrThrow()
-        let originalTy = TyOf(varPattern)
-        let classLikeTy = (originalTy as ClassLikeTy).getOrThrow()
-        let targetName = NameGenerator.GetObjCDeclName(classLikeTy.commonDecl.getOrThrow())
+        let originalTy = ClassLikeTypeOf(varPattern)
+        let targetName = NameGenerator.GetObjCDeclName(originalTy.commonDecl.getOrThrow())
         typePattern.typeNode = CreateType(TyOf(objCIdDecl))
         varPattern.SetTy(TyOf(objCIdDecl))
-        varPattern.varDecl.getOrThrow().SetTy(TyOf(objCIdDecl))
-        patternVars.add((varPattern.varDecl.getOrThrow(), originalTy))
+        let variable = varPattern.varDecl.getOrThrow()
+        variable.SetTy(TyOf(objCIdDecl))
+        patternVars.add((variable, originalTy))
 
         let checkCall = CreateRuntimeTypeCheck(ctx, originalTy.kind, targetName, varPattern, expr.curFile) ?? return ()
         interopGuards.add(checkCall)
@@ -236,7 +231,7 @@ private func DesugarMatchCaseExpr(ctx: InteropContext, expr: MatchCase): Unit {
     var guard: Expr
     if (let Some(patternGuard) <- expr.patternGuard) {
         let guardVarsBlock = CastAndSubstituteVars(ctx, patternGuard, patternVars)
-        guard = (ASTCloner.Clone(patternGuard) as Expr).getOrThrow()
+        guard = CloneExpr(patternGuard)
         guardVarsBlock.body.add(patternGuard)
         guardVarsBlock.SetTy(TyOf(guard))
         guard.desugarExpr = guardVarsBlock
@@ -264,10 +259,10 @@ private func DesugarLetCondition(ctx: InteropContext, condition: Expr, body: Opt
     if (typePatterns.isEmpty()) { return None }
     CJC_ASSERT(typePatterns.size == 1)
     let typePattern = typePatterns[0]
-    let varPattern = (typePattern.pattern.getOrThrow() as VarPattern).getOrThrow()
-    let originalTy = TyOf(varPattern)
-    let classLikeTy = (originalTy as ClassLikeTy).getOrThrow()
-    let targetName = NameGenerator.GetObjCDeclName(classLikeTy.commonDecl.getOrThrow())
+    let varPattern = typePattern.pattern.flatMap({ value => value as VarPattern }) ??
+        throw NoneValueException("Expected VarPattern")
+    let originalTy = ClassLikeTypeOf(varPattern)
+    let targetName = NameGenerator.GetObjCDeclName(originalTy.commonDecl.getOrThrow())
     let idTy = TyOf(ctx.bridge.GetObjCIdDecl().getOrThrow())
     typePattern.typeNode = CreateType(idTy)
     typePattern.SetTy(idTy)
@@ -285,7 +280,6 @@ private func DesugarLetCondition(ctx: InteropContext, condition: Expr, body: Opt
     Some((CreateBinaryExpr(condition, check, TokenKind.AND), block))
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCTypechecks.cpp:495-546.
 public class RewriteObjCTypechecks <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (file in ctx.pkg.files) {

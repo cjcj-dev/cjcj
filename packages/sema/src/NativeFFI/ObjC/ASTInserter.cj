@@ -9,7 +9,6 @@ public enum InsertMode {
     | RECURSIVE
 }
 
-// Upstream a51ced71, ObjC/Utils/ASTInserter.cpp:26-70.
 private class InsertLocation {
     public let curFile: Option<File>
     public let fullPackageName: String
@@ -55,7 +54,6 @@ private func Bind(node: Node, loc: InsertLocation, mode: InsertMode): Unit {
     }
 }
 
-// Upstream a51ced71, ObjC/Utils/ASTInserter.cpp:73-115.
 public class ASTInserter {
     public func InsertInto(target: File, decl: Decl, mode!: InsertMode = InsertMode.RECURSIVE): Unit {
         Bind(decl, InsertLocation(Some(target), target.GetFullPackageName(), target.end), mode)

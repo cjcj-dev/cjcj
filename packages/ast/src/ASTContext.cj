@@ -701,15 +701,13 @@ public class ASTContext {
     }
 
     public func StoreOuterVarWithPatternDecl(vd: VarDecl, vpd: VarWithPatternDecl): Unit {
-        var idx: Int64 = 0
-        while (idx < varDeclToVarWithPatternDeclMap.size) {
+        for (idx in 0..varDeclToVarWithPatternDeclMap.size) {
             let entry = varDeclToVarWithPatternDeclMap[idx]
             if (entry.varDecl == vd) {
                 entry.patternDecl = vpd
                 varDeclToVarWithPatternDeclIndex[vd.objectId] = vpd
                 return
             }
-            idx++
         }
         varDeclToVarWithPatternDeclMap.add(OuterVarWithPatternDecl(vd, vpd))
         varDeclToVarWithPatternDeclIndex[vd.objectId] = vpd

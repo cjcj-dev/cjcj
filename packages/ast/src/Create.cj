@@ -814,7 +814,6 @@ public func CreateFile(path: String): File {
     return file
 }
 
-// Upstream fbf15ec8, AST/Create.cpp:760-767.
 public func CreatePropDecl(): PropDecl {
     let decl = PropDecl()
     decl.EnableAttr(Attribute.COMPILER_ADD)

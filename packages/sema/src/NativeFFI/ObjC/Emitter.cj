@@ -2,7 +2,6 @@ package cjcj::sema.NativeFFI.ObjC
 
 import std.collection.*
 
-// C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/Emitter.h:30-41.
 public struct EmittableObjCFuncMetainfo {
     public var identifier: String = ""
     public var mangledIdentifier: String = ""
@@ -18,7 +17,6 @@ public struct EmittableObjCFuncMetainfo {
     public init() {}
 }
 
-// C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/Emitter.h:43-48.
 public struct EmittableObjCClassMetainfo {
     public var className: String = ""
     public var superclassName: String = ""
@@ -28,7 +26,6 @@ public struct EmittableObjCClassMetainfo {
     public init() {}
 }
 
-// C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/Emitter.h:50-57.
 public struct EmittableObjCPropMetainfo {
     public var name: String = ""
     public var `type`: String = ""
@@ -40,7 +37,6 @@ public struct EmittableObjCPropMetainfo {
     public init() {}
 }
 
-// C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/Emitter.h:59-110 and Emitter.cpp:25-187.
 public class Emitter {
     public static let END: String = "@end\n"
 

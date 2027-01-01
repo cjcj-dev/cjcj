@@ -51,7 +51,7 @@ extend Parser {
         let ret = StructDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            // C++ src/Parse/ParseDecl.cpp:1646 moves annos into ret, leaving the caller's vector empty.
+            // The declaration now owns these annotations.
             annos.clear()
             let key = ExpectView(TokenKind.STRUCT, "expected declaration keyword")
             ret.keywordPos = key.Begin()
@@ -227,7 +227,6 @@ extend Parser {
             let paramList = FuncParamList()
             paramList.leftParenPos = lastView.Begin()
             paramList.begin = paramList.leftParenPos
-            // C++: Parse/ParseDecl.cpp:1227-1250 ParserImpl::ParseEnumConstructorWithArgs.
             ParseOneOrMoreWithSeparator(
                 TokenKind.COMMA,
                 { commaPos: Position =>
@@ -283,7 +282,6 @@ extend Parser {
         return decl
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1282-1289
     func ParseConstraints(decl: Decl): Unit {
         if (let None <- decl.generic) {
             DiagUnexpectedWhere(MakeRange(lastView.Begin(), lastView.End()))
@@ -294,7 +292,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1312-1330
     func ParseInterfaceDeclOrClassDeclGeneric(ret: InheritableDecl): Unit {
         if (Skip(TokenKind.LT)) {
             ret.EnableAttr(Attribute.GENERIC)
@@ -317,7 +314,6 @@ extend Parser {
         decl.upperBoundPos = lastView.Begin()
         while (true) {
             let inheritedType = ParseNonModalBound(decl)
-            // C++: Parse/ParseDecl.cpp:1295-1304 ParserImpl::ParseInheritedTypes.
             if (let Some(refType) <- (inheritedType as RefType) &&
                 refType.ref.identifier == decl.identifier) {
                 DiagDeclCannotInheritTheirSelf(decl, refType)
@@ -356,7 +352,6 @@ extend Parser {
         return ty.astKind == ASTKind.REF_TYPE || ty.astKind == ASTKind.QUALIFIED_TYPE
     }
 
-    // Upstream 293cf32a, src/Parse/ParseDecl.cpp:1079.
     private func ParseClassBody(cd: ClassDecl): ClassBody {
         let ret = ClassBody()
         let brokenHeader = !Skip(TokenKind.LCURL)
@@ -491,7 +486,6 @@ extend Parser {
                     CheckJavaInteropMember(member)
                     CheckObjCInteropMember(member)
                 }
-                // C++: Parse/ParseDecl.cpp:1150-1153 / 1602-1605
                 if (member.astKind == ASTKind.PRIMARY_CTOR_DECL) {
                     if (let Some(structDecl) <- (ret as StructDecl)) {
                         if (member.identifier != structDecl.identifier) {
@@ -634,7 +628,6 @@ extend Parser {
         return ret
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/Parser.cpp:522-554
     private func ParseExtendBody(ed: ExtendDecl, body: DummyBody): Unit {
         if (!Skip(TokenKind.LCURL)) {
             DiagExpectCharacter("'{'", noteStr: "extend declaration must have body")
@@ -665,7 +658,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/Parser.cpp:505-516
     private func ParseExtendedType(extendDecl: ExtendDecl): Unit {
         if (Skip(TokenKind.LT)) {
             extendDecl.EnableAttr(Attribute.GENERIC)

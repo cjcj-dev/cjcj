@@ -291,9 +291,10 @@ public class FlatBufferBuilder <: Resource {
     // flatbuffer_builder.h:785-800 (CreateVector for Offset<T> and std::vector).
     public func CreateVectorOffsets(values: ArrayList<FlatBufferOffset>): FlatBufferOffset {
         StartVector(4, values.size, 4)
+        // StartVector aligns the entire run. Every subsequent offset is four bytes.
         var idx = values.size - 1
         while (idx >= 0) {
-            PrependUOffset(values[idx])
+            PrependU32Raw(UInt32(buffer.size - Int64(values[idx]) + 4))
             idx--
         }
         PrependU32(UInt32(values.size))
@@ -302,7 +303,7 @@ public class FlatBufferBuilder <: Resource {
 
     // flatbuffer_builder.h:855-897 (CreateVectorOfStrings).
     public func CreateVectorOfStrings(values: ArrayList<String>): FlatBufferOffset {
-        let offsets = ArrayList<FlatBufferOffset>()
+        let offsets = ArrayList<FlatBufferOffset>(values.size)
         for (value in values) {
             offsets.add(CreateString(value))
         }
@@ -627,7 +628,7 @@ public class FlatBufferBuilder <: Resource {
             throw IllegalStateException("flatbuffer object is nested")
         }
         Prep(4, elementSize * elementCount)
-        Prep(alignment, elementSize * elementCount)
+        if (alignment != 4) { Prep(alignment, elementSize * elementCount) }
     }
 
     // flatbuffer_builder.h:393-405,1258-1263 (NotNested and one-shot Finish checks).

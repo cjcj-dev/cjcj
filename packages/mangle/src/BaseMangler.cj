@@ -979,8 +979,7 @@ public open class BaseMangler {
                 let worker = BaseMangler(moduleDelimiter)
                 worker.exportIdMode = true
                 for ((name, context) in manglerCtxTable) { worker.manglerCtxTable[name] = context }
-                var groupIndex = stride
-                while (groupIndex < work.size) {
+                for (groupIndex in stride..work.size : workerCount) {
                     let group = work[groupIndex]
                     for ((index, decl) in group.entries) {
                         try { decl.exportId = worker.ComputeExportId(decl, dirty) } catch (e: Exception) {
@@ -989,7 +988,6 @@ public open class BaseMangler {
                             break
                         }
                     }
-                    groupIndex += workerCount
                 }
             }))
         }

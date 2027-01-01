@@ -8,7 +8,6 @@ import std.collection.*
 import cjcj::lex.TokenView
 
 extend Parser {
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:141-164
     private func ParseIrrefutablePattern(attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): Pattern {
         if (Skip(TokenKind.WILDCARD)) {
             return WildcardPattern(lastView.Begin())
@@ -60,7 +59,7 @@ extend Parser {
             ConsumeUntil(TokenKind.NL)
             ret = InvalidDecl(key.Begin())
         }
-        // C++ ParseDecl.cpp:248-252 moves annos through ParseVarOrLetOrConst into ret.
+        // The declaration now owns these annotations.
         annos.clear()
         return ret
     }

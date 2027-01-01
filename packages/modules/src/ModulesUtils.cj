@@ -116,12 +116,10 @@ private func startsWithPath(longPath: ArrayList<String>, shortPath: ArrayList<St
     if (shortPath.size > longPath.size) {
         return false
     }
-    var idx: Int64 = 0
-    while (idx < shortPath.size) {
+    for (idx in 0..shortPath.size) {
         if (longPath[idx] != shortPath[idx]) {
             return false
         }
-        idx++
     }
     return true
 }

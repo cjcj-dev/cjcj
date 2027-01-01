@@ -461,8 +461,7 @@ private func addInterfaceTyUnique(values: ArrayList<InterfaceTy>, ty: InterfaceT
 }
 
 private func insertInterfaceTyByName(values: ArrayList<InterfaceTy>, ty: InterfaceTy): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
+    for (idx in 0..values.size) {
         if (sameInterfaceTyForStableOrder(values[idx], ty)) {
             return
         }
@@ -470,7 +469,6 @@ private func insertInterfaceTyByName(values: ArrayList<InterfaceTy>, ty: Interfa
             values.add(ty, at: idx)
             return
         }
-        idx++
     }
     values.add(ty)
 }

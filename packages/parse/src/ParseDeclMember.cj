@@ -20,7 +20,6 @@ extend Parser {
                 ret.colonPos = lastView.Begin()
                 ret.typeNode = ParseType(compileOptions.IsLocalModeAnalysis())
             } else {
-                // C++ anchor: cangjie_compiler/src/Parse/Parser.cpp:416-419
                 ret.typeNode = InvalidType(PeekView().Begin())
                 DiagExpectCharacter("':'", noteStr: "property declaration must declare type explicitly")
             }
@@ -62,7 +61,6 @@ extend Parser {
         return ret
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:2129-2221
     func CheckClassLikeFuncBodyAbstractness(decl: FuncDecl): Unit {
         let isCommon = decl.TestAttr(Attribute.COMMON)
         let outerDecl = decl.outerDecl ?? return ()
@@ -158,7 +156,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/Parser.cpp:444-490
     func CheckClassLikePropAbstractness(property: PropDecl): Unit {
         let outerDecl = property.outerDecl ?? return ()
         if (outerDecl.TestAttr(Attribute.JAVA_FOREIGN)) {
@@ -453,7 +450,6 @@ extend Parser {
             }
             let body = ParseFuncBody(bodyScope)
             ret.funcBody = body
-            // C++: Parse/ParseDecl.cpp:1051-1057 ParserImpl::ParsePrimaryConstructor.
             ArkTSParserImpl(this).CheckRestParamPlacement(ret, ret.funcBody, annos, scopeKind)
             CheckVariableParams(ret)
             ret.EnableAttr(Attribute.CONSTRUCTOR)

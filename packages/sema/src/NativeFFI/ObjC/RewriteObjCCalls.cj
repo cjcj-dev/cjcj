@@ -4,24 +4,26 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateMemberCall, CreateThisRef, TyOf, WithinFile, WrapReturningLambdaCall}
+import cjcj::sema.NativeFFI.{CloneExpr, CreateMemberCall, CreateThisRef, TyOf, WithinFile, WrapReturningLambdaCall}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCPointerAccess.cpp:29-32.
 private let READ_POINTER_INTRINSIC: String = "readPointer"
 private let WRITE_POINTER_INTRINSIC: String = "writePointer"
 private let OBJCPOINTER_READ_METHOD: String = "read"
 private let OBJCPOINTER_WRITE_METHOD: String = "write"
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCPointerAccess.cpp:34-37.
 private func CreateZero(ty: Ty): Expr {
     return CreateLitConstExpr(LitConstKind.INTEGER, "0", ty)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCPointerAccess.cpp:58-95.
+private func ClonePointerReceiver(callExpr: CallExpr): Expr {
+    let memberAccess = callExpr.baseFunc.flatMap({ value => value as MemberAccess }) ??
+        throw NoneValueException("Expected pointer member access")
+    CloneExpr(memberAccess.baseExpr.getOrThrow())
+}
+
 private func HandleObjCPointerRead(ctx: InteropContext, callExpr: CallExpr): Unit {
-    let memberAccess = (callExpr.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
-    let receiver = (ASTCloner.Clone(memberAccess.baseExpr.getOrThrow()) as Expr).getOrThrow()
+    let receiver = ClonePointerReceiver(callExpr)
     let elementType = TyOf(receiver).typeArgs[0]
     let rawCType = ctx.typeMapper.Cj2CType(elementType)
     let pointerType = ctx.typeManager.GetPointerTy(rawCType)
@@ -42,12 +44,10 @@ private func HandleObjCPointerRead(ctx: InteropContext, callExpr: CallExpr): Uni
     ctx.factory.SetDesugarExpr(callExpr, wrappedCall)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCPointerAccess.cpp:113-151.
 private func HandleObjCPointerWrite(ctx: InteropContext, callExpr: CallExpr): Unit {
-    let memberAccess = (callExpr.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
-    let receiver = (ASTCloner.Clone(memberAccess.baseExpr.getOrThrow()) as Expr).getOrThrow()
+    let receiver = ClonePointerReceiver(callExpr)
     CJC_ASSERT(callExpr.args.size == 1)
-    let valueArg = (ASTCloner.Clone(callExpr.args[0].expr.getOrThrow()) as Expr).getOrThrow()
+    let valueArg = CloneExpr(callExpr.args[0].expr.getOrThrow())
     CJC_ASSERT_WITH_MSG(!TyOf(receiver).typeArgs.isEmpty(), "ObjCPointer typeArgs is empty")
     let elementType = TyOf(receiver).typeArgs[0]
     let rawCType = ctx.typeMapper.Cj2CType(elementType)
@@ -74,7 +74,6 @@ private func HandleObjCPointerWrite(ctx: InteropContext, callExpr: CallExpr): Un
     ctx.factory.SetDesugarExpr(callExpr, call)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCPointerAccess.cpp:155-188.
 public class RewriteObjCPointerAccess <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (file in ctx.pkg.files) {
@@ -105,7 +104,6 @@ public class RewriteObjCPointerAccess <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCFuncCall.cpp:29-40.
 private func GetDirectlyReferencedMemberDecl(expr: Expr): Option<Decl> {
     match (expr) {
         case access: MemberAccess => access.target
@@ -114,10 +112,9 @@ private func GetDirectlyReferencedMemberDecl(expr: Expr): Option<Decl> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCFuncCall.cpp:42-53.
 private func CreateReceiverExpr(expr: Expr): Option<Expr> {
     if (let Some(memberAccess) <- (expr as MemberAccess)) {
-        return Some((ASTCloner.Clone(memberAccess.baseExpr.getOrThrow()) as Expr).getOrThrow())
+        return Some(CloneExpr(memberAccess.baseExpr.getOrThrow()))
     }
     if (let Some(refExpr) <- (expr as RefExpr)) {
         let owningDecl = refExpr.ref.target.getOrThrow().outerDecl.getOrThrow()
@@ -126,7 +123,6 @@ private func CreateReceiverExpr(expr: Expr): Option<Expr> {
     return None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCFuncCall.cpp:55-57.
 private enum ObjCFTypeKind {
     | BLOCK
     | FUNCPTR
@@ -142,7 +138,6 @@ private func GetCallProperty(expr: Expr): Option<(ObjCFTypeKind, Decl)> {
     None
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCFuncCall.cpp:82-151.
 public class RewriteObjCFuncCall <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (file in ctx.pkg.files) {
@@ -158,7 +153,7 @@ public class RewriteObjCFuncCall <: Handler<InteropContext> {
                 if (safeUsage.contains(node)) {
                     return VisitAction.WALK_CHILDREN
                 }
-                let expr = (node as Expr).getOrThrow()
+                let expr = (node as Expr) ?? return VisitAction.WALK_CHILDREN
                 if (let Some((_, owner)) <- GetCallProperty(expr)) {
                     DiagnoseRefactor(ctx.diag, DiagKindRefactor.sema_objc_func_call_property_can_only_be_called,
                         node, owner.identifier.Val()).Emit()
@@ -180,7 +175,7 @@ public class RewriteObjCFuncCall <: Handler<InteropContext> {
                     case _ => ()
                 }
                 for (originalArg in callExpr.args) {
-                    let cloned = (ASTCloner.Clone(originalArg.expr.getOrThrow()) as Expr).getOrThrow()
+                    let cloned = CloneExpr(originalArg.expr.getOrThrow())
                     unwrappedArguments.add(ctx.factory.UnwrapEntity(cloned))
                 }
                 let fptrAccessor = match (fTypeKind) {
@@ -205,7 +200,6 @@ public class RewriteObjCFuncCall <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCBlockConstruction.cpp:35-77.
 public class RewriteObjCBlockConstruction <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (file in ctx.pkg.files) {
@@ -219,7 +213,7 @@ public class RewriteObjCBlockConstruction <: Handler<InteropContext> {
                 if (node.TestAttr(Attribute.IS_BROKEN)) {
                     return VisitAction.SKIP_CHILDREN
                 }
-                let callExpr = (node as CallExpr).getOrThrow()
+                let callExpr = (node as CallExpr) ?? return VisitAction.WALK_CHILDREN
                 if (callExpr.callKind != CallKind.CALL_OBJECT_CREATION) {
                     return VisitAction.WALK_CHILDREN
                 }
@@ -237,7 +231,7 @@ public class RewriteObjCBlockConstruction <: Handler<InteropContext> {
                 if (!TyOf(arg).IsFunc()) {
                     return VisitAction.WALK_CHILDREN
                 }
-                let clonedArg = (ASTCloner.Clone(arg.expr.getOrThrow()) as Expr).getOrThrow()
+                let clonedArg = CloneExpr(arg.expr.getOrThrow())
                 ctx.factory.SetDesugarExpr(callExpr, ctx.factory.CreateObjCBlockFromLambdaCall(clonedArg))
                 return VisitAction.WALK_CHILDREN
             })

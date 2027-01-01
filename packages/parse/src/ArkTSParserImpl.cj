@@ -2,7 +2,6 @@ package cjcj::parse
 
 import std.collection.*
 
-// cangjie_compiler 0ea00df1, src/Parse/NativeFFI/ArkTS/ArkTSParserImpl.cpp:38-115.
 class ArkTSParserImpl {
     let parser: Parser
 

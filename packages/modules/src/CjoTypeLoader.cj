@@ -12,7 +12,6 @@ private func ReadFunctionModes(cfg: FuncTyConfig, info: PackageFormat_FuncTyInfo
     cfg.retMode = ASTMode.FromWire(info.GetRetMode())
 }
 
-// ReferenceLoader.cpp:25-35 SetFuncParentReference.
 private func SetFuncParentReference(funcDecl: FuncDecl, parentDecl: Decl): FuncBody {
     let body = funcDecl.funcBody.getOrThrow()
     match (parentDecl) {
@@ -24,7 +23,6 @@ private func SetFuncParentReference(funcDecl: FuncDecl, parentDecl: Decl): FuncB
     body
 }
 
-// ReferenceLoader.cpp:37-63 SetMemberDeclReference.
 private func SetMemberDeclReference(member: Decl, parentDecl: Decl): Unit {
     let parentTypeDecl = if (let Some(extension) <- (parentDecl as ExtendDecl)) {
         Ty.GetDeclPtrOfTy(extension.GetTy()) ?? parentDecl
@@ -45,7 +43,6 @@ private func SetMemberDeclReference(member: Decl, parentDecl: Decl): Unit {
     }
 }
 
-// ReferenceLoader.cpp:66-109 Wrap2RefType.
 private func Wrap2RefType(ty: Ty): Option<RefType> {
     let kind = ty.kind
     match (kind) {
@@ -83,7 +80,6 @@ private func RequireWrappedType(ty: Ty): Type {
     WrapType(ty) ?? throw NoneValueException("Cannot wrap imported type ${ty.name}")
 }
 
-// ReferenceLoader.cpp:111-153 WrapType.
 private func WrapType(ty: Ty): Option<Type> {
     var hasTypeAlias = false
     if (TypeKindIndex(ty.kind) <= TypeKindIndex(TypeKind.TYPE_BOOLEAN) && ty.kind != TypeKind.TYPE_NOTHING) {
@@ -125,7 +121,6 @@ private func WrapType(ty: Ty): Option<Type> {
     Some(refType)
 }
 
-// ReferenceLoader.cpp:155-170 UpdateType.
 private func UpdateType(astType: Option<Type>, loadedType: Type): Type {
     let existing = astType ?? return loadedType
     if (let Some(ty) <- loadedType.GetTy() && Ty.IsTyCorrect(ty)) {
@@ -148,7 +143,6 @@ private func SetArgumentType(arg: FuncArg): Unit {
     arg.SetTy(ty)
 }
 
-// ReferenceLoader.cpp:172-201 PostLoadReference.
 func PostLoadReference(expr: Expr): Unit {
     if (let Some(callExpr) <- (expr as CallExpr)) {
         callExpr.resolvedFunction = callExpr.baseFunc.getOrThrow().GetTarget().flatMap({ target => target as FuncDecl })
@@ -189,7 +183,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:269-291 LoadType.
     public func LoadType(tyIndex: UInt32): Ty {
         if (tyIndex == 0u32) { return typeManager.GetInvalidTy() }
         CheckCjoTypeIndex(tyIndex, typeCache.size)
@@ -229,11 +222,10 @@ extend CjoSignatureMaterializer {
         typeCache[Int64(index)] = Some(ty)
     }
 
-    // ReferenceLoader.cpp:306-332 SetGenericTy.
     private func SetGenericTy(tyIndex: UInt32, typeObj: PackageFormat_SemaTy): Unit {
         let info = typeObj.GetInfoAsGenericTyInfo().getOrThrow()
         let decl = GetDeclFromIndex(info.GetDeclPtr()) ?? return
-        let genericParamDecl = (decl as GenericParamDecl).getOrThrow()
+        let genericParamDecl = (decl as GenericParamDecl) ?? throw NoneValueException("Expected generic parameter")
         let genericTy = typeManager.GetGenericsTy(genericParamDecl)
         CacheType(tyIndex, genericTy)
         genericTypeCacheEpoch++
@@ -258,7 +250,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:334-344 LoadTypeArgs.
     private func LoadTypeArgs(typeObj: PackageFormat_SemaTy): Array<Ty> {
         let args = typeObj.GetTypeArgs().getOrThrow()
         Array<Ty>(Int64(args.size()), { i => LoadType(args.GetUInt32(UInt32(i))) })
@@ -287,7 +278,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:346-398 SetTypeTy.
     private func SetTypeTy(tyIndex: UInt32, typeObj: PackageFormat_SemaTy): Unit {
         let prevEpoch = loadingNonGenericTypeEpoch.get(tyIndex)
         if (let Some(epoch) <- prevEpoch && epoch == genericTypeCacheEpoch) {
@@ -330,7 +320,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:400-430 LoadInheritedTypes.
     private func LoadInheritedTypes(declObj: PackageFormat_Decl, inheritableDecl: InheritableDecl): Unit {
         let rawTypes = match (inheritableDecl) {
             case _: ClassDecl => declObj.GetInfoAsClassInfo().flatMap({ info => info.GetInheritedTypes() })
@@ -360,7 +349,6 @@ extend CjoSignatureMaterializer {
         while (existing.size > loadedTypes.size) { existing.remove(at: existing.size - 1) }
     }
 
-    // ReferenceLoader.cpp:432-453 LoadGenericConstraintsRef.
     private func LoadGenericConstraintsRef(genericRef: Option<PackageFormat_Generic>, generic: Option<Generic>): Unit {
         let astGeneric = generic ?? return
         let rawGeneric = genericRef ?? (return)
@@ -381,7 +369,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:455-469 LoadAnnotationBaseExpr.
     private func LoadAnnotationBaseExpr(rawAnno: PackageFormat_Anno, annotation: Annotation): Unit {
         if (annotation.kind != AstAnnotationKind.CUSTOM) { return }
         if (let Some(targetCtr) <- GetDeclFromIndex(rawAnno.GetTarget())) {
@@ -421,7 +408,6 @@ extend CjoSignatureMaterializer {
         body.resolvedMode = decl.resolvedMode
     }
 
-    // ReferenceLoader.cpp:471-500 LoadNominalDeclRef.
     private func LoadNominalDeclRef(declObj: PackageFormat_Decl, astDecl: Decl, ty: Ty): Unit {
         if (let Some(inheritableDecl) <- (astDecl as InheritableDecl)) {
             for (member in inheritableDecl.GetMemberDeclPtrs()) {
@@ -439,13 +425,11 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:502-507 LoadTypeAliasDeclRef.
     private func LoadTypeAliasDeclRef(declObj: PackageFormat_Decl, typeAliasDecl: TypeAliasDecl): Unit {
         let info = declObj.GetInfoAsAliasInfo().getOrThrow()
         typeAliasDecl.typeNode = WrapType(LoadType(info.GetAliasedTy()))
     }
 
-    // ReferenceLoader.cpp:509-521 LoadDeclDependencies.
     func LoadDeclDependencies(declObj: PackageFormat_Decl, astDecl: Decl): Unit {
         if (!deserializingCommon) { return }
         let rawDeps = declObj.GetDependencies() ?? (return)
@@ -455,7 +439,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:524-580 LoadDeclRefs.
     func LoadDeclRefs(declObj: PackageFormat_Decl, astDecl: Decl): Unit {
         // LoadType already maps missing incremental-cache entries to InvalidTy.
         let declTy = LoadType(declObj.GetType())
@@ -484,14 +467,15 @@ extend CjoSignatureMaterializer {
             kind == MF_DECL_KIND_CLASS_DECL || kind == MF_DECL_KIND_EXTEND_DECL) {
             LoadNominalDeclRef(declObj, astDecl, declTy)
         } else if (kind == MF_DECL_KIND_TYPE_ALIAS_DECL) {
-            LoadTypeAliasDeclRef(declObj, (astDecl as TypeAliasDecl).getOrThrow())
+            let alias = (astDecl as TypeAliasDecl) ?? throw NoneValueException("Expected type alias")
+            LoadTypeAliasDeclRef(declObj, alias)
         } else if (kind == MF_DECL_KIND_VAR_WITH_PATTERN_DECL) {
             let rawPattern = declObj.GetInfoAsVarWithPatternInfo().flatMap({ info => info.GetIrrefutablePattern() })
             let pattern = (astDecl as VarWithPatternDecl).flatMap({ decl => decl.irrefutablePattern })
             LoadPatternRefs(rawPattern.getOrThrow(), pattern.getOrThrow())
         } else if (kind == MF_DECL_KIND_FUNC_PARAM || kind == MF_DECL_KIND_VAR_DECL ||
             kind == MF_DECL_KIND_PROP_DECL) {
-            let varDecl = (astDecl as VarDeclAbstract).getOrThrow()
+            let varDecl = (astDecl as VarDeclAbstract) ?? throw NoneValueException("Expected variable declaration")
             if (varDecl.typeNode.isNone() &&
                 (declTy.HasAliasTy() || declTy.IsFunc() || varDecl.resolvedMode != ASTMode.NOT)) {
                 varDecl.typeNode = WrapType(declTy)
@@ -511,60 +495,58 @@ extend CjoSignatureMaterializer {
         expr.matchedParentTy = Some(LoadType(info.GetMatchedParentTy()))
     }
 
-    // ReferenceLoader.cpp:582-655 LoadExprRefs.
     func LoadExprRefs(exprObj: PackageFormat_Expr, expr: Expr): Unit {
         let ty = LoadType(exprObj.GetType())
         expr.SetTy(ty)
         expr.mapExpr = GetExprByIndex(exprObj.GetMapExpr())
         let kind = exprObj.GetKind()
-        match {
-            case kind == MF_EXPR_KIND_MEMBER_ACCESS || kind == MF_EXPR_KIND_REF_EXPR =>
+        match (expr) {
+            case member: MemberAccess where kind == MF_EXPR_KIND_MEMBER_ACCESS =>
                 let info = exprObj.GetInfoAsReferenceInfo().getOrThrow()
-                let target = GetDeclFromIndex(info.GetTarget())
-                match (expr) {
-                    case member: MemberAccess where kind == MF_EXPR_KIND_MEMBER_ACCESS =>
-                        member.target = target
-                        LoadReferenceTypes(info, member)
-                    case ref: RefExpr where kind == MF_EXPR_KIND_REF_EXPR =>
-                        ref.ref.target = target
-                        LoadReferenceTypes(info, ref)
-                    case _ => throw NoneValueException("Expected name reference")
-                }
-            case (kind == MF_EXPR_KIND_ARRAY_LIT || kind == MF_EXPR_KIND_ARRAY_EXPR) && ty.kind != TypeKind.TYPE_VARRAY =>
-                let info = exprObj.GetInfoAsArrayInfo().getOrThrow()
-                let initFunc = GetDeclFromIndex(info.GetInitFunc()).flatMap({ decl => decl as FuncDecl })
-                match (expr) {
-                    case literal: ArrayLit where kind == MF_EXPR_KIND_ARRAY_LIT =>
-                        literal.initFunc = initFunc
-                        CJC_ASSERT(initFunc.isSome())
-                    case array: ArrayExpr where kind == MF_EXPR_KIND_ARRAY_EXPR => array.initFunc = initFunc
-                    case _ => throw NoneValueException("Expected array expression")
-                }
-            case kind == MF_EXPR_KIND_LAMBDA_EXPR =>
-                let body = (expr as LambdaExpr).flatMap({ lambda => lambda.funcBody }).getOrThrow()
-                body.SetTy(ty)
-            case kind == MF_EXPR_KIND_LIT_CONST_EXPR =>
-                let literal = (expr as LitConstExpr).getOrThrow()
+                member.target = GetDeclFromIndex(info.GetTarget())
+                LoadReferenceTypes(info, member)
+            case ref: RefExpr where kind == MF_EXPR_KIND_REF_EXPR =>
+                let info = exprObj.GetInfoAsReferenceInfo().getOrThrow()
+                ref.ref.target = GetDeclFromIndex(info.GetTarget())
+                LoadReferenceTypes(info, ref)
+            case _ where (kind == MF_EXPR_KIND_ARRAY_LIT || kind == MF_EXPR_KIND_ARRAY_EXPR) &&
+                ty.kind == TypeKind.TYPE_VARRAY => ()
+            case literal: ArrayLit where kind == MF_EXPR_KIND_ARRAY_LIT =>
+                literal.initFunc = LoadArrayInitializer(exprObj)
+                CJC_ASSERT(literal.initFunc.isSome())
+            case array: ArrayExpr where kind == MF_EXPR_KIND_ARRAY_EXPR =>
+                array.initFunc = LoadArrayInitializer(exprObj)
+            case lambda: LambdaExpr where kind == MF_EXPR_KIND_LAMBDA_EXPR =>
+                lambda.funcBody.getOrThrow().SetTy(ty)
+            case literal: LitConstExpr where kind == MF_EXPR_KIND_LIT_CONST_EXPR =>
                 if (ty.IsString()) { literal.ref = Wrap2RefType(ty) }
                 InitializeLitConstValue(literal)
-            case kind == MF_EXPR_KIND_JUMP_EXPR =>
-                let jump = (expr as JumpExpr).getOrThrow()
+            case jump: JumpExpr where kind == MF_EXPR_KIND_JUMP_EXPR =>
                 jump.refLoop = jump.mapExpr
                 jump.mapExpr = None
-            case kind == MF_EXPR_KIND_CALL_EXPR => LoadCallRefs(exprObj, (expr as CallExpr).getOrThrow())
-            case kind == MF_EXPR_KIND_TRY_EXPR => LoadTryRefs(exprObj, (expr as TryExpr).getOrThrow())
-            case kind == MF_EXPR_KIND_MATCH_EXPR => LoadMatchRefs(exprObj, (expr as MatchExpr).getOrThrow())
-            case kind == MF_EXPR_KIND_FOR_IN_EXPR =>
+            case call: CallExpr where kind == MF_EXPR_KIND_CALL_EXPR => LoadCallRefs(exprObj, call)
+            case attempt: TryExpr where kind == MF_EXPR_KIND_TRY_EXPR => LoadTryRefs(exprObj, attempt)
+            case selection: MatchExpr where kind == MF_EXPR_KIND_MATCH_EXPR => LoadMatchRefs(exprObj, selection)
+            case loop: ForInExpr where kind == MF_EXPR_KIND_FOR_IN_EXPR =>
                 let raw = exprObj.GetInfoAsForInInfo().flatMap({ info => info.GetPattern() })
-                let pattern = (expr as ForInExpr).flatMap({ loop => loop.pattern })
-                LoadPatternRefs(raw.getOrThrow(), pattern.getOrThrow())
-            case kind == MF_EXPR_KIND_LET_PATTERN_DESTRUCTOR =>
-                LoadLetPatternRefs(exprObj, (expr as LetPatternDestructor).getOrThrow())
+                LoadPatternRefs(raw.getOrThrow(), loop.pattern.getOrThrow())
+            case destructure: LetPatternDestructor where kind == MF_EXPR_KIND_LET_PATTERN_DESTRUCTOR =>
+                LoadLetPatternRefs(exprObj, destructure)
+            case _ where kind == MF_EXPR_KIND_MEMBER_ACCESS || kind == MF_EXPR_KIND_REF_EXPR ||
+                kind == MF_EXPR_KIND_ARRAY_LIT || kind == MF_EXPR_KIND_ARRAY_EXPR ||
+                kind == MF_EXPR_KIND_LAMBDA_EXPR || kind == MF_EXPR_KIND_LIT_CONST_EXPR ||
+                kind == MF_EXPR_KIND_JUMP_EXPR || kind == MF_EXPR_KIND_CALL_EXPR || kind == MF_EXPR_KIND_TRY_EXPR ||
+                kind == MF_EXPR_KIND_MATCH_EXPR || kind == MF_EXPR_KIND_FOR_IN_EXPR ||
+                kind == MF_EXPR_KIND_LET_PATTERN_DESTRUCTOR => throw NoneValueException("Mismatched CJO expression")
             case _ => ()
         }
     }
 
-    // ReferenceLoader.cpp:661-712 LoadSubNodeRefs.
+    private func LoadArrayInitializer(obj: PackageFormat_Expr): Option<FuncDecl> {
+        let info = obj.GetInfoAsArrayInfo().getOrThrow()
+        GetDeclFromIndex(info.GetInitFunc()).flatMap({ decl => decl as FuncDecl })
+    }
+
     private func LoadCallRefs(obj: PackageFormat_Expr, call: CallExpr): Unit {
         let operands = obj.GetOperands().getOrThrow()
         CJC_ASSERT(operands.size() - 1u32 == UInt32(call.args.size))
@@ -617,7 +599,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:714-728 LoadSubNodeRefs2.
     private func LoadLetPatternRefs(obj: PackageFormat_Expr, expr: LetPatternDestructor): Unit {
         let patterns = obj.GetInfoAsLetPatternDestructorInfo().flatMap({ info => info.GetPatterns() })
         LoadPatternList(patterns.getOrThrow(), expr.patterns)
@@ -626,7 +607,6 @@ extend CjoSignatureMaterializer {
         expr.initializer.getOrThrow().SetTy(LoadType(initializer.GetType()))
     }
 
-    // ReferenceLoader.cpp:730-743 LoadMatchCaseRef.
     private func LoadMatchCaseRef(index: UInt32, matchCase: MatchCase, selector: Expr): Unit {
         let obj = GetFormatExprByIndex(index)
         matchCase.SetTy(LoadType(obj.GetType()))
@@ -661,7 +641,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // ReferenceLoader.cpp:745-785 LoadPatternRefs.
     private func LoadPatternRefs(obj: PackageFormat_Pattern, pattern: Pattern): Unit {
         let types = obj.GetTypes().getOrThrow()
         CJC_ASSERT(types.size() >= 1u32)
@@ -669,23 +648,23 @@ extend CjoSignatureMaterializer {
         pattern.SetTy(ty)
         pattern.resolvedMode = ASTMode.FromWire(obj.GetTypeMode(0u32))
         let kind = obj.GetKind()
-        match {
-            case kind == MF_PATTERN_KIND_TUPLE_PATTERN =>
-                LoadPatternList(obj.GetPatterns().getOrThrow(), (pattern as TuplePattern).getOrThrow().patterns)
-            case kind == MF_PATTERN_KIND_ENUM_PATTERN =>
-                LoadPatternList(obj.GetPatterns().getOrThrow(), (pattern as EnumPattern).getOrThrow().patterns)
-            case kind == MF_PATTERN_KIND_TYPE_PATTERN =>
-                let typed = (pattern as TypePattern).getOrThrow()
+        match (pattern) {
+            case tuple: TuplePattern where kind == MF_PATTERN_KIND_TUPLE_PATTERN =>
+                LoadPatternList(obj.GetPatterns().getOrThrow(), tuple.patterns)
+            case variant: EnumPattern where kind == MF_PATTERN_KIND_ENUM_PATTERN =>
+                LoadPatternList(obj.GetPatterns().getOrThrow(), variant.patterns)
+            case typed: TypePattern where kind == MF_PATTERN_KIND_TYPE_PATTERN =>
                 LoadPatternRefs(PatternAt(obj.GetPatterns().getOrThrow(), 0u32), typed.pattern.getOrThrow())
                 let node = RequireWrappedType(ty)
                 node.resolvedMode = pattern.resolvedMode
                 typed.typeNode = Some(node)
-            case kind == MF_PATTERN_KIND_EXCEPT_TYPE_PATTERN =>
-                let handler = (pattern as ExceptTypePattern).getOrThrow()
+            case handler: ExceptTypePattern where kind == MF_PATTERN_KIND_EXCEPT_TYPE_PATTERN =>
                 LoadHandlerPattern(obj, types, handler.pattern, handler.types)
-            case kind == MF_PATTERN_KIND_COMMAND_TYPE_PATTERN =>
-                let handler = (pattern as CommandTypePattern).getOrThrow()
+            case handler: CommandTypePattern where kind == MF_PATTERN_KIND_COMMAND_TYPE_PATTERN =>
                 LoadHandlerPattern(obj, types, handler.pattern, handler.types)
+            case _ where kind == MF_PATTERN_KIND_TUPLE_PATTERN || kind == MF_PATTERN_KIND_ENUM_PATTERN ||
+                kind == MF_PATTERN_KIND_TYPE_PATTERN || kind == MF_PATTERN_KIND_EXCEPT_TYPE_PATTERN ||
+                kind == MF_PATTERN_KIND_COMMAND_TYPE_PATTERN => throw NoneValueException("Mismatched CJO pattern")
             case _ => ()
         }
     }

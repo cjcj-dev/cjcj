@@ -5,11 +5,10 @@ import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::modules.SemaImportManager
 import cjcj::sema.{TypeManager, GenerateTypeMapping}
-import cjcj::sema.NativeFFI.{BodyOf, CreateCall, CreateSuperCall, CreateThisCall, CreateThisRef, TyOf, WithinFile,
-    WrapReturningLambdaExpr}
+import cjcj::sema.NativeFFI.{BodyOf, CloneExpr, CreateCall, CreateSuperCall, CreateThisCall, CreateThisRef, TyOf,
+    WithinFile, WrapReturningLambdaExpr}
 import cjcj::utils.CJC_ASSERT_WITH_MSG
 
-// Upstream a51ced71, AfterTypeCheck/Utils/AfterTypeCheckASTTransformer.cpp:29-37.
 private func FuncTyOf(typeManager: TypeManager, params: ArrayList<FuncParam>, retTy: Ty): Ty {
     let paramTys = ArrayList<Ty>()
     for (param in params) {
@@ -30,7 +29,6 @@ public class AfterTypeCheckASTTransformer {
         objCLib = InteropLibBridge(importManager, diag)
     }
 
-    // Upstream a51ced71, AfterTypeCheck/Utils/AfterTypeCheckASTTransformer.cpp:52-57.
     public func TransformToObjCImplRegCompanionField(vd: VarDecl, regComp: ClassDecl): Unit {
         vd.identifier = SrcIdentifier("$reg")
         vd.SetTy(TyOf(regComp))
@@ -41,7 +39,6 @@ public class AfterTypeCheckASTTransformer {
         vd.isObjCGeneratedMember = true
     }
 
-    // Upstream a51ced71, AfterTypeCheck/Utils/AfterTypeCheckASTTransformer.cpp:59-82.
     public func TransformToObjCImplStaticProxyFunc(proxy: FuncDecl, origin: FuncDecl,
         regCompanion: ClassDecl): Unit {
         CJC_ASSERT_WITH_MSG(origin.TestAttr(Attribute.STATIC), "expected static function to be proxied")
@@ -54,14 +51,13 @@ public class AfterTypeCheckASTTransformer {
         }
         let memberAccess = CreateMemberAccess(CreateRefExpr(regCompanion), origin)
         let call = CreateCallExpr(memberAccess, args, Some(origin),
-            Some((TyOf(origin) as FuncTy).getOrThrow().retTy), CallKind.CALL_DECLARED_FUNCTION)
+            Some(FunctionTypeOf(origin).retTy), CallKind.CALL_DECLARED_FUNCTION)
         let nodes = ArrayList<Node>([call])
         let body = BodyOf(proxy).body.getOrThrow().body
         body.clear()
         for (node in nodes) { body.add(node) }
     }
 
-    // Upstream a51ced71, AfterTypeCheck/Utils/AfterTypeCheckASTTransformer.cpp:84-128.
     public func TransformToObjCImplProxyProp(pd: PropDecl, vd: VarDecl, receiver: Decl): Unit {
         pd.identifier = vd.identifier
         pd.SetTy(TyOf(vd))
@@ -76,7 +72,8 @@ public class AfterTypeCheckASTTransformer {
         }
         if (let Some(annotations) <- vd.GetAnnotationsOrNone()) {
             for (anno in annotations) {
-                pd.annotations.add((ASTCloner.Clone(anno) as Annotation).getOrThrow())
+                let cloned = (ASTCloner.Clone(anno) as Annotation) ?? throw NoneValueException("Expected annotation")
+                pd.annotations.add(cloned)
             }
         }
         if (pd.getters.isEmpty()) {
@@ -105,7 +102,6 @@ public class AfterTypeCheckASTTransformer {
         }
     }
 
-    // Upstream a51ced71, AfterTypeCheck/Utils/AfterTypeCheckASTTransformer.cpp:130-146.
     public func TransformToProxyPropGetter(getter: FuncDecl, origin: VarDecl, receiver: Decl, pd: PropDecl): Unit {
         let body = BodyOf(getter).body.getOrThrow()
         body.body.clear()
@@ -120,7 +116,6 @@ public class AfterTypeCheckASTTransformer {
         getter.EnableAttr(Attribute.COMPILER_ADD)
     }
 
-    // Upstream a51ced71, AfterTypeCheck/Utils/AfterTypeCheckASTTransformer.cpp:148-176.
     public func TransformToProxyPropSetter(setter: FuncDecl, origin: VarDecl, receiver: Decl, pd: PropDecl): Unit {
         let param = CreateFuncParam("value", None, None, origin.GetTy())
         let paramRef = CreateRefExpr(param)
@@ -142,7 +137,6 @@ public class AfterTypeCheckASTTransformer {
         setter.DisableAttr(Attribute.MUT)
         setter.EnableAttr(Attribute.COMPILER_ADD)
     }
-    // Upstream a51ced71, AfterTypeCheckASTTransformer.cpp:178-352.
     private func AppendNativeObjCIdMarkerIfNeeded(call: CallExpr, curFile: Option<File>): Unit {
         if (!HasNativeObjCIdMarkerParam(call.resolvedFunction.getOrThrow())) { return }
         call.args.add(CreateFuncArg(WithinFile<RefExpr>(
@@ -179,7 +173,7 @@ public class AfterTypeCheckASTTransformer {
             let superCtor = GetObjCImplBaseCtor(superClass).getOrThrow()
             let call = CreateSuperCall(superClass, superCtor, TyOf(superCtor))
             call.args.add(CreateFuncArg(handleRef))
-            call.args.add(CreateFuncArg((ASTCloner.Clone(regIdRef) as Expr).getOrThrow()))
+            call.args.add(CreateFuncArg(CloneExpr(regIdRef)))
             call.curFile = curFile
             AppendNativeObjCIdMarkerIfNeeded(call, curFile)
             ctorBody.body.getOrThrow().body.add(call)
@@ -241,7 +235,7 @@ public class AfterTypeCheckASTTransformer {
         handleParam.isObjCGeneratedMember = true
         let handleRef = CreateRefExpr(handleParam)
         let regCtor = GetObjCImplRegCompanionBaseCtor(regComp).getOrThrow()
-        let regCall = CreateCall(regCtor, curFile, (ASTCloner.Clone(handleRef) as Expr).getOrThrow())
+        let regCall = CreateCall(regCtor, curFile, CloneExpr(handleRef))
         let tupleTy = typeManager.GetTupleTy([objCLib.GetNativeObjCIdTy().getOrThrow(), TyOf(regComp)])
         let elements = ArrayList<Expr>(); elements.add(handleRef); elements.add(regCall)
         let nodes = ArrayList<Node>(); nodes.add(CreateTupleLit(elements, tupleTy))

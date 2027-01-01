@@ -4,11 +4,10 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{BodyOf, CreateThisCall, CreateType, CreateUnitType, TyOf, WithinFile,
+import cjcj::sema.NativeFFI.{BodyOf, CloneExpr, CreateThisCall, CreateType, CreateUnitType, TyOf, WithinFile,
     WrapReturningLambdaCall}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG, CJC_NULLPTR_CHECK}
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarMirrors.cpp:222-246.
 private func DesugarGetter(ctx: InteropContext, mirror: ClassLikeDecl, propDecl: PropDecl): Unit {
     CJC_ASSERT(!propDecl.getters.isEmpty())
     let getter = propDecl.getters[0]
@@ -32,7 +31,6 @@ private func DesugarGetter(ctx: InteropContext, mirror: ClassLikeDecl, propDecl:
     BodyOf(getter).body.getOrThrow().body.add(wrappedPropGetterCall)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarMirrors.cpp:248-269.
 private func DesugarSetter(ctx: InteropContext, mirror: ClassLikeDecl, propDecl: PropDecl): Unit {
     CJC_ASSERT(propDecl.TestAttr(Attribute.MUT))
     CJC_ASSERT(!propDecl.setters.isEmpty())
@@ -55,7 +53,6 @@ private func DesugarSetter(ctx: InteropContext, mirror: ClassLikeDecl, propDecl:
     BodyOf(setter).body.getOrThrow().body.add(propSetterCall)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarMirrors.cpp:271-288.
 private func DesugarFieldGetter(ctx: InteropContext, mirror: ClassLikeDecl, field: PropDecl): Unit {
     CJC_ASSERT(!field.getters.isEmpty())
     let getter = field.getters[0]
@@ -70,7 +67,6 @@ private func DesugarFieldGetter(ctx: InteropContext, mirror: ClassLikeDecl, fiel
     BodyOf(getter).body.getOrThrow().body.add(wrappedGetInstanceVariableCall)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarMirrors.cpp:290-309.
 private func DesugarFieldSetter(ctx: InteropContext, mirror: ClassLikeDecl, field: PropDecl): Unit {
     CJC_ASSERT(field.TestAttr(Attribute.MUT))
     CJC_ASSERT(!field.setters.isEmpty())
@@ -88,7 +84,6 @@ private func DesugarFieldSetter(ctx: InteropContext, mirror: ClassLikeDecl, fiel
     BodyOf(setter).body.getOrThrow().body.add(setInstanceVariableCall)
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarMirrors.cpp:25-325.
 public class DesugarMirrors <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         let genMirrorLikeClassBody = {decl: ClassLikeDecl =>
@@ -144,7 +139,6 @@ public class DesugarMirrors <: Handler<InteropContext> {
         CJC_ASSERT_WITH_MSG(mirror.astKind == ASTKind.CLASS_DECL,
             "Expected ASTKind::CLASS_DECL instead of " + ASTKindName(mirror.astKind))
         let initCall = ctx.factory.CreateAllocInitCall(ctor)
-        // Upstream 39ad854f, DesugarMirrors.cpp:102-132. Lambda wrap stays in DesugarCtor; do not extract CreateCheckedAllocInit.
         let tempVar = CreateTmpVarDecl(Some(CreateType(TyOf(initCall))), Some(initCall))
         tempVar.curFile = curFile
         let refExpr = CreateRefExpr(tempVar)
@@ -172,7 +166,7 @@ public class DesugarMirrors <: Handler<InteropContext> {
     private func DesugarStaticMethodInitializer(ctx: InteropContext, initializer: FuncDecl): Unit {
         CJC_ASSERT(IsObjCInitMethod(initializer))
         let curFile = initializer.curFile
-        let retTy = (TyOf(initializer) as FuncTy).getOrThrow().retTy
+        let retTy = FunctionTypeOf(initializer).retTy
         let initCall = ctx.factory.CreateAllocInitCall(initializer)
         let wrappedInit = ctx.factory.WrapEntity(initCall, retTy)
         let returnExpr = WithinFile<ReturnExpr>(CreateReturnExpr(wrappedInit), curFile)
@@ -182,7 +176,7 @@ public class DesugarMirrors <: Handler<InteropContext> {
     }
 
     private func DesugarMethod(ctx: InteropContext, mirror: ClassLikeDecl, method: FuncDecl): Unit {
-        let methodTy = (TyOf(method) as FuncTy).getOrThrow()
+        let methodTy = FunctionTypeOf(method)
         let curFile = method.curFile
         let nativeHandle = ctx.factory.CreateNativeHandleExpr(
             mirror, method.TestAttr(Attribute.STATIC), curFile)
@@ -192,7 +186,7 @@ public class DesugarMirrors <: Handler<InteropContext> {
             msgSendArgs.add(ctx.factory.UnwrapEntity(
                 WithinFile<RefExpr>(CreateRefExpr(param), curFile)))
         }
-        let clonedHandle = (ASTCloner.Clone(nativeHandle) as Expr).getOrThrow()
+        let clonedHandle = CloneExpr(nativeHandle)
         let methodCall = WithinFile<Expr>(
             ctx.factory.CreateMethodCallViaMsgSend(method, clonedHandle, msgSendArgs), curFile)
         let wrappedMethodCall = ctx.factory.WrapEntity(methodCall, methodTy.retTy,
@@ -201,7 +195,7 @@ public class DesugarMirrors <: Handler<InteropContext> {
 
         if (method.HasAnno(AstAnnotationKind.OBJ_C_OPTIONAL)) {
             let selectorName = NameGenerator.GetObjCDeclName(method)
-            let clonedNativeHandle = (ASTCloner.Clone(nativeHandle) as Expr).getOrThrow()
+            let clonedNativeHandle = CloneExpr(nativeHandle)
             let cls = ctx.factory.CreateObjectGetClassCall(clonedNativeHandle, curFile)
             let guardCall = ctx.factory.CreateOptionalMethodGuard(
                 wrappedMethodCall, cls, selectorName, curFile.getOrThrow())
@@ -213,7 +207,7 @@ public class DesugarMirrors <: Handler<InteropContext> {
     }
 
     private func DesugarTopLevelFunc(ctx: InteropContext, funcDecl: FuncDecl): Unit {
-        let methodTy = (TyOf(funcDecl) as FuncTy).getOrThrow()
+        let methodTy = FunctionTypeOf(funcDecl)
         let cParamTys = ArrayList<Ty>()
         for (paramTy in methodTy.paramTys) {
             cParamTys.add(ctx.typeMapper.Cj2CType(paramTy))
@@ -271,7 +265,6 @@ public class DesugarMirrors <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarMirrorInterfaceHandleWrappers.cpp:25-33.
 public class DesugarMirrorInterfaceHandleWrappers <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (wrapper in ctx.mirrorInterfaceHandleWrappers) {

@@ -166,7 +166,7 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     if (compilerInvocation.globalOptions.scanDepPkg) {
         compilerInvocation.frontendOptions.dumpAction = DumpAction.DUMP_DEP_PKG
     }
-    // C++: src/Driver/Driver.cpp:220-226, reuse Driver::diag for the frontend instance.
+    // Share the driver diagnostic engine with the frontend.
     let diag = driver.diag
     let errorCountLimit: Option<UInt64> = if (compilerInvocation.globalOptions.errorCountLimit.hasValue) {
         Some(compilerInvocation.globalOptions.errorCountLimit.value)
@@ -189,7 +189,7 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     try {
     let frontendOptions = FrontendOutputs()
     let frontendDriver = FrontendExecutionResult(driverOptions: frontendOptions)
-    // C++ Driver.cpp:228-246 DeleteInstance joins ~CompilerInstance (destroyFut.get).
+    // Wait for compiler instance destruction to finish.
     if (!ExecuteFrontendByDriver(frontendInstance, frontendDriver)) {
         return false
     }
@@ -300,7 +300,6 @@ private func PrintFrontendCommand(cangjieHome: String, args: Array<String>): Uni
 }
 
 private func PublishFrontendCjoOutputs(opts: DriverOptions): Bool {
-    // C++: Option/Option.h:1199-1202 and FrontendTool/FrontendTool.cpp:108,152-155.
     if (!HasFrontendSourceInput(opts) || (opts.IsEmitCHIREnable() && opts.outputMode != OutputMode.CHIR) ||
         opts.cjoOutputFiles.isEmpty()) {
         return true

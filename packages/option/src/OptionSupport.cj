@@ -43,14 +43,12 @@ public func GetHardwareConcurrency(): UInt64 {
     let affinityResult = unsafe { sched_getaffinity(0, UIntNative(affinityMask.size), inout affinityMask) }
     if (affinityResult == 0) {
         var affinityCount = 0u64
-        var byteIdx: Int64 = 0
-        while (byteIdx < affinityMask.size) {
+        for (byteIdx in 0..affinityMask.size) {
             var bits = affinityMask[byteIdx]
             while (bits != 0u8) {
                 affinityCount += UInt64(bits & 1u8)
                 bits = bits >> 1
             }
-            byteIdx++
         }
         if (affinityCount > 0u64) { return affinityCount }
     }

@@ -67,6 +67,19 @@ private func constantCjo(tags: Array<UInt8>): Array<UInt8> {
 @Test
 class CjoVerifierTest {
     @TestCase
+    func verifyStringTracksTerminatorAndRejectsTruncation(): Unit {
+        let data: Array<UInt8> = [0, 0, 0, 0, 4, 0, 0, 0, b't', b'e', b's', b't', 0, 0, 0, 0]
+        let verifier = VerifierTemplate(data, trackVerifierBufferSize: true)
+        @Expect(verifier.VerifyString(None))
+        @Expect(verifier.VerifyString(Some(4)))
+        @Expect(verifier.GetComputedSize(), 16)
+        @Expect(!VerifierTemplate(data[0..12]).VerifyString(Some(4)))
+        data[12] = 1
+        @Expect(!verifier.VerifyString(Some(4)))
+        @Expect(verifier.GetComputedSize(), 0)
+    }
+
+    @TestCase
     func verifierMatchesFlatBuffersRangeBoundaries(): Unit {
         let verifier = VerifierTemplate(Array<UInt8>(16, repeat: 0u8))
         @Expect(!verifier.Verify(0, 16))

@@ -8,7 +8,6 @@ import std.env.getVariable
 import std.fs.{Directory, File, remove}
 import std.collection.ArrayList
 
-// Upstream: unittests/Option/OptionTest.cpp:18-35 (SetUp).
 // cjpm has no PROJECT_SOURCE_DIR compile definition. Tests run from the repository
 // root by default; standalone runners can supply that root through the environment.
 private func optionTestSourceFile(): String {
@@ -1191,10 +1190,8 @@ class OptionTableTest {
     private func iosLtoArgs(src: String, extra: Array<String>): Array<String> {
         let args = Array<String>(1 + extra.size + 1, repeat: "")
         args[0] = "cjc"
-        var i: Int64 = 0
-        while (i < extra.size) {
+        for (i in 0..extra.size) {
             args[i + 1] = extra[i]
-            i = i + 1
         }
         args[extra.size + 1] = src
         return args

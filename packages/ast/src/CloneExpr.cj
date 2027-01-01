@@ -324,7 +324,7 @@ extend ASTCloner {
         target.modal = source.modal
         target.expectedLocalMode = source.expectedLocalMode
         target.needCheckToTokens = source.needCheckToTokens
-        let cloneTable = HashMap<Node, FuncArg>()
+        let cloneTable = HashMap<Node, FuncArg>(source.args.size)
         for (arg in source.args) {
             let cloned = CloneArgument(arg, visitFunc)
             target.args.add(cloned)
@@ -648,6 +648,12 @@ extend ASTCloner {
             return (cloned as Expr) ?? throw IllegalStateException("Expected a cloned expression")
         }
         let clonedExpr: Expr = match (source) {
+            case src: RefExpr => CloneRefExpr(src, visitFunc)
+            case src: MemberAccess => CloneMemberAccess(src, visitFunc)
+            case src: CallExpr => CloneCallExpr(src, visitFunc)
+            case src: LitConstExpr => CloneLitConstExpr(src, visitFunc)
+            case src: BinaryExpr => CloneBinaryExpr(src, visitFunc)
+            case src: Block => CloneBlock(src, visitFunc)
             case src: IfExpr => CloneIfExpr(src, visitFunc)
             case src: PrimitiveTypeExpr => PrimitiveTypeExpr(src.typeKind)
             case src: MacroExpandExpr => CloneMacroExpandExpr(src, visitFunc)
@@ -665,19 +671,14 @@ extend ASTCloner {
             case src: AssignExpr => CloneAssignExpr(src, visitFunc)
             case src: IncOrDecExpr => CloneIncOrDecExpr(src, visitFunc)
             case src: UnaryExpr => CloneUnaryExpr(src, visitFunc)
-            case src: BinaryExpr => CloneBinaryExpr(src, visitFunc)
             case src: RangeExpr => CloneRangeExpr(src, visitFunc)
             case src: SubscriptExpr => CloneSubscriptExpr(src, visitFunc)
-            case src: MemberAccess => CloneMemberAccess(src, visitFunc)
-            case src: CallExpr => CloneCallExpr(src, visitFunc)
             case src: ParenExpr => CloneParenExpr(src, visitFunc)
             case src: LambdaExpr => CloneLambdaExpr(src, visitFunc)
-            case src: LitConstExpr => CloneLitConstExpr(src, visitFunc)
             case src: ArrayLit => CloneArrayLit(src, visitFunc)
             case src: ArrayExpr => CloneArrayExpr(src, visitFunc)
             case src: PointerExpr => ClonePointerExpr(src, visitFunc)
             case src: TupleLit => CloneTupleLit(src, visitFunc)
-            case src: RefExpr => CloneRefExpr(src, visitFunc)
             case src: ForInExpr => CloneForInExpr(src, visitFunc)
             case src: MatchExpr => CloneMatchExpr(src, visitFunc)
             case src: JumpExpr => CloneJumpExpr(src)
@@ -685,7 +686,6 @@ extend ASTCloner {
             case src: SpawnExpr => CloneSpawnExpr(src, visitFunc)
             case src: SynchronizedExpr => CloneSynchronizedExpr(src, visitFunc)
             case src: InvalidExpr => CloneInvalidExpr(src)
-            case src: Block => CloneBlock(src, visitFunc)
             case src: InterpolationExpr => CloneInterpolationExpr(src, visitFunc)
             case src: StrInterpolationExpr => CloneStrInterpolationExpr(src, visitFunc)
             case src: TrailingClosureExpr => CloneTrailingClosureExpr(src, visitFunc)

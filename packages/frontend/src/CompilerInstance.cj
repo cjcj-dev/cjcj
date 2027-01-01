@@ -181,7 +181,7 @@ public class CompilerInstance <: CompilerStages {
             }
         }
         diag.SetSourceManager(sm)
-        ASTHasher.Init(invocation.globalOptions)
+        ASTHasher.InitTrimPaths(invocation.globalOptions)
     }
 
     // C++ Frontend/CompilerInstance.cpp:110-185 DestroyASTResources.
@@ -958,7 +958,6 @@ public class CompilerInstance <: CompilerStages {
         }
     }
 
-    // C++ CompilerInstance.h:534-536 HasTypeChecker — typeChecker != nullptr.
     public func HasTypeChecker(): Bool {
         return faithfulTypeChecker.isSome()
     }

@@ -7,7 +7,6 @@ import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{BodyOf, CreateType, TyOf, WithinFile}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK}
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.h:37-47,279-283.
 public class ASTFactory {
     internal let bridge: InteropLibBridge
     internal let typeManager: TypeManager
@@ -26,15 +25,13 @@ public class ASTFactory {
         this.declarationCache = declarationCache
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:43-48.
     public static func CreateParamLists(params: ArrayList<FuncParam>): ArrayList<FuncParamList> {
         let paramLists = ArrayList<FuncParamList>()
-        // C++ ASTFactory.cpp:51 moves OwnedPtr params (Create.h:95). The one-argument overload clones.
+        // Reuse the parameters here; the single-argument overload clones them.
         paramLists.add(CreateFuncParamList(params, None))
         return paramLists
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:50-58.
     public static func GetParams(fn: FuncDecl): ArrayList<FuncParam> {
         CJC_NULLPTR_CHECK(fn.funcBody)
         let paramLists = BodyOf(fn).paramLists
@@ -42,7 +39,6 @@ public class ASTFactory {
         return paramLists[0].params
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:60-75.
     public static func CreateVar(name: String, ty: Ty, isVar: Bool,
         initializer!: Option<Expr> = None): VarDecl {
         let result = VarDecl()
@@ -57,7 +53,6 @@ public class ASTFactory {
         return result
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:77-89.
     public static func CreateFunc(name: String, funcTy: FuncTy, params: ArrayList<FuncParam>,
         nodes: ArrayList<Node>): FuncDecl {
         let retTy = funcTy.retTy
@@ -69,7 +64,6 @@ public class ASTFactory {
         return funcDecl
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:91-98.
     public static func CreateParenExpr(expr: Expr): ParenExpr {
         let parenExpr = ParenExpr()
         parenExpr.SetTy(TyOf(expr))
@@ -77,7 +71,6 @@ public class ASTFactory {
         return parenExpr
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2171-2176.
     public func SetDesugarExpr(original: Expr, desugared: Expr): Unit {
         original.desugarExpr = desugared
         original.desugarExpr.getOrThrow().sourceExpr = original
@@ -85,7 +78,6 @@ public class ASTFactory {
         AddCurFile(original.desugarExpr.getOrThrow(), file: original.curFile)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1567-1585.
     public func PutDeclToClassLikeBody(decl: Decl, target: ClassLikeDecl): Unit {
         match (target) {
             case interfaceDecl: InterfaceDecl => PutDeclToInterfaceBody(decl, interfaceDecl)
@@ -99,21 +91,18 @@ public class ASTFactory {
         decl.EnableAttr(Attribute.IN_CLASSLIKE)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1587-1591.
     public func PutDeclToClassBody(decl: Decl, target: ClassDecl): Unit {
         let end = target.body.getOrThrow().end
         decl.begin = end
         decl.end = end
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1593-1597.
     public func PutDeclToInterfaceBody(decl: Decl, target: InterfaceDecl): Unit {
         let end = target.body.getOrThrow().end
         decl.begin = end
         decl.end = end
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1599-1605.
     public func PutDeclToFile(decl: Decl, target: File): Unit {
         decl.curFile = target
         decl.begin = target.end
@@ -122,7 +111,6 @@ public class ASTFactory {
 }
 
 extend ASTFactory {
-    // Upstream f94a365c; final form a51ced71 ASTFactory.cpp:1879-1955.
     public func CreateGetCachedSelectorAccess(selector: String, curFile: Option<File>): Expr {
         let ty = TyOf(bridge.GetNativeObjCSelDecl().getOrThrow().typeNode.getOrThrow())
         let cached = declarationCache.cachedSelectorDecls
