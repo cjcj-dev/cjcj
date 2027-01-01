@@ -4,7 +4,7 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.{DEFAULT_POSITION, DiagKindRefactor}
 import cjcj::sema.{GenerateTypeMapping, GetUsedMemberDecl, TypeManager}
-import cjcj::sema.NativeFFI.{CreateType, FFICreateOptionNoneRef, FFICreateOptionSomeRef, WithinFile}
+import cjcj::sema.NativeFFI.{CreateType, FFICreateOptionNoneRef, FFICreateOptionSomeRef, TyOf, WithinFile}
 
 // canonical 41b22350: Java/AfterTypeCheck/ExclusiveScope.cpp. JNI local references
 // must stay inside the managed exclusive scope, including result conversion.
@@ -20,14 +20,14 @@ private func WrapWithExclusiveScopeBody(ctx: AfterTypeCheckContext, body: Block,
     let exclusiveRef = CreateRefExpr(decl)
     exclusiveRef.instTys.add(retTy)
     let mapping = GenerateTypeMapping(decl, exclusiveRef.instTys)
-    exclusiveRef.SetTy(ctx.typeManager.GetInstantiatedTy(decl.GetTy().getOrThrow(), mapping))
+    exclusiveRef.SetTy(ctx.typeManager.GetInstantiatedTy(TyOf(decl), mapping))
     exclusiveRef.typeArguments.add(CreateType(retTy))
     let curFile = body.curFile.getOrThrow()
     let paramLists = ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())])
     let lambdaBody = CreateFuncBody(paramLists, Some(CreateType(retTy)), Some(body), Some(retTy))
     let lambda = WithinFile<LambdaExpr>(CreateLambdaExpr(lambdaBody), curFile)
     lambda.SetTy(ctx.typeManager.GetFunctionTy(Array<Ty>(), retTy))
-    let realRetTy = (exclusiveRef.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+    let realRetTy = (TyOf(exclusiveRef) as FuncTy).getOrThrow().retTy
     let call = CreateCallExpr(exclusiveRef, ArrayList<FuncArg>([CreateFuncArg(lambda)]),
         Some(decl), Some(realRetTy), CallKind.CALL_DECLARED_FUNCTION)
     return Some(WithinFile<CallExpr>(call, curFile))
@@ -45,7 +45,7 @@ private func CreateCausedByGetterCall(ctx: AfterTypeCheckContext, scopeEx: VarDe
     let propDecl = (property.GetTarget().getOrThrow() as PropDecl).getOrThrow()
     let getter = (GetUsedMemberDecl(propDecl, true) as FuncDecl).getOrThrow()
     let base = CreateMemberAccess(WithinFile<RefExpr>(CreateRefExpr(scopeEx), curFile), getter)
-    base.SetTy(ctx.typeManager.GetFunctionTy(Array<Ty>(), property.GetTy().getOrThrow()))
+    base.SetTy(ctx.typeManager.GetFunctionTy(Array<Ty>(), TyOf(property)))
     let call = CreateCallExpr(base, ArrayList<FuncArg>(), Some(getter), property.GetTy(),
         CallKind.CALL_DECLARED_FUNCTION)
     return WithinFile<CallExpr>(call, curFile)
@@ -53,7 +53,7 @@ private func CreateCausedByGetterCall(ctx: AfterTypeCheckContext, scopeEx: VarDe
 
 private func CreateCausedByMatch(ctx: AfterTypeCheckContext, causedBy: Expr, exDecl: VarDecl,
     exceptionTy: Ty, curFile: File): Expr {
-    let optionTy = (causedBy.GetTy().getOrThrow() as EnumTy).getOrThrow()
+    let optionTy = (TyOf(causedBy) as EnumTy).getOrThrow()
     let cause = WithinFile<VarPattern>(CreateVarPattern("$cause", Some(exceptionTy)), curFile)
     let causeDecl = cause.varDecl.getOrThrow()
     causeDecl.curFile = Some(curFile)
@@ -101,9 +101,8 @@ private func CreateExclusiveExceptionDispatch(ctx: AfterTypeCheckContext, exDecl
 }
 
 public func WrapWithExclusiveScope(ctx: AfterTypeCheckContext, body: Block, retTy: Ty): Option<Expr> {
-    let exclusiveCall = WrapWithExclusiveScopeBody(ctx, body, retTy)
-    if (exclusiveCall.isNone()) { return None }
-    let call = exclusiveCall.getOrThrow()
+    let exclusiveCall = WrapWithExclusiveScopeBody(ctx, body, retTy) ?? return None
+    let call = exclusiveCall
     let curFile = call.curFile.getOrThrow()
     let exceptionDecl = ctx.importManager.GetCoreDecl<ClassDecl>("Exception").getOrThrow()
     let scopeExceptionDecl = ctx.importManager.GetCoreDecl<ClassDecl>("ExclusiveScopeException").getOrThrow()

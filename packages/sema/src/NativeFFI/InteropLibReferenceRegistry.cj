@@ -12,10 +12,7 @@ extend InteropLibBridge {
         let isWeakBoolValue = CreateBoolLit(isWeak)
         isWeakBoolValue.curFile = obj.curFile
         isWeakBoolValue.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN))
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(obj))
-        args.add(CreateFuncArg(isWeakBoolValue))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(obj), CreateFuncArg(isWeakBoolValue)])
         return CreateCall(GetNewGlobalRefDecl(), obj.curFile, args: args)
     }
 
@@ -34,7 +31,7 @@ extend InteropLibBridge {
         fd.EnableAttr(Attribute.FINALIZER)
         fd.EnableAttr(Attribute.IN_CLASSLIKE)
         fd.linkage = Linkage.EXTERNAL
-        fd.funcBody.getOrThrow().funcDecl = fd
+        BodyOf(fd).funcDecl = fd
         fd.fullPackageName = decl.fullPackageName
         fd.outerDecl = Some(decl)
         fd.curFile = curFile
@@ -42,45 +39,34 @@ extend InteropLibBridge {
     }
 
     public func CreateDeleteGlobalRefCall(env: Expr, obj: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(obj))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(obj)])
         return CreateCall(GetDeleteGlobalRefDecl(), obj.curFile, args: args)
     }
 
     public func CreateSwapLocalWithGlobalRefCall(env: Expr, localRef: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(localRef))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(localRef)])
         return CreateCall(GetSwapLocalWithGlobalRefDecl(), localRef.curFile, args: args)
     }
 
     public func CreateRemoveFromRegistryCall(registryId: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(registryId))
+        let args = ArrayList<FuncArg>([CreateFuncArg(registryId)])
         return CreateCall(GetRemoveFromRegistryDecl(), registryId.curFile, args: args)
     }
 
     public func CreatePutToRegistryCall(obj: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(obj))
+        let args = ArrayList<FuncArg>([CreateFuncArg(obj)])
         return CreateCall(GetPutToRegistryDecl(), obj.curFile, args: args)
     }
 
     public func CreatePutSetToRegistryCall(env: Expr, entity: Expr, obj: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(entity))
-        args.add(CreateFuncArg(obj))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(entity), CreateFuncArg(obj)])
         return CreateCall(GetPutSetToRegistryDecl(), entity.curFile, args: args)
     }
 
     public func CreateGetRegistryIdCall(env: Expr, entity: Expr,
         nullable!: Bool = false): Option<CallExpr> {
         let decl = if (nullable) { GetGetRegistryIdOrNoneDecl() } else { GetGetRegistryIdDecl() }
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(entity))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(entity)])
         return CreateCall(decl, entity.curFile, args: args)
     }
 
@@ -94,12 +80,10 @@ extend InteropLibBridge {
         if (let None <- funcDecl) {
             return None
         }
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(obj))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(obj)])
         let fdRef = WithinFile<RefExpr>(CreateRefExpr(funcDecl.getOrThrow()), obj.curFile)
         fdRef.instTys.add(ty)
-        fdRef.SetTy(typeManager.GetInstantiatedTy(funcDecl.getOrThrow().GetTy().getOrThrow(),
+        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(funcDecl.getOrThrow()),
             GenerateTypeMapping(funcDecl.getOrThrow(), fdRef.instTys)))
         let retTy = if (retAsOption) { utils.GetOptionTy(ty) } else { ty }
         return Some(CreateCallExpr(fdRef, args, funcDecl, retTy, CallKind.CALL_DECLARED_FUNCTION))
@@ -110,12 +94,10 @@ extend InteropLibBridge {
         if (let None <- funcDecl) {
             return None
         }
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(self))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(self)])
         let fdRef = WithinFile<RefExpr>(CreateRefExpr(funcDecl.getOrThrow()), self.curFile)
         fdRef.instTys.add(ty)
-        fdRef.SetTy(typeManager.GetInstantiatedTy(funcDecl.getOrThrow().GetTy().getOrThrow(),
+        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(funcDecl.getOrThrow()),
             GenerateTypeMapping(funcDecl.getOrThrow(), fdRef.instTys)))
         return Some(CreateCallExpr(fdRef, args, funcDecl, ty, CallKind.CALL_DECLARED_FUNCTION))
     }
@@ -127,11 +109,10 @@ extend InteropLibBridge {
             return None
         }
         CJC_ASSERT_WITH_MSG(!ty.typeArgs.isEmpty(), "Option type expected to be generic")
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(self))
+        let args = ArrayList<FuncArg>([CreateFuncArg(self)])
         let fdRef = WithinFile<RefExpr>(CreateRefExpr(funcDecl.getOrThrow()), self.curFile)
         fdRef.instTys.add(ty.typeArgs[0])
-        fdRef.SetTy(typeManager.GetInstantiatedTy(funcDecl.getOrThrow().GetTy().getOrThrow(),
+        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(funcDecl.getOrThrow()),
             GenerateTypeMapping(funcDecl.getOrThrow(), fdRef.instTys)))
         return Some(CreateCallExpr(fdRef, args, funcDecl, ty, CallKind.CALL_DECLARED_FUNCTION))
     }
@@ -143,10 +124,8 @@ extend InteropLibBridge {
         let curFile = classDecl.curFile.getOrThrow()
         let instantiationRefType = CreateRefType(classDecl)
         let instantiationTy = typeManager.GetClassTy(classDecl,
-            classDecl.GetTy().getOrThrow().typeArgs.toArray())
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(javaEntity))
-        args.add(CreateFuncArg(className))
+            TyOf(classDecl).typeArgs.toArray())
+        let args = ArrayList<FuncArg>([CreateFuncArg(javaEntity), CreateFuncArg(className)])
         let fdRef = CreateRefExpr(funcDecl)
         fdRef.ref.identifier = javaObjectControllerDecl.identifier
         fdRef.typeArguments.add(instantiationRefType)

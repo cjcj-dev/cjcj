@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{Utils, WithinFile}
+import cjcj::sema.NativeFFI.{TyOf, Utils, WithinFile}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK}
 
 private class FieldPropPair {
@@ -36,13 +36,11 @@ private func IsInsideRegistryCompanion(node: Node): Bool {
 }
 
 private func RemoveMember(members: ArrayList<Decl>, target: Decl): Unit {
-    var idx: Int64 = 0
-    while (idx < members.size) {
+    for (idx in 0..members.size) {
         if (members[idx] == target) {
             members.remove(at: idx)
             return
         }
-        idx = idx + 1
     }
 }
 
@@ -57,7 +55,7 @@ private func InsertProxyPropertyGetter(proxyProp: PropDecl, userField: VarDecl, 
     getter.moduleName = proxyProp.moduleName
     getter.propDecl = Some(proxyProp)
     getter.isGetter = true
-    let propTy = proxyProp.GetTy().getOrThrow()
+    let propTy = TyOf(proxyProp)
     getter.SetTy(typeManager.GetFunctionTy(Array<Ty>(), propTy))
     getter.CloneAttrs(proxyProp)
     getter.DisableAttr(Attribute.MUT)
@@ -88,7 +86,7 @@ private func InsertProxyPropertySetter(proxyProp: PropDecl, userField: VarDecl, 
     setter.fullPackageName = proxyProp.fullPackageName
     setter.moduleName = proxyProp.moduleName
     setter.isSetter = true
-    let propTy = proxyProp.GetTy().getOrThrow()
+    let propTy = TyOf(proxyProp)
     setter.SetTy(typeManager.GetFunctionTy([propTy], unitTy))
     setter.CloneAttrs(proxyProp)
     setter.DisableAttr(Attribute.MUT)
@@ -176,7 +174,7 @@ public class RewriteJavaImplReferenceWrapperFields {
             if (field.initializer.isNone()) {
                 CJC_NULLPTR_CHECK(field.GetTy())
                 CJC_NULLPTR_CHECK(field.curFile)
-                field.initializer = Some(utils.CreateZeroValue(field.GetTy().getOrThrow(), field.curFile.getOrThrow()))
+                field.initializer = Some(utils.CreateZeroValue(TyOf(field), field.curFile.getOrThrow()))
             }
         }
     }
@@ -199,16 +197,12 @@ public class RewriteJavaImplReferenceWrapperFields {
         } else if (IsInsideRegistryCompanion(node)) {
             return VisitAction.SKIP_CHILDREN
         }
-        var target: Option<Decl> = None
-        if (let Some(ref) <- (node as RefExpr)) {
-            target = ref.ref.target
-        } else if (let Some(ma) <- (node as MemberAccess)) {
-            target = ma.target
+        let target: Option<Decl> = match (node) {
+            case ref: RefExpr => ref.ref.target
+            case ma: MemberAccess => ma.target
+            case _ => None
         }
-        if (let None <- target) {
-            return VisitAction.WALK_CHILDREN
-        }
-        let resolved = target.getOrThrow()
+        let resolved = target ?? return VisitAction.WALK_CHILDREN
         if (let None <- resolved.outerDecl) {
             return VisitAction.WALK_CHILDREN
         }

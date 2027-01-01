@@ -3,8 +3,8 @@ package cjcj::sema.NativeFFI.ObjC
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.{GenerateTypeMapping, TypeManager}
-import cjcj::sema.NativeFFI.{FFICreateOptionSomeRef, FFICreateOptionNoneRef, FFIGetOptionTy,
-    CreateIsPtrNullCheckCall, CreateBoolMatch, CreateCall, CreateMemberCall, CreateThisRef, CreateType, WithinFile,
+import cjcj::sema.NativeFFI.{CreateBoolMatch, CreateCall, CreateIsPtrNullCheckCall, CreateMemberCall, CreateThisRef,
+    CreateType, FFICreateOptionNoneRef, FFICreateOptionSomeRef, FFIGetOptionTy, TyOf, WithinFile,
     WrapReturningLambdaCall, WrapReturningLambdaExpr}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, V_COMPILER}
 
@@ -18,13 +18,13 @@ public enum Retain {
 extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:93-104.
     public func CreateNativeHandleExpr(entity: Expr): Expr {
-        let entityTy = entity.GetTy().getOrThrow()
+        let entityTy = TyOf(entity)
         CJC_ASSERT(IsObjCMirror(entityTy) || IsObjCImpl(entityTy) ||
             IsObjCMirrorInterfaceHandleWrapper(entityTy))
         let entityClassTy = (entityTy as ClassLikeTy).getOrThrow()
         let getter = GetNativeHandleGetter(entityClassTy.commonDecl.getOrThrow()).getOrThrow()
         let getterMemberAccess = WithinFile<MemberAccess>(CreateMemberAccess(entity, getter), entity.curFile)
-        let getterTy = (getter.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        let getterTy = (TyOf(getter) as FuncTy).getOrThrow()
         let getterCall = CreateCallExpr(getterMemberAccess, ArrayList<FuncArg>(), Some(getter),
             Some(getterTy.retTy), CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(getterCall, entity.curFile)
@@ -41,7 +41,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:115-124.
     public func CreateNativeHandleExpr(decl: ClassLikeDecl, isStatic: Bool, curFile: Option<File>): Expr {
         if (!isStatic) {
-            return CreateNativeHandleExpr((decl.GetTy().getOrThrow() as ClassLikeTy).getOrThrow(), curFile)
+            return CreateNativeHandleExpr((TyOf(decl) as ClassLikeTy).getOrThrow(), curFile)
         }
         return CreateGetClassCall(decl, curFile)
     }
@@ -50,7 +50,7 @@ extend ASTFactory {
     public func CreateOptionMatch(selector: Expr, someBranch: (VarDecl) -> Expr,
         noneBranch: () -> Expr, ty: Ty): Expr {
         let curFile = selector.curFile.getOrThrow()
-        let optionTy = selector.GetTy().getOrThrow()
+        let optionTy = TyOf(selector)
         CJC_ASSERT(optionTy.IsCoreOptionType())
         let optionArgTy = optionTy.typeArgs[0]
 
@@ -67,12 +67,10 @@ extend ASTFactory {
 
         let nonePattern = EnumPattern()
         nonePattern.constructor = FFICreateOptionNoneRef(importManager, typeManager, optionArgTy)
-        nonePattern.SetTy(nonePattern.constructor.getOrThrow().GetTy().getOrThrow())
+        nonePattern.SetTy(TyOf(nonePattern.constructor.getOrThrow()))
         nonePattern.curFile = curFile
         let caseNone = CreateMatchCase(nonePattern, noneBranch())
-        let cases = ArrayList<MatchCase>()
-        cases.add(caseSome)
-        cases.add(caseNone)
+        let cases = ArrayList<MatchCase>([caseSome, caseNone])
         return WithinFile<MatchExpr>(CreateMatchExpr(selector, cases, ty), curFile)
     }
 
@@ -87,7 +85,7 @@ extend ASTFactory {
         let typeNode = Type()
         typeNode.SetTy(GetObjCTy())
         pointerExpr.typeNode = typeNode
-        pointerExpr.SetTy(typeNode.GetTy().getOrThrow())
+        pointerExpr.SetTy(TyOf(typeNode))
         return pointerExpr
     }
 
@@ -102,14 +100,13 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:459-479.
     public func CreateOptionalMethodGuard(msgSend: Expr, cls: Expr, selector: String,
         curFile: Option<File>): Expr {
-        let baseTy = msgSend.GetTy().getOrThrow()
+        let baseTy = TyOf(msgSend)
         let selectorCall = CreateGetCachedSelectorAccess(selector, curFile)
         let respondsToSelectorCall = CreateObjCRespondsToSelectorCall(cls, selectorCall, curFile)
         let falseBranch = WithinFile<ThrowExpr>(
             CreateThrowOptionalMethodUnimplemented(curFile.getOrThrow()), curFile)
         let boolMatch = CreateBoolMatch(respondsToSelectorCall, msgSend, falseBranch, baseTy)
-        let nodes = ArrayList<Node>()
-        nodes.add(boolMatch)
+        let nodes = ArrayList<Node>([boolMatch])
         return WrapReturningLambdaCall(typeManager, nodes)
     }
 
@@ -120,8 +117,7 @@ extend ASTFactory {
         if (let Some(decl) <- classLikeTy.commonDecl && decl.TestAttr(Attribute.OBJ_C_FOREIGN)) {
             let mirror = (decl as ClassDecl) ?? GetObjCMirrorInterfaceHandleWrapper(importManager, decl).getOrThrow()
             let mirrorCtor = GetBaseCtor(mirror).getOrThrow()
-            let args = ArrayList<FuncArg>()
-            args.add(CreateFuncArg(entity))
+            let args = ArrayList<FuncArg>([CreateFuncArg(entity)])
             let call = CreateCall(Some(mirrorCtor), curFile, args: args).getOrThrow()
             AddMarkerToCallIfNeeded(call)
             call.callKind = CallKind.CALL_OBJECT_CREATION
@@ -135,7 +131,7 @@ extend ASTFactory {
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:126-176.
     public func UnwrapEntity(expr: Expr): Expr {
-        let exprTy = expr.GetTy().getOrThrow()
+        let exprTy = TyOf(expr)
         if (IsObjCMirror(exprTy) || IsObjCImpl(exprTy)) {
             return CreateNativeHandleExpr(expr)
         }
@@ -183,9 +179,8 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1622-1676.
     public func CreateNativeLambdaForBlockType(ty: Ty, curFile: Option<File>): Expr {
         let funcTy = (ty as FuncTy).getOrThrow()
-        let nativeBlockABITy = bridge.GetNativeBlockABIDecl().getOrThrow().GetTy().getOrThrow()
-        let cArgTys = ArrayList<Ty>()
-        cArgTys.add(typeManager.GetPointerTy(nativeBlockABITy))
+        let nativeBlockABITy = TyOf(bridge.GetNativeBlockABIDecl().getOrThrow())
+        let cArgTys = ArrayList<Ty>([typeManager.GetPointerTy(nativeBlockABITy)])
         for (argTy in funcTy.paramTys) {
             cArgTys.add(typeMapper.Cj2CType(argTy))
         }
@@ -203,11 +198,10 @@ extend ASTFactory {
         let getLambdaFromBlockRef = WithinFile<RefExpr>(CreateRefExpr(getLambdaFromBlockDecl), curFile)
         getLambdaFromBlockRef.instTys.add(ty)
         let getLambdaFromBlockFuncTy =
-            (getLambdaFromBlockRef.GetTy().getOrThrow() as FuncTy).getOrThrow()
+            (TyOf(getLambdaFromBlockRef) as FuncTy).getOrThrow()
         getLambdaFromBlockRef.SetTy(typeManager.GetFunctionTy(getLambdaFromBlockFuncTy.paramTys.toArray(), ty))
-        let getLambdaFromBlockArgs = ArrayList<FuncArg>()
-        getLambdaFromBlockArgs.add(CreateFuncArg(
-            WithinFile<RefExpr>(CreateRefExpr(lambdaParams[0]), curFile)))
+        let getLambdaFromBlockArgs = ArrayList<FuncArg>([CreateFuncArg(
+            WithinFile<RefExpr>(CreateRefExpr(lambdaParams[0]), curFile))])
         let cangjieFuncExpr = CreateCallExpr(getLambdaFromBlockRef, getLambdaFromBlockArgs,
             Some(getLambdaFromBlockDecl), Some(ty), CallKind.CALL_INVALID)
 
@@ -219,8 +213,7 @@ extend ASTFactory {
         }
         let resultCangjie = CreateCallExpr(cangjieFuncExpr, cangjieFuncArgs, None, Some(cResultTy),
             CallKind.CALL_INVALID)
-        let body = ArrayList<Node>()
-        body.add(UnwrapEntity(resultCangjie))
+        let body = ArrayList<Node>([UnwrapEntity(resultCangjie)])
         let lambda = WrapReturningLambdaExpr(typeManager, body, lambdaParams: lambdaParams)
         lambda.SetTy(cFuncTy)
         return lambda
@@ -229,25 +222,23 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1678-1718.
     public func CreateObjCBlockFromLambdaCall(funcExpr: Expr): Expr {
         let curFile = funcExpr.curFile
-        let funcTy = (funcExpr.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        let funcTy = (TyOf(funcExpr) as FuncTy).getOrThrow()
         let creatorFunc = bridge.GetObjCStoreLambdaAsBlockDecl().getOrThrow()
         let cFuncLambda = CreateNativeLambdaForBlockType(funcTy, curFile)
-        let creatorFuncArgs = ArrayList<FuncArg>()
-        creatorFuncArgs.add(CreateFuncArg(funcExpr, "", typeManager.GetAnyTy()))
+        let creatorFuncArgs = ArrayList<FuncArg>([CreateFuncArg(funcExpr, "", typeManager.GetAnyTy())])
 
-        let nativeBlockABITy = bridge.GetNativeBlockABIDecl().getOrThrow().GetTy().getOrThrow()
+        let nativeBlockABITy = TyOf(bridge.GetNativeBlockABIDecl().getOrThrow())
         let cfg = FuncTyConfig()
         cfg.isC = true
         let nativeAbiErasedFuncTy = typeManager.GetFunctionTy([typeManager.GetPointerTy(nativeBlockABITy)],
             TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), cfg: cfg)
         creatorFuncArgs.add(CreateFuncArg(CreateUnsafePointerCast(cFuncLambda, nativeAbiErasedFuncTy)))
 
-        let cangjieBlockABITy = bridge.GetCangjieBlockABIDecl().getOrThrow().GetTy().getOrThrow()
+        let cangjieBlockABITy = TyOf(bridge.GetCangjieBlockABIDecl().getOrThrow())
         let pointerToAbiTy = typeManager.GetPointerTy(cangjieBlockABITy)
         let objcBlockDecl = bridge.GetObjCBlockDecl().getOrThrow()
-        let instTys = ArrayList<Ty>()
-        instTys.add(funcTy)
-        let objcBlockTy = typeManager.GetInstantiatedTy(objcBlockDecl.GetTy().getOrThrow(),
+        let instTys = ArrayList<Ty>([funcTy])
+        let objcBlockTy = typeManager.GetInstantiatedTy(TyOf(objcBlockDecl),
             GenerateTypeMapping(objcBlockDecl, instTys))
         let nativeBlockExpr = CreateCallExpr(WithinFile<RefExpr>(CreateRefExpr(creatorFunc), curFile),
             creatorFuncArgs, Some(creatorFunc), Some(pointerToAbiTy), CallKind.CALL_DECLARED_FUNCTION)
@@ -255,15 +246,14 @@ extend ASTFactory {
         let blockConstructorRef = WithinFile<RefExpr>(CreateRefExpr(blockConstructor), curFile)
         blockConstructorRef.instTys.add(funcTy)
         blockConstructorRef.SetTy(typeManager.GetFunctionTy([pointerToAbiTy], objcBlockTy))
-        let constructorArgs = ArrayList<FuncArg>()
-        constructorArgs.add(CreateFuncArg(nativeBlockExpr))
+        let constructorArgs = ArrayList<FuncArg>([CreateFuncArg(nativeBlockExpr)])
         return CreateCallExpr(blockConstructorRef, constructorArgs, Some(blockConstructor), Some(objcBlockTy),
             CallKind.CALL_OBJECT_CREATION)
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2157-2169.
     public func CreateUnsafePointerCast(expr: Expr, elementType: Ty): Expr {
-        let exprTy = expr.GetTy().getOrThrow()
+        let exprTy = TyOf(expr)
         CJC_ASSERT(exprTy.IsPointer() || exprTy.IsCFunc())
         CJC_ASSERT(Ty.IsMetCType(elementType))
         let pointerExpr = PointerExpr()
@@ -278,15 +268,13 @@ extend ASTFactory {
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2347-2352.
     public func CreateObjCRetainCall(id: Expr): Expr {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(id))
+        let args = ArrayList<FuncArg>([CreateFuncArg(id)])
         return CreateCall(bridge.GetObjCRetainDecl(), id.curFile, args: args).getOrThrow()
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2354-2359.
     public func CreateObjCRetainAutoreleasedReturnValueCall(id: Expr): Expr {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(id))
+        let args = ArrayList<FuncArg>([CreateFuncArg(id)])
         return CreateCall(bridge.GetObjCRetainAutoreleasedReturnValue(), id.curFile, args: args).getOrThrow()
     }
 
@@ -304,15 +292,14 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:178-296.
     public func WrapEntity(expr: Expr, wrapTy: Ty, withRetain!: Retain = Retain.UNRETAINED): Expr {
         if (IsObjCMirror(wrapTy)) {
-            CJC_ASSERT(expr.GetTy().getOrThrow().IsPointer())
+            CJC_ASSERT(TyOf(expr).IsPointer())
             let classLikeTy = (wrapTy as ClassLikeTy).getOrThrow()
             let commonDecl = classLikeTy.commonDecl.getOrThrow()
             let mirror = (commonDecl as ClassDecl) ?? GetCheckedMirrorWrapper(commonDecl)
             let ctor = GetBaseCtor(mirror).getOrThrow()
             let retainedExpr = ApplyRetain(expr, withRetain)
 
-            let args = ArrayList<FuncArg>()
-            args.add(CreateFuncArg(retainedExpr))
+            let args = ArrayList<FuncArg>([CreateFuncArg(retainedExpr)])
             let ctorCall = CreateCallExpr(CreateRefExpr(ctor), args, Some(ctor), Some(classLikeTy),
                 CallKind.CALL_OBJECT_CREATION)
             AddMarkerToCallIfNeeded(ctorCall)
@@ -320,7 +307,7 @@ extend ASTFactory {
         }
 
         if (IsObjCImpl(wrapTy)) {
-            CJC_ASSERT(expr.GetTy().getOrThrow().IsPointer())
+            CJC_ASSERT(TyOf(expr).IsPointer())
             let retained = ApplyRetain(expr, withRetain)
             let curFile = retained.curFile
             let nodes = ArrayList<Node>()
@@ -334,20 +321,19 @@ extend ASTFactory {
         }
 
         if (IsObjCPointer(wrapTy)) {
-            CJC_ASSERT(expr.GetTy().getOrThrow().IsPointer())
+            CJC_ASSERT(TyOf(expr).IsPointer())
             CJC_ASSERT(wrapTy.typeArgs.size == 1)
             let ctor = bridge.GetObjCPointerConstructor().getOrThrow()
             let ctorRef = CreateRefExpr(ctor, expr)
             ctorRef.instTys.add(wrapTy.typeArgs[0])
             ctorRef.typeArguments.add(CreateType(wrapTy.typeArgs[0]))
             let unitPtrExpr = CreateUnsafePointerCast(expr, TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
-            let args = ArrayList<FuncArg>()
-            args.add(CreateFuncArg(unitPtrExpr))
+            let args = ArrayList<FuncArg>([CreateFuncArg(unitPtrExpr)])
             return CreateCallExpr(ctorRef, args, Some(ctor), Some(wrapTy), CallKind.CALL_STRUCT_CREATION)
         }
 
         if (IsObjCFunc(wrapTy)) {
-            CJC_ASSERT(expr.GetTy().getOrThrow().IsPointer())
+            CJC_ASSERT(TyOf(expr).IsPointer())
             CJC_ASSERT(wrapTy.typeArgs.size == 1)
             let ctor = bridge.GetObjCFuncConstructor().getOrThrow()
             let ctorRef = CreateRefExpr(ctor, expr)
@@ -357,20 +343,18 @@ extend ASTFactory {
             cfg.isC = true
             let unitFuncTy = typeManager.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT), cfg: cfg)
             let unitPtrExpr = CreateUnsafePointerCast(expr, unitFuncTy)
-            let args = ArrayList<FuncArg>()
-            args.add(CreateFuncArg(unitPtrExpr))
+            let args = ArrayList<FuncArg>([CreateFuncArg(unitPtrExpr)])
             return CreateCallExpr(ctorRef, args, Some(ctor), Some(wrapTy), CallKind.CALL_STRUCT_CREATION)
         }
 
         if (IsObjCBlock(wrapTy)) {
-            CJC_ASSERT(expr.GetTy().getOrThrow().IsPointer())
+            CJC_ASSERT(TyOf(expr).IsPointer())
             CJC_ASSERT(wrapTy.typeArgs.size == 1)
             let ctor = bridge.GetObjCBlockConstructorFromObjC().getOrThrow()
             let ctorRef = CreateRefExpr(ctor, expr)
             ctorRef.instTys.add(wrapTy.typeArgs[0])
             ctorRef.typeArguments.add(CreateType(wrapTy.typeArgs[0]))
-            let args = ArrayList<FuncArg>()
-            args.add(CreateFuncArg(expr))
+            let args = ArrayList<FuncArg>([CreateFuncArg(expr)])
             return CreateCallExpr(ctorRef, args, Some(ctor), Some(wrapTy), CallKind.CALL_OBJECT_CREATION)
         }
 
@@ -384,7 +368,7 @@ extend ASTFactory {
             }
         }
 
-        let exprTy = expr.GetTy().getOrThrow()
+        let exprTy = TyOf(expr)
         CJC_ASSERT(exprTy.IsPrimitive() || Ty.IsCStructType(exprTy) || exprTy.IsCFunc() || exprTy.IsCString() || exprTy.IsPointer())
         CJC_ASSERT(wrapTy.IsPrimitive() || Ty.IsCStructType(wrapTy) || wrapTy.IsCFunc() || wrapTy.IsCString() || wrapTy.IsPointer())
         return expr
@@ -401,7 +385,7 @@ extend ASTFactory {
         tmpVar.curFile = curFile
         let objcrefExpr = WithinFile<RefExpr>(CreateRefExpr(tmpVar), curFile)
 
-        let castTy = mirror.GetTy().getOrThrow()
+        let castTy = TyOf(mirror)
         let trueBranch = FFICreateOptionNoneRef(importManager, typeManager, castTy)
         let falseBranch = WrapEntity(objcrefExpr, castTy, withRetain: withRetain)
 

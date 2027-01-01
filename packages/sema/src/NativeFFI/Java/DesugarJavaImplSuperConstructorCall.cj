@@ -4,7 +4,7 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.{DiagKindRefactor, DiagnosticEngine}
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{GetJavaFQName, InteropLibBridge, Utils, WithinFile, WrapReturningLambdaExpr}
+import cjcj::sema.NativeFFI.{BodyOf, GetJavaFQName, InteropLibBridge, TyOf, Utils, WithinFile, WrapReturningLambdaExpr}
 import cjcj::utils.{CJC_ASSERT_WITH_MSG, CJC_NULLPTR_CHECK}
 
 private class SuperArgWalkState {
@@ -27,14 +27,8 @@ private func IsInstMember(decl: Decl): Bool {
 }
 
 private func TryGetSuperCall(ctor: FuncDecl): Option<CallExpr> {
-    if (let None <- ctor.funcBody) {
-        return None
-    }
-    let funcBody = ctor.funcBody.getOrThrow()
-    if (let None <- funcBody.body) {
-        return None
-    }
-    let body = funcBody.body.getOrThrow()
+    let funcBody = ctor.funcBody ?? return None
+    let body = funcBody.body ?? return None
     if (body.body.isEmpty()) {
         return None
     }
@@ -50,13 +44,10 @@ private func TryGetSuperCall(ctor: FuncDecl): Option<CallExpr> {
 
 private func GetCtorId(ctor: FuncDecl): Int64 {
     let decl = (ctor.outerDecl.getOrThrow() as ClassLikeDecl).getOrThrow()
-    let members = decl.GetMemberDecls()
-    var i: Int64 = 0
-    for (member in members) {
+    for ((i, member) in enumerate(decl.GetMemberDecls())) {
         if (ctor == member) {
             return i
         }
-        i = i + 1
     }
     return 0
 }
@@ -76,27 +67,13 @@ private func CollectParams(expr: Expr, params: ArrayList<FuncParam>, usingParams
         return VisitAction.WALK_CHILDREN
     }).Walk()
     let ids = ArrayList<String>()
-    var pi: Int64 = 0
-    for (param in params) {
+    for ((i, param) in enumerate(params)) {
         if (state.refParams.contains(param)) {
-            ids.add("${pi}")
+            ids.add("P${i}")
             usingParams.add(param)
         }
-        pi = pi + 1
     }
-    var paramIds = ""
-    if (!ids.isEmpty()) {
-        paramIds = "P"
-        var first = true
-        for (id in ids) {
-            if (!first) {
-                paramIds = paramIds + "P"
-            }
-            paramIds = paramIds + id
-            first = false
-        }
-    }
-    return SuperArgParams(state.usingThis, paramIds)
+    return SuperArgParams(state.usingThis, String.join(ids.toArray(), delimiter: ""))
 }
 
 private func NeedGenSuperArg(expr: Expr): Bool {
@@ -135,31 +112,21 @@ public class DesugarJavaImplSuperConstructorCall {
         if (targetTy.IsPrimitive()) {
             return Some(ref)
         }
-        let entity = ilib.CreateJavaEntityJobjectCall(ref)
-        if (let None <- entity) {
-            return None
-        }
-        return ilib.UnwrapJavaEntity(entity.getOrThrow(), targetTy, decl)
+        let entity = ilib.CreateJavaEntityJobjectCall(ref) ?? return None
+        return ilib.UnwrapJavaEntity(entity, targetTy, decl)
     }
 
     private func WrapExprWithExceptionHandling(nodes: ArrayList<Node>, expr: Expr, env: FuncParam,
         decl: ClassLikeDecl): Option<Expr> {
         let curFile = expr.curFile
-        let retTy = expr.GetTy().getOrThrow()
+        let retTy = TyOf(expr)
         let res = CreateTmpVarDecl(None, Some(expr))
-        var ret: Expr = WithinFile<RefExpr>(CreateRefExpr(res), curFile)
-        if (retTy.IsPrimitive()) {
-            ret = WithinFile<RefExpr>(CreateRefExpr(res), curFile)
+        let resRef = WithinFile<RefExpr>(CreateRefExpr(res), curFile)
+        let ret: Expr = if (retTy.IsPrimitive()) {
+            resRef
         } else {
-            let wrapped = ilib.WrapJavaEntity(WithinFile<RefExpr>(CreateRefExpr(res), curFile))
-            if (let None <- wrapped) {
-                return None
-            }
-            let unwrapped = ilib.UnwrapJavaEntity(wrapped.getOrThrow(), retTy, decl, toRaw: true)
-            if (let None <- unwrapped) {
-                return None
-            }
-            ret = unwrapped.getOrThrow()
+            let wrapped = ilib.WrapJavaEntity(resRef) ?? return None
+            ilib.UnwrapJavaEntity(wrapped, retTy, decl, toRaw: true) ?? return None
         }
         nodes.add(res)
         nodes.add(ret)
@@ -202,7 +169,7 @@ public class DesugarJavaImplSuperConstructorCall {
                 }
                 let refExpr = (call.baseFunc.getOrThrow() as RefExpr).getOrThrow()
                 CJC_NULLPTR_CHECK(refExpr.ref.target)
-                if (source2cloned.get(refExpr.ref.target.getOrThrow()).isSome()) {
+                if (source2cloned.contains(refExpr.ref.target.getOrThrow())) {
                     let targetCall = (target as CallExpr).getOrThrow()
                     targetCall.resolvedFunction = None
                     targetCall.callKind = CallKind.CALL_FUNCTION_PTR
@@ -213,11 +180,11 @@ public class DesugarJavaImplSuperConstructorCall {
         CJC_NULLPTR_CHECK(refWrapper.curFile)
         let funcTyParams = ArrayList<Ty>()
         for (param in funcParams) {
-            funcTyParams.add(param.GetTy().getOrThrow())
+            funcTyParams.add(TyOf(param))
         }
-        let argTy = argExpr.GetTy().getOrThrow()
+        let argTy = TyOf(argExpr)
         let memberFn = CreateFuncDecl(funcName, Some(FuncBody()), None)
-        let funcBody = memberFn.funcBody.getOrThrow()
+        let funcBody = BodyOf(memberFn)
         funcBody.SetTy(argTy)
         memberFn.SetTy(typeManager.GetFunctionTy(funcTyParams.toArray(), argTy))
         funcBody.funcDecl = Some(memberFn)
@@ -248,50 +215,39 @@ public class DesugarJavaImplSuperConstructorCall {
         let jniEnvParam = jni.CreateJniEnvParam()
         funcParams.add(jniEnvParam)
         funcParams.add(jni.CreateJniJobjectOrJclassParam())
-        let argTy = (memberFunc.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+        let argTy = (TyOf(memberFunc) as FuncTy).getOrThrow().retTy
         let outerDecl = memberFunc.outerDecl.getOrThrow()
         let access = CreateMemberAccess(
             WithinFile<RefExpr>(CreateRefExpr(outerDecl), memberFunc.curFile), memberFunc)
         let proxyCall = WithinFile<CallExpr>(CreateCallExpr(access, ArrayList<FuncArg>(), Some(memberFunc), Some(argTy),
             CallKind.CALL_DECLARED_FUNCTION), memberFunc.curFile)
-        let memberParams = memberFunc.funcBody.getOrThrow().paramLists[0].params
+        let memberParams = BodyOf(memberFunc).paramLists[0].params
         for (memberParam in memberParams) {
-            let memberTy = memberParam.GetTy().getOrThrow()
+            let memberTy = TyOf(memberParam)
             let jniParamTy = jni.ConvertCangjieToJniTy(memberTy)
             let funcParam = CreateFuncParam(memberParam.identifier.Val(), None, None, Some(jniParamTy))
             let ref = WithinFile<RefExpr>(CreateRefExpr(funcParam), memberFunc.curFile)
-            let unwrapped = UnwrapRefExpr(ref, memberTy, refWrapper)
-            if (let None <- unwrapped) {
-                return None
-            }
-            proxyCall.args.add(CreateFuncArg(unwrapped.getOrThrow()))
+            let unwrapped = UnwrapRefExpr(ref, memberTy, refWrapper) ?? return None
+            proxyCall.args.add(CreateFuncArg(unwrapped))
             funcParams.add(funcParam)
         }
-        let wrapper = WrapExprWithExceptionHandling(ArrayList<Node>(), proxyCall, jniEnvParam, refWrapper)
-        if (let None <- wrapper) {
+        let wrapper = WrapExprWithExceptionHandling(ArrayList<Node>(), proxyCall, jniEnvParam, refWrapper) ??
             return None
-        }
         CJC_NULLPTR_CHECK(refWrapper.curFile)
-        let nodes = ArrayList<Node>()
-        nodes.add(wrapper.getOrThrow())
+        let nodes = ArrayList<Node>([wrapper])
         let retTy = jni.ConvertCangjieToJniTy(argTy)
         return Some(utils.CreateNativeFunc(funcName, funcParams, retTy, nodes, refWrapper.curFile.getOrThrow(),
             refWrapper.moduleName, refWrapper.fullPackageName))
     }
 
     public func DesugarSuperConstructorCall(ctx: AfterTypeCheckContext, ctor: FuncDecl): Unit {
-        let funcBody = ctor.funcBody.getOrThrow()
+        let funcBody = BodyOf(ctor)
         CJC_ASSERT_WITH_MSG(!funcBody.paramLists.isEmpty(), "paramLists cannot be empty")
         let paramList = funcBody.paramLists[0]
         let decl = (ctor.outerDecl.getOrThrow() as ClassLikeDecl).getOrThrow()
-        let superCall = TryGetSuperCall(ctor)
-        if (let None <- superCall) {
-            return
-        }
-        let call = superCall.getOrThrow()
+        let call = TryGetSuperCall(ctor) ?? return ()
         let ctorId = GetCtorId(ctor)
-        var index: Int64 = 0
-        for (arg in call.args) {
+        for ((index, arg) in enumerate(call.args)) {
             let argExpr = arg.expr.getOrThrow()
             if (!NeedGenSuperArg(argExpr)) {
                 ctx.CacheJavaImplSuperCtorArgNativeFunc(ctor, None)
@@ -308,7 +264,6 @@ public class DesugarJavaImplSuperConstructorCall {
                 decl.EnableAttr(Attribute.IS_BROKEN)
                 decl.EnableAttr(Attribute.HAS_BROKEN)
             }
-            index = index + 1
         }
         ctx.CacheJavaImplSuperCtorCall(ctor, (ASTCloner.Clone(call) as CallExpr).getOrThrow())
         funcBody.body.getOrThrow().body.remove(at: 0)

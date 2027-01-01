@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{GetJavaRefField, InteropLibBridge, Utils, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, GetJavaRefField, InteropLibBridge, TyOf, Utils, WithinFile}
 import cjcj::utils.JAVA_REF_GETTER_FUNC_NAME
 
 public class GenerateJavaMirrorApiStub {
@@ -32,19 +32,16 @@ public class GenerateJavaMirrorApiStub {
             }
             ctorNodes.add(CreateAssignExpr(lhsRef, rhs, Some(unitTy)))
         }
-        let paramTys = ArrayList<Ty>()
-        paramTys.add(param.GetTy().getOrThrow())
-        let ctorFuncTy = typeManager.GetFunctionTy(paramTys.toArray(), mirror.GetTy().getOrThrow())
-        let ctorParams = ArrayList<FuncParam>()
-        ctorParams.add(param)
+        let paramTys = ArrayList<Ty>([TyOf(param)])
+        let ctorFuncTy = typeManager.GetFunctionTy(paramTys.toArray(), TyOf(mirror))
+        let ctorParams = ArrayList<FuncParam>([param])
         let paramList = CreateFuncParamList(ctorParams, None)
         paramList.curFile = curFile
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(paramList)
+        let paramLists = ArrayList<FuncParamList>([paramList])
         let ctorFuncBody = CreateFuncBody(paramLists, Some(CreateRefType(mirror)),
             Some(CreateBlock(ctorNodes, mirror.GetTy())), mirror.GetTy())
         let fd = CreateFuncDecl("init", Some(ctorFuncBody), Some(ctorFuncTy))
-        fd.funcBody.getOrThrow().funcDecl = fd
+        BodyOf(fd).funcDecl = fd
         fd.constructorCall = ConstructorCall.SUPER
         fd.EnableAttr(Attribute.PUBLIC)
         fd.EnableAttr(Attribute.IN_CLASSLIKE)
@@ -54,7 +51,7 @@ public class GenerateJavaMirrorApiStub {
 
     public func InsertWrappingConstructor(mirror: ClassDecl): FuncDecl {
         let ctor = CreateWrappingConstructorStub(mirror)
-        ctor.funcBody.getOrThrow().parentClassLike = Some(mirror)
+        BodyOf(ctor).parentClassLike = Some(mirror)
         ctor.fullPackageName = mirror.fullPackageName
         ctor.outerDecl = Some(mirror)
         ctor.curFile = mirror.curFile
@@ -65,16 +62,14 @@ public class GenerateJavaMirrorApiStub {
     private func InsertJStringOfStringConstructor(jstring: ClassDecl): Unit {
         let stringDecl = utils.GetStringDecl()
         let param = CreateFuncParam("s", Some(CreateRefType(stringDecl)), None, stringDecl.GetTy())
-        let ctorFuncTy = typeManager.GetFunctionTy([param.GetTy().getOrThrow()], jstring.GetTy().getOrThrow())
-        let ctorParams = ArrayList<FuncParam>()
-        ctorParams.add(param)
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(CreateFuncParamList(ctorParams))
+        let ctorFuncTy = typeManager.GetFunctionTy([TyOf(param)], TyOf(jstring))
+        let ctorParams = ArrayList<FuncParam>([param])
+        let paramLists = ArrayList<FuncParamList>([CreateFuncParamList(ctorParams)])
         let ctorFuncBody = CreateFuncBody(paramLists, Some(CreateRefType(jstring)),
             Some(CreateBlock(ArrayList<Node>(), jstring.GetTy())), jstring.GetTy())
         let fd = CreateFuncDecl("init", Some(ctorFuncBody), Some(ctorFuncTy))
-        fd.funcBody.getOrThrow().funcDecl = fd
-        fd.funcBody.getOrThrow().parentClassLike = Some(jstring)
+        BodyOf(fd).funcDecl = fd
+        BodyOf(fd).parentClassLike = Some(jstring)
         fd.constructorCall = ConstructorCall.SUPER
         fd.EnableAttr(Attribute.PUBLIC)
         fd.EnableAttr(Attribute.IN_CLASSLIKE)
@@ -88,16 +83,15 @@ public class GenerateJavaMirrorApiStub {
 
     private func InsertAbstractJavaReferenceGetterStub(mirror: InterfaceDecl): Unit {
         let javaEntityDecl = ilib.GetJavaEntityDecl().getOrThrow()
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(CreateFuncParamList(ArrayList<FuncParam>()))
-        let funcTy = typeManager.GetFunctionTy(Array<Ty>(), javaEntityDecl.GetTy().getOrThrow())
+        let paramLists = ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())])
+        let funcTy = typeManager.GetFunctionTy(Array<Ty>(), TyOf(javaEntityDecl))
         let funcBody = CreateFuncBody(paramLists, Some(CreateRefType(javaEntityDecl)), None, javaEntityDecl.GetTy())
         let fd = CreateFuncDecl(JAVA_REF_GETTER_FUNC_NAME, Some(funcBody), Some(funcTy))
         fd.EnableAttr(Attribute.PUBLIC)
         fd.EnableAttr(Attribute.IN_CLASSLIKE)
         fd.EnableAttr(Attribute.ABSTRACT)
-        fd.funcBody.getOrThrow().funcDecl = fd
-        fd.funcBody.getOrThrow().parentClassLike = Some(mirror)
+        BodyOf(fd).funcDecl = fd
+        BodyOf(fd).parentClassLike = Some(mirror)
         fd.fullPackageName = mirror.fullPackageName
         fd.outerDecl = Some(mirror)
         fd.curFile = mirror.curFile

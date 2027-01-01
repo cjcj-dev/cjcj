@@ -2,7 +2,7 @@ package cjcj::sema.NativeFFI.Java
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.{InteropLibBridge, WithinFile}
+import cjcj::sema.NativeFFI.{InteropLibBridge, TyOf, WithinFile}
 import cjcj::utils.{CJC_ASSERT, JAVA_REF_FIELD_NAME}
 
 public class GenerateJavaReferenceFieldInJObject {
@@ -15,7 +15,7 @@ public class GenerateJavaReferenceFieldInJObject {
     private func CreateJavaReferenceField(jobject: ClassDecl): VarDecl {
         let javaEntityDecl = ilib.GetJavaEntityDecl().getOrThrow()
         let javaref = CreateVarDecl(JAVA_REF_FIELD_NAME, None, Some(CreateRefType(javaEntityDecl)))
-        javaref.SetTy(javaEntityDecl.GetTy().getOrThrow())
+        javaref.SetTy(TyOf(javaEntityDecl))
         javaref.EnableAttr(Attribute.INITIALIZATION_CHECKED)
         javaref.EnableAttr(Attribute.INITIALIZED)
         javaref.curFile = jobject.curFile

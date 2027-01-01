@@ -62,30 +62,22 @@ public class JClassCache {
     }
 
     public func CreateJClassAccess(ctx: AfterTypeCheckContext, classTypeJniName: String, envPtr: Expr): Option<Expr> {
-        if (let None <- envPtr.curFile) {
-            return None
-        }
-        let curFile = envPtr.curFile.getOrThrow()
+        let curFile = envPtr.curFile ?? return None
         let classVar = GetOrPut(ctx, classTypeJniName, curFile)
         let jclassTy = ilib.GetJniJClassTy()
-        let getClass = ilib.CreateGetClassCall(classTypeJniName, (ASTCloner.Clone(envPtr) as Expr).getOrThrow(), curFile)
-        if (let None <- getClass) {
+        let getClass = ilib.CreateGetClassCall(classTypeJniName,
+            (ASTCloner.Clone(envPtr) as Expr).getOrThrow(), curFile) ??
             return None
-        }
         let swapped = ilib.CreateSwapLocalWithGlobalRefCall((ASTCloner.Clone(envPtr) as Expr).getOrThrow(),
-            getClass.getOrThrow())
-        if (let None <- swapped) {
-            return None
-        }
+            getClass) ?? return None
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
         let ifNull = ArrayList<Node>()
         let assign = CreateAssignExpr(WithinFile<RefExpr>(CreateRefExpr(classVar), curFile),
-            (swapped.getOrThrow() as Expr).getOrThrow(), Some(unitTy))
+            (swapped as Expr).getOrThrow(), Some(unitTy))
         assign.curFile = Some(curFile)
         ifNull.add(assign)
         ifNull.add(WithinFile<RefExpr>(CreateRefExpr(classVar), curFile))
-        let ifNotNull = ArrayList<Node>()
-        ifNotNull.add(WithinFile<RefExpr>(CreateRefExpr(classVar), curFile))
+        let ifNotNull = ArrayList<Node>([WithinFile<RefExpr>(CreateRefExpr(classVar), curFile)])
         let cond = CreateIsPtrNullCheckCall(importManager, typeManager,
             WithinFile<RefExpr>(CreateRefExpr(classVar), curFile))
         let ifExpr = CreateIfExpr(cond, CreateBlock(ifNull, Some(jclassTy)),

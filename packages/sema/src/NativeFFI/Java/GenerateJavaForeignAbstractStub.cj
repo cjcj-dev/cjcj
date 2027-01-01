@@ -18,13 +18,11 @@ public func GenerateJavaForeignAbstractStub(memberMap: HashMap<InheritableDecl, 
                     let stub = (ASTCloner.Clone(fd) as FuncDecl).getOrThrow()
                     stub.DisableAttr(Attribute.DEFAULT)
                     if (let Some(annotations) <- stub.GetAnnotationsOrNone()) {
-                        var i: Int64 = 0
-                        while (i < annotations.size) {
+                        for (i in 0..annotations.size) {
                             if (annotations[i].kind == AstAnnotationKind.FOREIGN_NAME) {
                                 annotations.remove(at: i)
                                 break
                             }
-                            i++
                         }
                     }
                     stub.outerDecl = Some(wrapper)

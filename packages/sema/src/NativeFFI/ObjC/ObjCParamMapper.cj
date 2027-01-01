@@ -2,6 +2,7 @@ package cjcj::sema.NativeFFI.ObjC
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.TyOf
 import cjcj::utils.InternalError
 
 // C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/ObjCParamMapper.h:27.
@@ -58,7 +59,7 @@ public class ObjCParamMapper {
                     } else {
                         genParams += ":"
                     }
-                    genParams += "(" + MapCJTypeToObjCType(typedefs, cur.GetTy().getOrThrow()) + ")"
+                    genParams += "(" + MapCJTypeToObjCType(typedefs, TyOf(cur)) + ")"
                     genParams += cur.identifier.Val()
                     if (idx + 1 < params.size) {
                         genParams += " "
@@ -104,7 +105,7 @@ public class ObjCParamMapper {
         if (!paramLists.isEmpty()) {
             for (cur in paramLists[0].params) {
                 var name = cur.identifier.Val()
-                name = GenerateArgumentCast(cur.GetTy().getOrThrow(), name)
+                name = GenerateArgumentCast(TyOf(cur), name)
                 result.add((MapCJTypeToObjCType(typedefs, Some(cur)), name))
             }
         }
@@ -123,7 +124,7 @@ public class ObjCParamMapper {
             }
             for (idx in 0..paramLists[0].params.size) {
                 let cur = paramLists[0].params[idx]
-                result.append(GenerateArgumentCast(cur.GetTy().getOrThrow(), cur.identifier.Val()))
+                result.append(GenerateArgumentCast(TyOf(cur), cur.identifier.Val()))
                 if (idx + 1 < paramLists[0].params.size) {
                     result.append(", ")
                 }
@@ -140,7 +141,7 @@ public class ObjCParamMapper {
         }
         if (!paramLists.isEmpty()) {
             for (cur in paramLists[0].params) {
-                result.add(GenerateArgumentCast(cur.GetTy().getOrThrow(), cur.identifier.Val()))
+                result.add(GenerateArgumentCast(TyOf(cur), cur.identifier.Val()))
             }
         }
         return result
@@ -166,7 +167,7 @@ public class ObjCParamMapper {
             return UNSUPPORTED_TYPE
         }
         return MapCJTypeToObjCType(typedefs,
-            param.getOrThrow().typeNode.getOrThrow().GetTy().getOrThrow())
+            TyOf(param.getOrThrow().typeNode.getOrThrow()))
     }
 
     public static func GenerateArgumentCast(retTy: Ty, value: String): String {

@@ -75,7 +75,7 @@ public class Utils {
         let call = CallExpr()
         let ref = WithinFile<RefExpr>(CreateRefExpr(decl), curFile)
         ref.instTys.add(ty)
-        ref.SetTy(typeManager.GetInstantiatedTy(decl.GetTy().getOrThrow(), GenerateTypeMapping(decl, ref.instTys)))
+        ref.SetTy(typeManager.GetInstantiatedTy(TyOf(decl), GenerateTypeMapping(decl, ref.instTys)))
         call.baseFunc = Some(ref)
         call.SetTy(ty)
         call.callKind = CallKind.CALL_INTRINSIC_FUNCTION
@@ -180,7 +180,7 @@ public class Utils {
     public func CreateOptionMatch(selector: Expr, someBranch: (VarDecl) -> Expr,
         noneBranch: () -> Expr, ty: Ty): Expr {
         let curFile = selector.curFile.getOrThrow()
-        let optTy = selector.GetTy().getOrThrow()
+        let optTy = TyOf(selector)
         CJC_ASSERT(optTy.IsCoreOptionType())
         CJC_ASSERT_WITH_MSG(!optTy.typeArgs.isEmpty(), "Option type must be generic")
         let optArgTy = optTy.typeArgs[0]
@@ -198,12 +198,10 @@ public class Utils {
 
         let nonePattern = EnumPattern()
         nonePattern.constructor = Some(CreateOptionNoneRef(optArgTy))
-        nonePattern.SetTy(nonePattern.constructor.getOrThrow().GetTy().getOrThrow())
+        nonePattern.SetTy(TyOf(nonePattern.constructor.getOrThrow()))
         nonePattern.curFile = Some(curFile)
         let caseNone = CreateMatchCase(nonePattern, noneBranch())
-        let cases = ArrayList<MatchCase>()
-        cases.add(caseSome)
-        cases.add(caseNone)
+        let cases = ArrayList<MatchCase>([caseSome, caseNone])
         return WithinFile<MatchExpr>(CreateMatchExpr(selector, cases, ty), curFile)
     }
 
@@ -211,24 +209,23 @@ public class Utils {
         curFile: File, moduleName: String, fullPackageName: String): FuncDecl {
         CJC_ASSERT(Ty.IsMetCType(retTy))
         for (param in params) {
-            CJC_ASSERT(Ty.IsMetCType(param.GetTy().getOrThrow()))
+            CJC_ASSERT(Ty.IsMetCType(TyOf(param)))
         }
         let block = CreateBlock(nodes, Some(retTy))
         block.EnableAttr(Attribute.COMPILER_ADD)
         block.curFile = Some(curFile)
         let funcTyParams = ArrayList<Ty>()
         for (param in params) {
-            funcTyParams.add(param.GetTy().getOrThrow())
+            funcTyParams.add(TyOf(param))
         }
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(CreateFuncParamList(params, None))
+        let paramLists = ArrayList<FuncParamList>([CreateFuncParamList(params, None)])
         let funcBody = CreateFuncBody(paramLists, None, Some(block), Some(retTy))
         funcBody.curFile = Some(curFile)
         let cfg = FuncTyConfig()
         cfg.isC = true
         let funcTy = typeManager.GetFunctionTy(funcTyParams.toArray(), retTy, cfg: cfg)
         let fdecl = CreateFuncDecl(name, Some(funcBody), Some(funcTy))
-        fdecl.funcBody.getOrThrow().funcDecl = Some(fdecl)
+        BodyOf(fdecl).funcDecl = Some(fdecl)
         fdecl.EnableAttr(Attribute.C)
         fdecl.EnableAttr(Attribute.GLOBAL)
         fdecl.EnableAttr(Attribute.PUBLIC)
@@ -270,7 +267,7 @@ public func GetJavaRefField(mirror: ClassLikeDecl): VarDecl {
 }
 
 public func IsJavaRefGetter(fd: Decl): Bool {
-    return (fd as FuncDecl).isSome() && fd.TestAttr(Attribute.COMPILER_ADD) &&
+    return (fd is FuncDecl) && fd.TestAttr(Attribute.COMPILER_ADD) &&
         fd.identifier.Val() == JAVA_REF_GETTER_FUNC_NAME
 }
 
@@ -298,25 +295,25 @@ public func CreateJavaRefCall(mirrorLike: ClassLikeDecl, javaRefGetter: FuncDecl
 
 public func CreateJavaRefCall(mirrorLike: ClassLikeDecl, javaref: VarDecl,
     curFile: Option<File>): Expr {
-    CJC_ASSERT((mirrorLike as ClassDecl).isSome())
+    CJC_ASSERT((mirrorLike is ClassDecl))
     CJC_ASSERT(mirrorLike.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT))
     return CreateJavaRefCall(CreateThisRef(Some(mirrorLike), mirrorLike.GetTy(), curFile), javaref)
 }
 
 public func CreateJavaRefCall(expr: Expr, javaRefGetter: FuncDecl): Expr {
-    let exprTy = expr.GetTy().getOrThrow()
+    let exprTy = TyOf(expr)
     CJC_ASSERT(exprTy.IsClassLike())
     let commonDecl = (exprTy as ClassLikeTy).getOrThrow().commonDecl.getOrThrow()
     CJC_ASSERT(commonDecl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT))
     let curFile = expr.curFile.getOrThrow()
     let args = ArrayList<FuncArg>()
-    let retTy = (javaRefGetter.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+    let retTy = (TyOf(javaRefGetter) as FuncTy).getOrThrow().retTy
     return CreateCallExpr(WithinFile<MemberAccess>(CreateMemberAccess(expr, javaRefGetter), curFile), args,
         Some(javaRefGetter), retTy, CallKind.CALL_DECLARED_FUNCTION)
 }
 
 public func CreateJavaRefCall(expr: Expr, javaref: VarDecl): Expr {
-    let exprTy = expr.GetTy().getOrThrow()
+    let exprTy = TyOf(expr)
     CJC_ASSERT(exprTy.IsClassLike())
     let commonDecl = (exprTy as ClassLikeTy).getOrThrow().commonDecl.getOrThrow()
     CJC_ASSERT(commonDecl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT))
@@ -336,15 +333,13 @@ public func CreateJavaRefCall(mirrorLike: ClassLikeDecl, curFile: Option<File>):
 }
 
 public func CreateJavaRefCall(expr: Expr): Expr {
-    let classLikeTy = (expr.GetTy().getOrThrow() as ClassLikeTy).getOrThrow()
+    let classLikeTy = (TyOf(expr) as ClassLikeTy).getOrThrow()
     return CreateJavaRefCall(expr, classLikeTy.commonDecl.getOrThrow())
 }
 
 public func IsGeneratedJavaMirrorConstructor(ctor: FuncDecl): Bool {
-    if (let None <- ctor.outerDecl) {
-        return false
-    }
-    return ctor.outerDecl.getOrThrow().TestAttr(Attribute.JAVA_FOREIGN) &&
+    let outer = ctor.outerDecl ?? return false
+    return outer.TestAttr(Attribute.JAVA_FOREIGN) &&
         ctor.TestAttr(Attribute.CONSTRUCTOR) && ctor.TestAttr(Attribute.COMPILER_ADD)
 }
 
@@ -352,10 +347,8 @@ public func IsWrappingConstructorOfJavaMirror(ctor: FuncDecl): Bool {
     if (!ctor.TestAttr(Attribute.CONSTRUCTOR) || !ctor.TestAttr(Attribute.COMPILER_ADD)) {
         return false
     }
-    if (let None <- ctor.funcBody) {
-        return false
-    }
-    let lists = ctor.funcBody.getOrThrow().paramLists
+    let body = ctor.funcBody ?? return false
+    let lists = body.paramLists
     if (lists.isEmpty() || lists[0].params.size != 1) {
         return false
     }
@@ -406,13 +399,13 @@ public func GetGeneratedConstructorInMirror(mirror: ClassDecl): Option<FuncDecl>
 }
 
 public func GetGeneratedJavaMirrorConstructor(mirror: ClassLikeDecl): FuncDecl {
-    CJC_ASSERT((mirror as ClassDecl).isSome())
+    CJC_ASSERT((mirror is ClassDecl))
     if (mirror.TestAttr(Attribute.JAVA_EXPORT) && !mirror.TestAttr(Attribute.JAVA_FOREIGN)) {
         for (superType in mirror.inheritedTypes) {
             if (superType.TyKind() != TypeKind.TYPE_CLASS) {
                 continue
             }
-            let superTy = (superType.GetTy().getOrThrow() as ClassLikeTy).getOrThrow()
+            let superTy = (TyOf(superType) as ClassLikeTy).getOrThrow()
             let superDecl = superTy.commonDecl.getOrThrow()
             if (superDecl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
                 return GetGeneratedJavaMirrorConstructor(superDecl)
@@ -428,7 +421,7 @@ public func IsGeneratedJavaImplConstructor(ctor: FuncDecl): Bool {
     if (!ctor.TestAttr(Attribute.CONSTRUCTOR)) {
         return false
     }
-    let body = ctor.funcBody.getOrThrow()
+    let body = BodyOf(ctor)
     if (body.paramLists.isEmpty() || body.paramLists[0].params.isEmpty()) {
         return false
     }
@@ -476,8 +469,7 @@ public func GetJavaMirrorAnnoAttr(decl: ClassLikeDecl): Option<String> {
 }
 
 private func GetFQNameParts(name: String): ArrayList<String> {
-    let result = ArrayList<String>()
-    result.add("")
+    let result = ArrayList<String>([""])
     var wasBackslash = false
     for (rune in name.runes()) {
         let ch = rune.toString()
@@ -596,7 +588,7 @@ public func GetMangledJniInitCjObjectFuncName(mangler: BaseMangler, params: Arra
             toSkip--
             continue
         }
-        name += mangler.MangleSemaType(param.GetTy().getOrThrow()).replace(".", "_")
+        name += mangler.MangleSemaType(TyOf(param)).replace(".", "_")
     }
     return name
 }
@@ -613,7 +605,7 @@ public func GetMangledJniInitCjObjectFuncNameForEnum(mangler: BaseMangler, param
     funcName: String): String {
     var name = funcName + "initCJObject"
     for (param in params) {
-        name += mangler.MangleSemaType(param.GetTy().getOrThrow()).replace(".", "_")
+        name += mangler.MangleSemaType(TyOf(param)).replace(".", "_")
     }
     return name
 }
@@ -656,17 +648,16 @@ public func CreateMirrorConstructorCall(importManager: SemaImportManager, entity
     if (let Some(classLikeTy) <- (mirrorTy as ClassLikeTy)) {
         if (let Some(decl) <- classLikeTy.commonDecl) {
             if (decl.TestAttr(Attribute.JAVA_FOREIGN)) {
-                var mirrorCtor: Option<FuncDecl> = None
-                if ((decl as InterfaceDecl).isSome() ||
-                    ((decl as ClassDecl).isSome() && decl.TestAttr(Attribute.ABSTRACT))) {
-                    mirrorCtor = GetGeneratedConstructorInMirror(GetSyntheticClass(importManager, decl))
-                } else if ((decl as ClassDecl).isSome()) {
-                    mirrorCtor = Some(GetGeneratedJavaMirrorConstructor(decl))
+                let mirrorCtor: Option<FuncDecl> = if ((decl is InterfaceDecl) ||
+                    ((decl is ClassDecl) && decl.TestAttr(Attribute.ABSTRACT))) {
+                    GetGeneratedConstructorInMirror(GetSyntheticClass(importManager, decl))
+                } else if ((decl is ClassDecl)) {
+                    Some(GetGeneratedJavaMirrorConstructor(decl))
                 } else {
                     CJC_ABORT()
+                    None
                 }
-                let args = ArrayList<FuncArg>()
-                args.add(CreateFuncArg(entity))
+                let args = ArrayList<FuncArg>([CreateFuncArg(entity)])
                 if (let Some(call) <- CreateCall(mirrorCtor, curFile, args: args)) {
                     call.callKind = CallKind.CALL_OBJECT_CREATION
                     call.SetTy(mirrorTy)
@@ -681,7 +672,7 @@ public func CreateMirrorConstructorCall(importManager: SemaImportManager, entity
 }
 
 public func IsSynthetic(node: Node): Bool {
-    return (node as ClassDecl).isSome() && node.TestAttr(Attribute.JAVA_FOREIGN_SYNTHETIC_WRAPPER)
+    return (node is ClassDecl) && node.TestAttr(Attribute.JAVA_FOREIGN_SYNTHETIC_WRAPPER)
 }
 
 public func IsOptionOfString(ty: Ty): Bool {

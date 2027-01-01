@@ -3,6 +3,7 @@ package cjcj::sema.NativeFFI.ObjC
 import cjcj::ast.*
 import cjcj::basic.{DEFAULT_POSITION, DiagKindRefactor, DiagnosticEngine}
 import cjcj::modules.SemaImportManager
+import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, OBJ_C_BLOCK_IDENT, OBJ_C_FUNC_IDENT,
     OBJ_C_LANG_PACKAGE_IDENT, OBJ_C_POINTER_IDENT}
 
@@ -501,7 +502,7 @@ public class InteropLibBridge {
         for (member in outer.getOrThrow().body.getOrThrow().decls) {
             if (let Some(funcDecl) <- (member as FuncDecl)) {
                 if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && funcDecl.funcBody.isSome() &&
-                    funcDecl.funcBody.getOrThrow().paramLists[0].params.size == 1) {
+                    BodyOf(funcDecl).paramLists[0].params.size == 1) {
                     InteropLibBridge.objCPointerConstructor = Some(funcDecl)
                     break
                 }
@@ -515,7 +516,7 @@ public class InteropLibBridge {
         CJC_NULLPTR_CHECK(outer)
         for (member in outer.getOrThrow().body.getOrThrow().decls) {
             if (let Some(fieldDecl) <- (member as VarDecl)) {
-                if (fieldDecl.GetTy().getOrThrow().IsPointer()) {
+                if (TyOf(fieldDecl).IsPointer()) {
                     InteropLibBridge.objCPointerPointerField = Some(fieldDecl)
                     break
                 }
@@ -530,7 +531,7 @@ public class InteropLibBridge {
         for (member in outer.getOrThrow().body.getOrThrow().decls) {
             if (let Some(funcDecl) <- (member as FuncDecl)) {
                 if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && funcDecl.funcBody.isSome() &&
-                    funcDecl.funcBody.getOrThrow().paramLists[0].params.size == 1) {
+                    BodyOf(funcDecl).paramLists[0].params.size == 1) {
                     InteropLibBridge.objCFuncConstructor = Some(funcDecl)
                     break
                 }
@@ -615,9 +616,9 @@ private func GetObjCBlockConstructorByABIName(bridge: InteropLibBridge,
         if (let Some(funcDecl) <- (member as FuncDecl)) {
             if (!funcDecl.TestAttr(Attribute.CONSTRUCTOR)) { continue }
             if (funcDecl.funcBody.isNone()) { continue }
-            let body = funcDecl.funcBody.getOrThrow()
+            let body = BodyOf(funcDecl)
             if (body.paramLists.size != 1 || body.paramLists[0].params.size != 1) { continue }
-            let paramTy = body.paramLists[0].params[0].GetTy().getOrThrow()
+            let paramTy = TyOf(body.paramLists[0].params[0])
             if (!paramTy.IsPointer()) { continue }
             let decl = Ty.GetDeclOfTy(paramTy.typeArgs[0])
             CJC_NULLPTR_CHECK(decl)

@@ -4,14 +4,14 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateSuperCall, CreateThisCall, IsSuperConstructorCall, IsThisConstructorCall,
-    WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CreateSuperCall, CreateThisCall, IsSuperConstructorCall, IsThisConstructorCall,
+    TyOf, WithinFile}
 import cjcj::utils.CJC_ASSERT
 
 // C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarImpls.cpp:56-145.
 private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: FuncDecl): Unit {
     if (!IsObjCImplRegDataCtor(ctor)) { return }
-    let funcBody = ctor.funcBody.getOrThrow()
+    let funcBody = BodyOf(ctor)
     let body = funcBody.body.getOrThrow().body
     if (body.isEmpty()) { return }
     let callExpr = (body[0] as CallExpr) ?? return ()
@@ -25,12 +25,11 @@ private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: Fu
 
     let superClass = impl.GetSuperClassDecl().getOrThrow()
     if (IsObjCImpl(superClass)) {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(regDataRef) as Expr).getOrThrow()))
+        let args = ArrayList<FuncArg>([CreateFuncArg((ASTCloner.Clone(regDataRef) as Expr).getOrThrow())])
         for (arg in callExpr.args) { args.add(arg) }
         callExpr.args.clear()
         let realTarget = GetObjCImplRegDataCtor(superClass, targetFd).getOrThrow()
-        let superCall = CreateSuperCall(realTarget.outerDecl.getOrThrow(), realTarget, realTarget.GetTy().getOrThrow())
+        let superCall = CreateSuperCall(realTarget.outerDecl.getOrThrow(), realTarget, TyOf(realTarget))
         for (arg in args) { superCall.args.add(arg) }
         superCall.sourceExpr = Some(callExpr)
         callExpr.desugarExpr = Some(superCall)
@@ -39,7 +38,7 @@ private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: Fu
         let objCSelf = CreateTupleAccess((ASTCloner.Clone(regDataRef) as Expr).getOrThrow(), 0, indexTy: TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
         objCSelf.curFile = curFile
         let withSuper = WithinFile<Expr>(ctx.factory.CreateWithObjCSuperScope(objCSelf, impl,
-            impl.GetTy().getOrThrow(), { receiver: Expr, objCSuper: Expr =>
+            TyOf(impl), { receiver: Expr, objCSuper: Expr =>
                 let args = ArrayList<Expr>()
                 for (arg in callExpr.args) {
                     args.add(ctx.factory.UnwrapEntity(WithinFile<Expr>(
@@ -52,7 +51,7 @@ private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: Fu
         let retained = ctx.factory.CreateObjCRetainAutoreleasedReturnValueCall(withSuper)
         let baseCtor = ctx.factory.GetGeneratedBaseCtor(impl).getOrThrow()
         let call = WithinFile<CallExpr>(
-            CreateSuperCall(baseCtor.outerDecl.getOrThrow(), baseCtor, baseCtor.GetTy().getOrThrow()), curFile)
+            CreateSuperCall(baseCtor.outerDecl.getOrThrow(), baseCtor, TyOf(baseCtor)), curFile)
         call.args.add(CreateFuncArg(retained))
         ctx.factory.AddMarkerToCallIfNeeded(call)
         call.sourceExpr = Some(callExpr)
@@ -67,7 +66,7 @@ private func DesugarSuperCtorCall(ctx: InteropContext, impl: ClassDecl, ctor: Fu
 // Upstream a51ced71, DesugarImpls.cpp:146-185.
 private func DesugarThisCtorCall(impl: ClassDecl, ctor: FuncDecl): Unit {
     if (!IsObjCImplRegDataCtor(ctor)) { return }
-    let funcBody = ctor.funcBody.getOrThrow()
+    let funcBody = BodyOf(ctor)
     let body = funcBody.body.getOrThrow().body
     if (body.isEmpty()) { return }
     let call = (body[0] as CallExpr) ?? return ()
@@ -76,12 +75,11 @@ private func DesugarThisCtorCall(impl: ClassDecl, ctor: FuncDecl): Unit {
 
     let params = funcBody.paramLists[0].params
     CJC_ASSERT(!params.isEmpty())
-    let args = ArrayList<FuncArg>()
-    args.add(CreateFuncArg(CreateRefExpr(params[0])))
+    let args = ArrayList<FuncArg>([CreateFuncArg(CreateRefExpr(params[0]))])
     for (arg in call.args) { args.add(arg) }
     call.args.clear()
     let realTarget = GetObjCImplRegDataCtor(impl, targetFd).getOrThrow()
-    call.desugarExpr = CreateThisCall(impl, realTarget, realTarget.GetTy().getOrThrow(), call.curFile.getOrThrow(), args)
+    call.desugarExpr = CreateThisCall(impl, realTarget, TyOf(realTarget), call.curFile.getOrThrow(), args)
 }
 
 // C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DesugarImpls.cpp:26-326.
@@ -104,7 +102,7 @@ public class DesugarImpls <: Handler<InteropContext> {
     private func Desugar(ctx: InteropContext, impl: ClassDecl, method: FuncDecl): Unit {
         DesugarSuperCtorCall(ctx, impl, method)
         DesugarThisCtorCall(impl, method)
-        let walker = Walker(method.funcBody.getOrThrow().body.getOrThrow(), visitPre: {node: Node =>
+        let walker = Walker(BodyOf(method).body.getOrThrow(), visitPre: {node: Node =>
             if (node.TestAnyAttr(Attribute.HAS_BROKEN, Attribute.IS_BROKEN,
                 Attribute.UNREACHABLE) || node.TestAttr(Attribute.LEFT_VALUE)) {
                 return VisitAction.SKIP_CHILDREN
@@ -140,9 +138,9 @@ public class DesugarImpls <: Handler<InteropContext> {
         if (IsObjCMirrorBaseCtor(targetFd)) {
             return
         }
-        let targetFdTy = (targetFd.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        let targetFdTy = (TyOf(targetFd) as FuncTy).getOrThrow()
         let curFile = ce.curFile
-        if (!IsObjCMirror(targetFd.outerDecl.getOrThrow().GetTy().getOrThrow())) {
+        if (!IsObjCMirror(TyOf(targetFd.outerDecl.getOrThrow()))) {
             return
         }
         let msgSendSuperArgs = ArrayList<Expr>()
@@ -197,21 +195,20 @@ public class DesugarImpls <: Handler<InteropContext> {
         let ref = (base as RefExpr) ?? return ()
         if (!ref.isSuper) { return }
 
-        if (!IsObjCMirror(propDecl.outerDecl.getOrThrow().GetTy().getOrThrow())) {
+        if (!IsObjCMirror(TyOf(propDecl.outerDecl.getOrThrow()))) {
             return
         }
         let nativeHandle = ctx.factory.CreateNativeHandleExpr(impl, false, ma.curFile)
         let withObjCSuperCall = ctx.factory.CreateWithObjCSuperScope(nativeHandle, impl,
-            ma.GetTy().getOrThrow(), {receiver: Expr, objCSuper: Expr =>
+            TyOf(ma), {receiver: Expr, objCSuper: Expr =>
                 let msgSendSuperCall = ctx.factory.CreatePropGetterCallViaMsgSendSuper(
                     propDecl, receiver, objCSuper)
-                let nodes = ArrayList<Node>()
-                nodes.add(msgSendSuperCall)
+                let nodes = ArrayList<Node>([msgSendSuperCall])
                 nodes
             })
         withObjCSuperCall.curFile = ma.curFile
         let withObjCSuperCallWrapped = ctx.factory.WrapEntity(withObjCSuperCall,
-            ma.GetTy().getOrThrow(), withRetain: Retain.RETAIN_AUTORELEASED_RETURN_VALUE)
+            TyOf(ma), withRetain: Retain.RETAIN_AUTORELEASED_RETURN_VALUE)
         ctx.factory.SetDesugarExpr(ma, withObjCSuperCallWrapped)
     }
 }

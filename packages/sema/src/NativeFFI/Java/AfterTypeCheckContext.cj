@@ -5,6 +5,7 @@ import cjcj::ast.*
 import cjcj::modules.SemaImportManager
 import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.IsGeneratedJavaImplConstructor
+import cjcj::sema.NativeFFI.BodyOf
 import cjcj::utils.{CJC_ABORT, CJC_NULLPTR_CHECK}
 
 private class CtorPair {
@@ -145,7 +146,7 @@ public class AfterTypeCheckContext {
                 if (!fd.TestAttr(Attribute.COMPILER_ADD) || fd.TestAttr(Attribute.PRIMARY_CONSTRUCTOR)) {
                     ctors.add(fd)
                 } else if (fd.TestAttr(Attribute.IMPLICIT_ADD)) {
-                    let body = fd.funcBody.getOrThrow()
+                    let body = BodyOf(fd)
                     if (body.paramLists.isEmpty() || body.paramLists[0].params.isEmpty()) {
                         ctors.add(fd)
                     }

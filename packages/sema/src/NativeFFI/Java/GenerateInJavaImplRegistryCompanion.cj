@@ -3,7 +3,8 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateThisRef, InteropLibBridge, JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CreateThisRef, InteropLibBridge, JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, TyOf,
+    WithinFile}
 import cjcj::utils.CJC_ASSERT
 
 public class GenerateInJavaImplRegistryCompanion {
@@ -17,22 +18,16 @@ public class GenerateInJavaImplRegistryCompanion {
 
     private func GenerateConstructor(companion: ClassDecl): Option<FuncDecl> {
         let file = companion.curFile
-        let javaEntityDecl = ilib.GetJavaEntityDecl()
-        if (let None <- javaEntityDecl) {
-            return None
-        }
-        let entityDecl = javaEntityDecl.getOrThrow()
+        let entityDecl = ilib.GetJavaEntityDecl() ?? return None
         let entityParam = CreateFuncParam(JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, Some(CreateRefType(entityDecl)),
             None, entityDecl.GetTy())
         let entityParamRef = WithinFile<RefExpr>(CreateRefExpr(entityParam), file)
-        let params = ArrayList<FuncParam>()
-        params.add(entityParam)
+        let params = ArrayList<FuncParam>([entityParam])
         let paramList = CreateFuncParamList(params, None)
         paramList.EnableAttr(Attribute.COMPILER_ADD)
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(paramList)
-        let companionTy = companion.GetTy().getOrThrow()
-        let entityTy = entityDecl.GetTy().getOrThrow()
+        let paramLists = ArrayList<FuncParamList>([paramList])
+        let companionTy = TyOf(companion)
+        let entityTy = TyOf(entityDecl)
         let ctorTy = typeManager.GetFunctionTy([entityTy], companionTy)
         let nodes = ArrayList<Node>()
         if (let Some(env) <- ilib.CreateGetJniEnvCall(file)) {
@@ -44,13 +39,13 @@ public class GenerateInJavaImplRegistryCompanion {
         let block = CreateBlock(nodes, Some(companionTy))
         let ctorFuncBody = CreateFuncBody(paramLists, Some(CreateRefType(companion)), Some(block), Some(ctorTy))
         let ctor = CreateFuncDecl("init", Some(ctorFuncBody), Some(ctorTy))
-        ctor.funcBody.getOrThrow().funcDecl = ctor
+        BodyOf(ctor).funcDecl = ctor
         ctor.constructorCall = ConstructorCall.SUPER
         ctor.EnableAttr(Attribute.CONSTRUCTOR)
         ctor.EnableAttr(Attribute.IN_CLASSLIKE)
         ctor.EnableAttr(Attribute.PUBLIC)
         ctor.outerDecl = Some(companion)
-        ctor.funcBody.getOrThrow().parentClassLike = Some(companion)
+        BodyOf(ctor).parentClassLike = Some(companion)
         ctor.fullPackageName = companion.fullPackageName
         ctor.moduleName = companion.moduleName
         ctor.curFile = file

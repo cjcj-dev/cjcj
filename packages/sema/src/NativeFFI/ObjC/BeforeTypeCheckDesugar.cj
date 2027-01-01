@@ -5,7 +5,7 @@ import cjcj::ast.*
 import cjcj::mangle.BaseMangler
 import cjcj::modules.SemaImportManager
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{INIT_IDENT, TOSTRING_METHOD_IDENT}
+import cjcj::sema.NativeFFI.{BodyOf, INIT_IDENT, TOSTRING_METHOD_IDENT}
 import cjcj::utils.{CJC_ASSERT, STD_LIB_STRING}
 
 // Upstream a51ced71, BeforeTypeCheck/Utils/BeforeTypeCheckASTTransformer.cpp:23-35.
@@ -42,19 +42,19 @@ public class BeforeTypeCheckASTTransformer {
     public func TransformToToString(target: FuncDecl): Unit {
         target.identifier = SrcIdentifier(TOSTRING_METHOD_IDENT)
         target.EnableAttr(Attribute.PUBLIC)
-        target.funcBody.getOrThrow().retType = Some(CreateRefType(STD_LIB_STRING))
-        target.funcBody.getOrThrow().body.getOrThrow().EnableAttr(Attribute.IS_CHECK_VISITED)
+        BodyOf(target).retType = Some(CreateRefType(STD_LIB_STRING))
+        BodyOf(target).body.getOrThrow().EnableAttr(Attribute.IS_CHECK_VISITED)
     }
 
     public func TransformToInitFromString(target: FuncDecl): Unit {
         let param = CreateFuncParam("str", CreateRefType(STD_LIB_STRING), None, None)
-        let paramLists = target.funcBody.getOrThrow().paramLists
+        let paramLists = BodyOf(target).paramLists
         CJC_ASSERT(paramLists.size > 0)
         paramLists[0].params.add(param)
         target.identifier = SrcIdentifier(INIT_IDENT)
         target.EnableAttr(Attribute.PUBLIC)
         target.EnableAttr(Attribute.CONSTRUCTOR)
-        target.funcBody.getOrThrow().body.getOrThrow().EnableAttr(Attribute.IS_CHECK_VISITED)
+        BodyOf(target).body.getOrThrow().EnableAttr(Attribute.IS_CHECK_VISITED)
     }
 }
 
@@ -118,8 +118,7 @@ public class InsertToString <: Handler<PrepareTypeCheckContext> {
                 if (!IsNSObject(cd)) {
                     continue
                 }
-                let paramLists = ArrayList<FuncParamList>()
-                paramLists.add(CreateFuncParamList(ArrayList<FuncParam>()))
+                let paramLists = ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())])
                 let decl = CreateFuncDecl("", CreateFuncBody(paramLists, None,
                     CreateBlock(ArrayList<Node>(), None), None), None)
                 ctx.astTransformer.TransformToToString(decl)
@@ -136,8 +135,7 @@ public class InsertFromStringCtor <: Handler<PrepareTypeCheckContext> {
                 if (!IsNSString(cd)) {
                     continue
                 }
-                let paramLists = ArrayList<FuncParamList>()
-                paramLists.add(CreateFuncParamList(ArrayList<FuncParam>()))
+                let paramLists = ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())])
                 let decl = CreateFuncDecl("", CreateFuncBody(paramLists, None,
                     CreateBlock(ArrayList<Node>(), None), None), None)
                 ctx.astTransformer.TransformToInitFromString(decl)

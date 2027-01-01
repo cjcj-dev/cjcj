@@ -1,6 +1,7 @@
 package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.BodyOf
 import cjcj::utils.CJC_ABORT
 
 // C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertNativeHandleGetterDecl.cpp:20-90.
@@ -52,13 +53,13 @@ public class InsertNativeHandleGetterBody <: Handler<InteropContext> {
             if (let Some(mirrorClass) <- (mirror as ClassDecl)) {
                 let getterDecl = GetNativeHandleGetter(mirrorClass).getOrThrow()
                 let nativeHandleFieldExpr = ctx.factory.CreateNativeHandleFieldExpr(mirrorClass)
-                getterDecl.funcBody.getOrThrow().body.getOrThrow().body.add(nativeHandleFieldExpr)
+                BodyOf(getterDecl).body.getOrThrow().body.add(nativeHandleFieldExpr)
             }
         }
         for (wrapper in ctx.mirrorInterfaceHandleWrappers where !wrapper.TestAttr(Attribute.IS_BROKEN)) {
             let getterDecl = GetNativeHandleGetter(wrapper).getOrThrow()
             let nativeHandleFieldExpr = ctx.factory.CreateNativeHandleFieldExpr(wrapper)
-            getterDecl.funcBody.getOrThrow().body.getOrThrow().body.add(nativeHandleFieldExpr)
+            BodyOf(getterDecl).body.getOrThrow().body.add(nativeHandleFieldExpr)
         }
     }
 }

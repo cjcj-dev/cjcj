@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.ObjC
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.Warningln
-import cjcj::sema.NativeFFI.{GetCangjieLibName, GetForeignNameAnnotation}
+import cjcj::sema.NativeFFI.{BodyOf, GetCangjieLibName, GetForeignNameAnnotation, TyOf}
 import cjcj::utils.{CJC_ASSERT, FileUtil, OBJECT_NAME}
 
 // C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/Transpiler.h:32-116 and
@@ -174,7 +174,7 @@ public class Transpiler {
                         Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, funcMeta)
                         Emitter.EmitObjCFuncInitialization(funcInitialization, funcMeta)
                         Emitter.EmitDefaultFunctionImplementation(defaultFuncImpls, funcMeta)
-                        CollectDependencies(funcDecl.GetTy().getOrThrow())
+                        CollectDependencies(TyOf(funcDecl))
                     }
                     if (CheckCtor(declPtr)) {
                         let funcDecl = (declPtr as FuncDecl).getOrThrow()
@@ -184,7 +184,7 @@ public class Transpiler {
                                 Emitter.EmitCtor(ctors, funcMeta, metainfo)
                                 Emitter.EmitObjCFuncInitialization(funcInitialization, funcMeta)
                                 Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, funcMeta)
-                                CollectDependencies(funcDecl.GetTy().getOrThrow())
+                                CollectDependencies(TyOf(funcDecl))
                                 generatedCtors.add(funcMeta.selectorComponents)
                             }
                         }
@@ -202,7 +202,7 @@ public class Transpiler {
                             Emitter.EmitDefaultFunctionImplementation(defaultFuncImpls, propMeta.setter)
                             Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, propMeta.setter)
                         }
-                        CollectDependencies(propDecl.GetTy().getOrThrow())
+                        CollectDependencies(TyOf(propDecl))
                     }
                 case ASTKind.PROP_DECL =>
                     if (CheckProp(declPtr)) {
@@ -217,7 +217,7 @@ public class Transpiler {
                             Emitter.EmitDefaultFunctionImplementation(defaultFuncImpls, propMeta.setter)
                             Emitter.EmitObjCFuncHeaderFunctionDecl(headerBody, propMeta.setter)
                         }
-                        CollectDependencies(propDecl.GetTy().getOrThrow())
+                        CollectDependencies(TyOf(propDecl))
                     }
                 case _ => ()
             }
@@ -256,7 +256,7 @@ public class Transpiler {
                     if (IsGeneratedMember(ctor)) {
                         continue
                     }
-                    let funcBody = ctor.funcBody.getOrThrow()
+                    let funcBody = BodyOf(ctor)
                     if (funcBody.paramLists[0].params.size > 1 &&
                         NameGenerator.GetUserDefinedObjCName(ctor).isNone()) {
                         continue
@@ -321,10 +321,10 @@ public class Transpiler {
     private func GetObjCPropMetainfoFromProp(varDecl: VarDeclAbstract): EmittableObjCPropMetainfo {
         var result = EmittableObjCPropMetainfo()
         result.isStatic = varDecl.TestAttr(Attribute.STATIC)
-        result.`type` = ObjCParamMapper.MapCJTypeToObjCType(typedefs, varDecl.GetTy().getOrThrow())
+        result.`type` = ObjCParamMapper.MapCJTypeToObjCType(typedefs, TyOf(varDecl))
         result.isReadwrite = varDecl.isVar
         result.name = NameGenerator.GetObjCDeclName(varDecl)
-        let varTy = varDecl.GetTy().getOrThrow()
+        let varTy = TyOf(varDecl)
         let bridge = IsObjCObjectType(varTy) || IsObjCBlock(varTy)
         result.getter = ObjCParamMapper.GetGetterForProp(result, ctx.nameGenerator.GetObjCGetterName(varDecl),
             ctx.nameGenerator.GetFieldGetterWrapperName((varDecl as VarDecl).getOrThrow()), bridge)
@@ -347,9 +347,9 @@ public class Transpiler {
             ctx.nameGenerator.GenerateMethodWrapperName(funcDecl)
         }
         result.identifier = result.selectorComponents[0]
-        let retTy = (funcDecl.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+        let retTy = (TyOf(funcDecl) as FuncTy).getOrThrow().retTy
         result.retType = ObjCParamMapper.MapCJTypeToObjCType(typedefs, retTy)
-        let funcBody = funcDecl.funcBody.getOrThrow()
+        let funcBody = BodyOf(funcDecl)
         result.paramsDecl = ObjCParamMapper.GenerateFuncParamLists(typedefs, funcBody.paramLists,
             result.selectorComponents, format: FunctionListFormat.DECLARATION,
             `type`: if (result.isStatic) { ObjCFunctionType.STATIC } else { ObjCFunctionType.INSTANCE },
@@ -359,7 +359,7 @@ public class Transpiler {
             "()"
         } else {
             JoinVec<FuncParam>(params,
-                {param: FuncParam => ObjCParamMapper.MapCJTypeToObjCType(typedefs, param.GetTy().getOrThrow())},
+                {param: FuncParam => ObjCParamMapper.MapCJTypeToObjCType(typedefs, TyOf(param))},
                 sep: ",", pre: "(", suf: ")", force: false)
         }
         result.callingParams = JoinVec<FuncParam>(params,
@@ -382,17 +382,17 @@ public class Transpiler {
         result.mangledIdentifier = cjWrapperName
         result.identifier = selectorComponents[0]
         result.retType = ObjCParamMapper.ID_TYPE
-        let funcBody = funcDecl.funcBody.getOrThrow()
+        let funcBody = BodyOf(funcDecl)
         result.paramsDecl = ObjCParamMapper.GenerateFuncParamLists(typedefs, funcBody.paramLists,
             selectorComponents, format: FunctionListFormat.DECLARATION,
             `type`: if (result.isStatic) { ObjCFunctionType.STATIC } else { ObjCFunctionType.INSTANCE },
             hasForeignNameAnno: GetForeignNameAnnotation(funcDecl).isSome())
         let params = funcBody.paramLists[0].params
         result.paramStaticRef = JoinVec<FuncParam>(params,
-            {param: FuncParam => ObjCParamMapper.MapCJTypeToObjCType(typedefs, param.GetTy().getOrThrow())},
+            {param: FuncParam => ObjCParamMapper.MapCJTypeToObjCType(typedefs, TyOf(param))},
             sep: ",", pre: "(", suf: ")", force: false)
         result.callingParams = JoinVec<FuncParam>(params,
-            {param: FuncParam => ObjCParamMapper.GenerateArgumentCast(param.GetTy().getOrThrow(),
+            {param: FuncParam => ObjCParamMapper.GenerateArgumentCast(TyOf(param),
                 param.identifier.Val())}, sep: ", ", pre: ", ", suf: "", force: false)
         result.bridge = false
         return result

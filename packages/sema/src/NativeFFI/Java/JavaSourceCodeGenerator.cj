@@ -4,8 +4,9 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::mangle.BaseMangler
 import cjcj::option.MaybeString
-import cjcj::sema.NativeFFI.{GetJavaMemberName, GetJavaPackage, GetJavaTopLevelClassName, GetJavaUnqualifiedTypeName,
-    GetMangledJniInitCjObjectFuncName, GetMangledMethodName, IsGeneratedJavaImplConstructor, IsJArray}
+import cjcj::sema.NativeFFI.{BodyOf, GetJavaMemberName, GetJavaPackage, GetJavaTopLevelClassName,
+    GetJavaUnqualifiedTypeName, GetMangledJniInitCjObjectFuncName, GetMangledMethodName, IsGeneratedJavaImplConstructor,
+    IsJArray, TyOf}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG, CJC_NULLPTR_CHECK, SplitString, Stoi}
 
 // C++ src/Sema/NativeFFI/Java/JavaCodeGenerator/JavaSourceCodeGenerator.cpp:23-84.
@@ -160,14 +161,14 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
     private func MapCJTypeToJavaType(tyNode: Type, javaImports: TreeSet<String>, curPackageName: String,
         isNativeMethod!: Bool = false): String {
         CJC_ASSERT(tyNode.GetTy().isSome())
-        return MapCJTypeToJavaType(tyNode.GetTy().getOrThrow(), javaImports, curPackageName,
+        return MapCJTypeToJavaType(TyOf(tyNode), javaImports, curPackageName,
             isNativeMethod: isNativeMethod)
     }
 
     private func MapCJTypeToJavaType(param: FuncParam, javaImports: TreeSet<String>, curPackageName: String,
         isNativeMethod!: Bool = false): String {
         CJC_ASSERT(param.typeNode.isSome() && param.typeNode.getOrThrow().GetTy().isSome())
-        return MapCJTypeToJavaType(param.typeNode.getOrThrow().GetTy().getOrThrow(), javaImports, curPackageName,
+        return MapCJTypeToJavaType(TyOf(param.typeNode.getOrThrow()), javaImports, curPackageName,
             isNativeMethod: isNativeMethod)
     }
 
@@ -183,7 +184,7 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
             let ifaces = classDecl.GetSuperInterfaceTys()
             if (inherited) {
                 res += " extends "
-                res += MapCJTypeToJavaType(superDecl.GetTy().getOrThrow(), imports, classDecl.fullPackageName)
+                res += MapCJTypeToJavaType(TyOf(superDecl), imports, classDecl.fullPackageName)
             }
             if (!ifaces.isEmpty()) {
                 res += " implements "
@@ -246,7 +247,7 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
         for (pdecl in propDecls) {
             let propDecl = (pdecl as PropDecl).getOrThrow()
             CJC_ASSERT_WITH_MSG(!propDecl.getters.isEmpty(), "property must have at least one getter")
-            let typeName = MapCJTypeToJavaType(propDecl.GetTy().getOrThrow(), imports, decl.fullPackageName,
+            let typeName = MapCJTypeToJavaType(TyOf(propDecl), imports, decl.fullPackageName,
                 isNativeMethod: false)
             var varDecl = GetJavaMemberName(propDecl)
             var varDeclSuffix = varDecl
@@ -347,20 +348,18 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
         let parts = SplitString(id[keyword.size..], "P")
         let args = ArrayList<String>()
         let nativeParams = ArrayList<String>()
-        var index: Int64 = 1
-        while (index < parts.size) {
+        for (index in 1..parts.size) {
             let pid = Stoi(parts[index])
             CJC_ASSERT(pid.isSome())
             let paramIndex = pid.getOrThrow()
             let pname = params[paramIndex].identifier.Val()
             args.add(pname)
-            nativeParams.add(MapCJTypeToJavaType(params[paramIndex].GetTy().getOrThrow(), imports,
+            nativeParams.add(MapCJTypeToJavaType(TyOf(params[paramIndex]), imports,
                 decl.fullPackageName) + " " + pname)
-            index++
         }
         let superCall = id + "(" + Join<String>(args, ", ", { part: String => part }) + ")"
         let nativeFnDecl = "private static final native " +
-            MapCJTypeToJavaType(arg.GetTy().getOrThrow(), imports, decl.fullPackageName) + " " + id + "(" +
+            MapCJTypeToJavaType(TyOf(arg), imports, decl.fullPackageName) + " " + id + "(" +
             Join<String>(nativeParams, ", ", { part: String => part }) + ");"
         return (superCall, nativeFnDecl)
     }
@@ -368,8 +367,7 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
     private func GenerateSuperCall(call: CallExpr, nativeFuncs: ArrayList<Option<FuncDecl>>,
         params: ArrayList<FuncParam>, nativeFunctions: ArrayList<String>): String {
         let args = ArrayList<String>()
-        var index: Int64 = 0
-        while (index < nativeFuncs.size) {
+        for (index in 0..nativeFuncs.size) {
             let nativeFunc = nativeFuncs[index]
             let originalArg = call.args[index]
             if (let Some(native) <- nativeFunc) {
@@ -379,7 +377,6 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
             } else {
                 args.add(originalArg.expr.getOrThrow().ToString())
             }
-            index++
         }
         return "super(" + Join<String>(args, ", ", { part: String => part }) + ");"
     }
@@ -390,8 +387,8 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
         }
         let originalCall = ctx.GetJavaImplSuperCtorCall(ctor)
         let argNativeFuncs = ctx.GetJavaImplSuperCtorArgNativeFuncs(ctor)
-        CJC_ASSERT(!ctor.funcBody.getOrThrow().paramLists.isEmpty())
-        let params = ctor.funcBody.getOrThrow().paramLists[0].params
+        CJC_ASSERT(!BodyOf(ctor).paramLists.isEmpty())
+        let params = BodyOf(ctor).paramLists[0].params
         return GenerateSuperCall(originalCall, argNativeFuncs, params, nativeFunctions)
     }
 
@@ -401,10 +398,10 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
             AddWithIndent(TAB2, superCall)
         }
         if (!isForCangjie) {
-            let params = ctor.funcBody.getOrThrow().paramLists[0].params
+            let params = BodyOf(ctor).paramLists[0].params
             var initCall = GetMangledJniInitCjObjectFuncName(mangler, params, false) + "("
             if (ctor.funcBody.isSome()) {
-                initCall += GenerateParamLists(ctor.funcBody.getOrThrow().paramLists, { param: FuncParam =>
+                initCall += GenerateParamLists(BodyOf(ctor).paramLists, { param: FuncParam =>
                     FuncParamToString(param)
                 })
             }
@@ -426,8 +423,8 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
     private func AddConstructor(ctor: FuncDecl): Unit {
         let nativeFunctions = ArrayList<String>()
         let superCall = GenerateConstructorSuperCall(ctor, nativeFunctions)
-        CJC_ASSERT_WITH_MSG(!ctor.funcBody.getOrThrow().paramLists.isEmpty(), "paramLists cannot be empty")
-        let params = ctor.funcBody.getOrThrow().paramLists[0].params
+        CJC_ASSERT_WITH_MSG(!BodyOf(ctor).paramLists.isEmpty(), "paramLists cannot be empty")
+        let params = BodyOf(ctor).paramLists[0].params
         AddConstructor(ctor, superCall, false)
         AddConstructor(ctor, superCall, true)
         AddNativeInitCJObject(params, ctor)
@@ -454,19 +451,19 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
     }
 
     private func AddInstanceMethod(funcDecl: FuncDecl): Unit {
-        CJC_ASSERT_WITH_MSG(!funcDecl.funcBody.getOrThrow().paramLists.isEmpty(), "paramLists cannot be empty")
-        let params = funcDecl.funcBody.getOrThrow().paramLists[0].params
+        CJC_ASSERT_WITH_MSG(!BodyOf(funcDecl).paramLists.isEmpty(), "paramLists cannot be empty")
+        let params = BodyOf(funcDecl).paramLists[0].params
         let funcIdentifier = GetJavaMemberName(funcDecl)
         let mangledNativeName = GetMangledMethodName(mangler, params, funcIdentifier)
         let modifier = GetExportedMemberModifier(funcDecl)
         if (funcDecl.TestAttr(Attribute.OVERRIDE)) {
             AddWithIndent(TAB, "@Override")
         }
-        let retType = MapCJTypeToJavaType(funcDecl.funcBody.getOrThrow().retType.getOrThrow(), imports,
+        let retType = MapCJTypeToJavaType(BodyOf(funcDecl).retType.getOrThrow(), imports,
             decl.fullPackageName)
         var methodSignature = modifier + "final " + retType + " "
         methodSignature += funcIdentifier + "("
-        var argsWithTypes = GenerateFuncParamLists(funcDecl.funcBody.getOrThrow().paramLists, isNativeMethod: false)
+        var argsWithTypes = GenerateFuncParamLists(BodyOf(funcDecl).paramLists, isNativeMethod: false)
         methodSignature += argsWithTypes
         methodSignature += ") {"
         AddWithIndent(TAB, methodSignature)
@@ -482,7 +479,7 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
         }
         AddWithIndent(TAB2, funcCall)
         AddWithIndent(TAB, "}\n")
-        argsWithTypes = GenerateFuncParamLists(funcDecl.funcBody.getOrThrow().paramLists, isNativeMethod: true)
+        argsWithTypes = GenerateFuncParamLists(BodyOf(funcDecl).paramLists, isNativeMethod: true)
         let comma = if (argsWithTypes.isEmpty()) { "" } else { ", " }
         AddWithIndent(TAB,
             "private final native " + retType + " " + mangledNativeName + "(long " + REGISTRY_ID_FIELD_NAME + comma +
@@ -490,14 +487,14 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
     }
 
     private func AddStaticMethod(funcDecl: FuncDecl): Unit {
-        CJC_ASSERT_WITH_MSG(!funcDecl.funcBody.getOrThrow().paramLists.isEmpty(), "paramLists cannot be empty")
-        let params = funcDecl.funcBody.getOrThrow().paramLists[0].params
+        CJC_ASSERT_WITH_MSG(!BodyOf(funcDecl).paramLists.isEmpty(), "paramLists cannot be empty")
+        let params = BodyOf(funcDecl).paramLists[0].params
         let funcIdentifier = GetJavaMemberName(funcDecl)
         let mangledNativeName = GetMangledMethodName(mangler, params, funcIdentifier)
         let modifier = GetExportedMemberModifier(funcDecl)
-        let retType = MapCJTypeToJavaType(funcDecl.funcBody.getOrThrow().retType.getOrThrow(), imports,
+        let retType = MapCJTypeToJavaType(BodyOf(funcDecl).retType.getOrThrow(), imports,
             decl.fullPackageName)
-        var argsWithTypes = GenerateFuncParamLists(funcDecl.funcBody.getOrThrow().paramLists, isNativeMethod: false)
+        var argsWithTypes = GenerateFuncParamLists(BodyOf(funcDecl).paramLists, isNativeMethod: false)
         let paramList = Join<FuncParam>(params, ", ", { param: FuncParam => FuncParamToString(param) })
         if (mangledNativeName != funcIdentifier) {
             AddWithIndent(TAB, modifier + "static final " + retType + " " + funcIdentifier + "(" + argsWithTypes + ") {")
@@ -508,7 +505,7 @@ public class JavaSourceCodeGenerator <: AbstractSourceCodeGenerator {
             AddWithIndent(TAB2, funcCall)
             AddWithIndent(TAB, "}\n")
         }
-        argsWithTypes = GenerateFuncParamLists(funcDecl.funcBody.getOrThrow().paramLists, isNativeMethod: true)
+        argsWithTypes = GenerateFuncParamLists(BodyOf(funcDecl).paramLists, isNativeMethod: true)
         var methodSignature = if (mangledNativeName == funcIdentifier) { modifier } else { "private " }
         methodSignature += "static final native " + retType + " "
         methodSignature += mangledNativeName + "("

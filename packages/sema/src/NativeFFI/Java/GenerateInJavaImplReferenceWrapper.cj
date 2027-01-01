@@ -3,15 +3,15 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateSuperCall, GetJavaImplRegistryCompanionConstructor, GetJavaMirrorWrappingConstructor,
-    GetJavaRefField, InteropLibBridge, IsSuperConstructorCall, JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, Utils,
-    WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CreateSuperCall, GetJavaImplRegistryCompanionConstructor,
+    GetJavaMirrorWrappingConstructor, GetJavaRefField, InteropLibBridge, IsSuperConstructorCall,
+    JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, TyOf, Utils, WithinFile}
 import cjcj::utils.CJC_ASSERT
 
 public class GenerateJavaImplRegistryCompanionReferenceField {
     private func CreateJavaImplRegistryCompanionReferenceField(companion: ClassDecl): VarDecl {
         let field = CreateVarDecl("$reg", None, Some(CreateRefType(companion)))
-        field.SetTy(companion.GetTy().getOrThrow())
+        field.SetTy(TyOf(companion))
         field.doNotExport = true
         field.isVar = false
         field.EnableAttr(Attribute.PRIVATE)
@@ -93,36 +93,34 @@ public class GenerateInJavaImplReferenceWrapper {
         companion: ClassDecl): Unit {
         let curFile = wrappingCtor.curFile
         let refWrapper = (wrappingCtor.outerDecl.getOrThrow() as ClassDecl).getOrThrow()
-        let params = wrappingCtor.funcBody.getOrThrow().paramLists[0].params
+        let params = BodyOf(wrappingCtor).paramLists[0].params
         CJC_ASSERT(!params.isEmpty())
         let entityParam = params[0]
         CJC_ASSERT(params.size > 1)
         let regIdParam = params[1]
         wrappingCtor.constructorCall = ConstructorCall.SUPER
         let parentCtor = GetJavaMirrorWrappingConstructor(refWrapper.GetSuperClassDecl().getOrThrow()).getOrThrow()
-        CJC_ASSERT(parentCtor.funcBody.getOrThrow().paramLists[0].params.size == 1)
-        let superCall = CreateSuperCall(refWrapper, parentCtor, parentCtor.GetTy().getOrThrow())
+        CJC_ASSERT(BodyOf(parentCtor).paramLists[0].params.size == 1)
+        let superCall = CreateSuperCall(refWrapper, parentCtor, TyOf(parentCtor))
         superCall.args.add(CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(entityParam), curFile)))
-        let block = wrappingCtor.funcBody.getOrThrow().body.getOrThrow()
-        block.SetTy(refWrapper.GetTy().getOrThrow())
+        let block = BodyOf(wrappingCtor).body.getOrThrow()
+        block.SetTy(TyOf(refWrapper))
         let regCompanionAssignment = CreateAssignExpr(
             WithinFile<RefExpr>(CreateRefExpr(companionRefField), curFile),
             ilib.CreateGetFromRegistryCall(ilib.CreateGetJniEnvCall(curFile).getOrThrow(),
-                WithinFile<RefExpr>(CreateRefExpr(regIdParam), curFile), companion.GetTy().getOrThrow()).getOrThrow(),
+                WithinFile<RefExpr>(CreateRefExpr(regIdParam), curFile), TyOf(companion)).getOrThrow(),
             Some(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
         block.body.add(regCompanionAssignment, at: 0)
         block.body.add(superCall, at: 0)
     }
 
     private func EraseSuperConstructorCalls(body: ArrayList<Node>): Unit {
-        var index = body.size - 1
-        while (index >= 0) {
+        for (index in (body.size - 1)..=0 : -1) {
             if (let Some(call) <- (body[index] as CallExpr)) {
                 if (IsSuperConstructorCall(call)) {
                     body.remove(at: index)
                 }
             }
-            index = index - 1
         }
     }
 
@@ -131,32 +129,26 @@ public class GenerateInJavaImplReferenceWrapper {
         let curFile = userCtor.curFile
         let refWrapper = (userCtor.outerDecl.getOrThrow() as ClassDecl).getOrThrow()
         let ctor = (ASTCloner.Clone(userCtor) as FuncDecl).getOrThrow()
-        let params = ctor.funcBody.getOrThrow().paramLists[0].params
+        let params = BodyOf(ctor).paramLists[0].params
         let regCompanionParam = CreateFuncParam("reg", Some(CreateRefType(companion)), None, companion.GetTy())
         regCompanionParam.curFile = curFile
         params.add(regCompanionParam, at: 0)
-        let javaEntityDecl = ilib.GetJavaEntityDecl()
-        if (let None <- javaEntityDecl) {
-            return None
-        }
-        let entityDecl = javaEntityDecl.getOrThrow()
+        let entityDecl = ilib.GetJavaEntityDecl() ?? return None
         let entityParam = CreateFuncParam(JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, Some(CreateRefType(entityDecl)),
             None, entityDecl.GetTy())
         entityParam.curFile = curFile
         params.add(entityParam, at: 0)
         let parentCtor = GetJavaMirrorWrappingConstructor(refWrapper.GetSuperClassDecl().getOrThrow()).getOrThrow()
-        CJC_ASSERT(parentCtor.funcBody.getOrThrow().paramLists[0].params.size == 1)
-        let userTy = (userCtor.GetTy().getOrThrow() as FuncTy).getOrThrow()
-        let paramTys = ArrayList<Ty>()
-        paramTys.add(entityDecl.GetTy().getOrThrow())
-        paramTys.add(companion.GetTy().getOrThrow())
+        CJC_ASSERT(BodyOf(parentCtor).paramLists[0].params.size == 1)
+        let userTy = (TyOf(userCtor) as FuncTy).getOrThrow()
+        let paramTys = ArrayList<Ty>([TyOf(entityDecl), TyOf(companion)])
         for (paramTy in userTy.paramTys) {
             paramTys.add(paramTy)
         }
         let ctorTy = typeManager.GetFunctionTy(paramTys.toArray(), userTy.retTy)
-        let superCall = CreateSuperCall(refWrapper, parentCtor, parentCtor.GetTy().getOrThrow())
+        let superCall = CreateSuperCall(refWrapper, parentCtor, TyOf(parentCtor))
         superCall.args.add(CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(entityParam), curFile)))
-        let block = ctor.funcBody.getOrThrow().body.getOrThrow()
+        let block = BodyOf(ctor).body.getOrThrow()
         EraseSuperConstructorCalls(block.body)
         let regCompanionAssignment = CreateAssignExpr(
             WithinFile<RefExpr>(CreateRefExpr(companionRefField), curFile),
@@ -164,9 +156,9 @@ public class GenerateInJavaImplReferenceWrapper {
             Some(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
         block.body.add(regCompanionAssignment, at: 0)
         block.body.add(superCall, at: 0)
-        ctor.funcBody.getOrThrow().SetTy(ctorTy)
+        BodyOf(ctor).SetTy(ctorTy)
         ctor.SetTy(ctorTy)
-        ctor.funcBody.getOrThrow().funcDecl = ctor
+        BodyOf(ctor).funcDecl = ctor
         ctor.constructorCall = ConstructorCall.SUPER
         ctor.DisableAttr(Attribute.PRIMARY_CONSTRUCTOR)
         ctor.EnableAttr(Attribute.UNSAFE)
@@ -190,7 +182,7 @@ public class GenerateInJavaImplReferenceWrapper {
             ctor.begin = body.begin
             ctor.end = body.begin
         }
-        ctor.funcBody.getOrThrow().parentClassLike = Some(refWrapper)
+        BodyOf(ctor).parentClassLike = Some(refWrapper)
         ctor.EnableAttr(Attribute.IN_CLASSLIKE)
         ctor.EnableAttr(Attribute.PROTECTED)
         refWrapper.GetMemberDecls().add(ctor)
@@ -212,8 +204,8 @@ public class GenerateInJavaImplReferenceWrapper {
         }
         let refWrapper = (ctor.outerDecl.getOrThrow() as ClassDecl).getOrThrow()
         let parentCtor = GetJavaMirrorWrappingConstructor(refWrapper.GetSuperClassDecl().getOrThrow()).getOrThrow()
-        CJC_ASSERT(parentCtor.funcBody.getOrThrow().paramLists[0].params.size == 1)
-        let paramList = ctor.funcBody.getOrThrow().paramLists[0]
+        CJC_ASSERT(BodyOf(parentCtor).paramLists[0].params.size == 1)
+        let paramList = BodyOf(ctor).paramLists[0]
         paramList.curFile = curFile
         let args = factory.CreateParamsUsage(paramList)
         let marker = ilib.CreateJavaEntityNullCall(curFile)
@@ -232,9 +224,9 @@ public class GenerateInJavaImplReferenceWrapper {
             companion.EnableAttr(Attribute.IS_BROKEN)
             return
         }
-        let superCall = CreateSuperCall(ctor.outerDecl.getOrThrow(), parentCtor, parentCtor.GetTy().getOrThrow())
+        let superCall = CreateSuperCall(ctor.outerDecl.getOrThrow(), parentCtor, TyOf(parentCtor))
         superCall.args.add(CreateFuncArg(javaCtorExpr.getOrThrow()), at: 0)
-        let body = ctor.funcBody.getOrThrow().body.getOrThrow().body
+        let body = BodyOf(ctor).body.getOrThrow().body
         body.add(CreateRegistryCompanionRefFieldAssignment(companion, refWrapper, companionRefField), at: 0)
         body.add(superCall, at: 0)
     }

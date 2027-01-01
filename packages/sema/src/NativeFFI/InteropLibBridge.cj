@@ -447,7 +447,7 @@ public class InteropLibBridge {
         let typeNode = Type()
         typeNode.SetTy(GetJniJobjectTy())
         pointerExpr.typeNode = Some(typeNode)
-        pointerExpr.SetTy(typeNode.GetTy().getOrThrow())
+        pointerExpr.SetTy(TyOf(typeNode))
         return pointerExpr
     }
 
@@ -506,21 +506,18 @@ public class InteropLibBridge {
     }
 
     public func CreateJNIHandlePendingExceptionCall(env: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env)])
         return CreateCall(GetJNIHandlePendingExceptionDecl(), env.curFile, args: args)
     }
 
     public func WrapExceptionHandling(env: Expr, action: LambdaExpr): Expr {
         let curFile = env.curFile.getOrThrow()
-        let retTy = action.funcBody.getOrThrow().GetTy().getOrThrow()
+        let retTy = TyOf(action.funcBody.getOrThrow())
         let fd = GetWithExceptionHandlingDecl().getOrThrow()
         let fdRef = WithinFile<RefExpr>(CreateRefExpr(fd), curFile)
         fdRef.instTys.add(retTy)
-        fdRef.SetTy(typeManager.GetInstantiatedTy(fd.GetTy().getOrThrow(), GenerateTypeMapping(fd, fdRef.instTys)))
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(action))
+        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(fd), GenerateTypeMapping(fd, fdRef.instTys)))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(action)])
         return CreateCallExpr(fdRef, args, None, retTy, CallKind.CALL_DECLARED_FUNCTION)
     }
 
@@ -532,12 +529,10 @@ public class InteropLibBridge {
     public func CreateGetJavaLambdaCall(fd: Option<FuncDecl>, refExpr: RefExpr,
         classSign: String, curFile: Option<File>): CallExpr {
         let funcDecl = fd.getOrThrow()
-        let body = funcDecl.funcBody.getOrThrow()
-        let strTy = body.paramLists[0].params[1].GetTy().getOrThrow()
+        let body = BodyOf(funcDecl)
+        let strTy = TyOf(body.paramLists[0].params[1])
         let classSignExpr = CreateLitConstExpr(LitConstKind.STRING, classSign, strTy)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(refExpr))
-        args.add(CreateFuncArg(classSignExpr))
+        let args = ArrayList<FuncArg>([CreateFuncArg(refExpr), CreateFuncArg(classSignExpr)])
         return CreateCall(fd, curFile, args: args).getOrThrow()
     }
 }

@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.ObjC
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.{GenerateTypeMapping, TypeManager}
-import cjcj::sema.NativeFFI.{CreateCall, CreateThisCall, CreateType, GetStringDecl, WithinFile,
+import cjcj::sema.NativeFFI.{BodyOf, CreateCall, CreateThisCall, CreateType, GetStringDecl, TyOf, WithinFile,
     WrapReturningLambdaExpr}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, GET_OBJ_C_CLASS_IDENT, CFUNC_NAME}
 
@@ -11,9 +11,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1784-1794.
     public func CreateObjCIsKindOfClassCall(id: Expr, cls: Expr, file: Option<File>): Expr {
         let kindOfClassDecl = bridge.GetObjCIsKindOfClassDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(id))
-        args.add(CreateFuncArg(cls))
+        let args = ArrayList<FuncArg>([CreateFuncArg(id), CreateFuncArg(cls)])
         let call = CreateCallExpr(CreateRefExpr(kindOfClassDecl), args, Some(kindOfClassDecl),
             Some(TypeManager.GetBoolTy()), CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(call, file)
@@ -22,9 +20,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1796-1806.
     public func CreateObjCConformsToProtocolCall(id: Expr, cls: Expr, file: Option<File>): Expr {
         let conformsToProtocolDecl = bridge.GetObjCConformsToProtocolDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(id))
-        args.add(CreateFuncArg(cls))
+        let args = ArrayList<FuncArg>([CreateFuncArg(id), CreateFuncArg(cls)])
         let call = CreateCallExpr(CreateRefExpr(conformsToProtocolDecl), args, Some(conformsToProtocolDecl),
             Some(TypeManager.GetBoolTy()), CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(call, file)
@@ -35,8 +31,7 @@ extend ASTFactory {
         let getClassFuncDecl = bridge.GetGetClassDecl().getOrThrow()
         let classNameLiteral = CreateLitConstExpr(LitConstKind.STRING, className,
             GetStringDecl(importManager).GetTy().getOrThrow())
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(classNameLiteral))
+        let args = ArrayList<FuncArg>([CreateFuncArg(classNameLiteral)])
         return CreateCall(Some(getClassFuncDecl), curFile, args: args).getOrThrow()
     }
 
@@ -52,8 +47,7 @@ extend ASTFactory {
         let getClassFuncDecl = bridge.GetGetClassDecl().getOrThrow()
         let classNameLiteral = CreateLitConstExpr(LitConstKind.STRING, ty.name,
             GetStringDecl(importManager).GetTy().getOrThrow())
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(classNameLiteral))
+        let args = ArrayList<FuncArg>([CreateFuncArg(classNameLiteral)])
         return CreateCall(Some(getClassFuncDecl), curFile, args: args).getOrThrow()
     }
 
@@ -62,16 +56,14 @@ extend ASTFactory {
         let getProtoFuncDecl = bridge.GetGetProtoDecl().getOrThrow()
         let protoNameLiteral = CreateLitConstExpr(LitConstKind.STRING, protoName,
             GetStringDecl(importManager).GetTy().getOrThrow())
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(protoNameLiteral))
+        let args = ArrayList<FuncArg>([CreateFuncArg(protoNameLiteral)])
         return CreateCall(Some(getProtoFuncDecl), curFile, args: args).getOrThrow()
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1773-1782.
     public func CreateObjCReleaseCall(nativeHandle: Expr): Expr {
         let releaseDecl = bridge.GetObjCReleaseDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(nativeHandle))
+        let args = ArrayList<FuncArg>([CreateFuncArg(nativeHandle)])
         return CreateCallExpr(CreateRefExpr(releaseDecl), args, None,
             Some(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)),
             CallKind.CALL_DECLARED_FUNCTION)
@@ -80,9 +72,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1808-1818.
     public func CreateObjCRespondsToSelectorCall(cls: Expr, selector: Expr, file: Option<File>): Expr {
         let respondsToSelectorDecl = bridge.GetObjCRespondsToSelectorDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(cls))
-        args.add(CreateFuncArg(selector))
+        let args = ArrayList<FuncArg>([CreateFuncArg(cls), CreateFuncArg(selector)])
         let call = CreateCallExpr(CreateRefExpr(respondsToSelectorDecl), args, Some(respondsToSelectorDecl),
             Some(TypeManager.GetBoolTy()), CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(call, file)
@@ -91,8 +81,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1820-1828.
     public func CreateGetSuperClassExpr(objCSuper: Expr, file: Option<File>): Expr {
         let getSuperClassDecl = bridge.GetGetSuperClassDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(objCSuper))
+        let args = ArrayList<FuncArg>([CreateFuncArg(objCSuper)])
         let call = CreateCallExpr(CreateRefExpr(getSuperClassDecl), args, Some(getSuperClassDecl),
             bridge.GetNativeObjCClassTy(), CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(call, file)
@@ -106,7 +95,7 @@ extend ASTFactory {
         let unwrappedTy = typeMapper.Cj2CType(retTy)
         let withObjCSuperRef = CreateRefExpr(withObjCSuperDecl)
         withObjCSuperRef.instTys.add(unwrappedTy)
-        withObjCSuperRef.SetTy(typeManager.GetInstantiatedTy(withObjCSuperDecl.GetTy().getOrThrow(),
+        withObjCSuperRef.SetTy(typeManager.GetInstantiatedTy(TyOf(withObjCSuperDecl),
             GenerateTypeMapping(withObjCSuperDecl, withObjCSuperRef.instTys)))
         withObjCSuperRef.typeArguments.add(CreateType(unwrappedTy))
 
@@ -116,19 +105,18 @@ extend ASTFactory {
         let objCSuperParam = WithinFile<FuncParam>(CreateFuncParam("objCSuper", None, None,
             bridge.GetNativeObjCSuperPtrTy()), nativeHandle.curFile)
         let objCSuperRef = WithinFile<RefExpr>(CreateRefExpr(objCSuperParam), nativeHandle.curFile)
-        let actionParams = ArrayList<FuncParam>()
-        actionParams.add(receiverParam)
-        actionParams.add(objCSuperParam)
+        let actionParams = ArrayList<FuncParam>([receiverParam, objCSuperParam])
 
         let objcName = NameGenerator.GetObjCDeclName(outerDecl)
         let classNameExpr = CreateLitConstExpr(LitConstKind.STRING, objcName,
             GetStringDecl(importManager).GetTy().getOrThrow())
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(nativeHandle))
-        args.add(CreateFuncArg(classNameExpr))
-        args.add(CreateFuncArg(WrapReturningLambdaExpr(typeManager,
-            bodyFactory(receiverRef, objCSuperRef), lambdaParams: actionParams)))
-        let realRetTy = (withObjCSuperRef.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(nativeHandle),
+            CreateFuncArg(classNameExpr),
+            CreateFuncArg(WrapReturningLambdaExpr(typeManager,
+                bodyFactory(receiverRef, objCSuperRef), lambdaParams: actionParams))
+        ])
+        let realRetTy = (TyOf(withObjCSuperRef) as FuncTy).getOrThrow().retTy
         return CreateCallExpr(withObjCSuperRef, args, Some(withObjCSuperDecl), Some(realRetTy),
             CallKind.CALL_DECLARED_FUNCTION)
     }
@@ -136,8 +124,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1949-1956.
     public func CreateRegisterNameCall(selectorExpr: Expr): CallExpr {
         let registerNameDecl = bridge.GetRegisterNameDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(selectorExpr))
+        let args = ArrayList<FuncArg>([CreateFuncArg(selectorExpr)])
         return CreateCall(Some(registerNameDecl), selectorExpr.curFile, args: args).getOrThrow()
     }
 
@@ -152,8 +139,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1967-1974.
     public func CreateAllocCall(className: Expr): CallExpr {
         let allocDecl = bridge.GetAllocDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(className))
+        let args = ArrayList<FuncArg>([CreateFuncArg(className)])
         return CreateCall(Some(allocDecl), className.curFile, args: args).getOrThrow()
     }
 
@@ -167,17 +153,16 @@ extend ASTFactory {
     public func CreateObjCMsgSendCall(ty: FuncTy, funcType: FuncType,
         funcArgs: ArrayList<Expr>): CallExpr {
         let msgSendDecl = bridge.GetObjCMsgSendDecl().getOrThrow()
-        let msgSendRetTy = msgSendDecl.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow()
+        let msgSendRetTy = TyOf(BodyOf(msgSendDecl).retType.getOrThrow())
         let msgSendExpr = CreateCallExpr(CreateRefExpr(msgSendDecl), ArrayList<FuncArg>(), None,
             Some(msgSendRetTy), CallKind.CALL_INVALID)
-        let retTy = funcType.retType.getOrThrow().GetTy().getOrThrow()
+        let retTy = TyOf(funcType.retType.getOrThrow())
 
         let cFuncDecl = importManager.GetCoreDecl<BuiltInDecl>(CFUNC_NAME).getOrThrow()
         let cFuncRefExpr = CreateRefExpr(cFuncDecl)
         cFuncRefExpr.SetTy(ty)
         cFuncRefExpr.typeArguments.add(funcType)
-        let cFuncArgs = ArrayList<FuncArg>()
-        cFuncArgs.add(CreateFuncArg(msgSendExpr))
+        let cFuncArgs = ArrayList<FuncArg>([CreateFuncArg(msgSendExpr)])
         let cFuncCallExpr = CreateCallExpr(cFuncRefExpr, cFuncArgs, None, Some(ty),
             CallKind.CALL_FUNCTION_PTR)
 
@@ -199,7 +184,7 @@ extend ASTFactory {
         args.add(nativeHandle, at: 0)
         let paramTys = ArrayList<Ty>()
         for (param in args) {
-            let paramTy = param.GetTy().getOrThrow()
+            let paramTy = TyOf(param)
             funcType.paramTypes.add(CreateType(paramTy))
             paramTys.add(paramTy)
         }
@@ -214,18 +199,18 @@ extend ASTFactory {
     public func CreateMethodCallViaMsgSend(fd: FuncDecl, nativeHandle: Expr,
         rawArgs: ArrayList<Expr>): Expr {
         let objcName = NameGenerator.GetObjCDeclName(fd)
-        let funcTy = (fd.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        let funcTy = (TyOf(fd) as FuncTy).getOrThrow()
         return CreateObjCMsgSendCall(nativeHandle, objcName, typeMapper.Cj2CType(funcTy.retTy), rawArgs)
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1992-2009.
     public func CreateMethodCallViaMsgSend(fd: FuncDecl, handle: Expr): Expr {
         CJC_NULLPTR_CHECK(fd.outerDecl)
-        CJC_ASSERT(IsObjCCompatible(fd.outerDecl.getOrThrow().GetTy().getOrThrow()))
+        CJC_ASSERT(IsObjCCompatible(TyOf(fd.outerDecl.getOrThrow())))
         CJC_NULLPTR_CHECK(fd.funcBody)
-        CJC_ASSERT(!fd.funcBody.getOrThrow().paramLists.isEmpty())
+        CJC_ASSERT(!BodyOf(fd).paramLists.isEmpty())
         let curFile = handle.curFile
-        let params = fd.funcBody.getOrThrow().paramLists[0].params
+        let params = BodyOf(fd).paramLists[0].params
         let args = ArrayList<Expr>()
         for (param in params) {
             args.add(UnwrapEntity(WithinFile<RefExpr>(CreateRefExpr(param), curFile)))
@@ -246,23 +231,22 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2026-2030.
     public func CreatePropGetterCallViaMsgSend(pd: PropDecl, nativeHandle: Expr): Expr {
         let objcName = nameGenerator.GetObjCGetterName(pd)
-        return CreateObjCMsgSendCall(nativeHandle, objcName, typeMapper.Cj2CType(pd.GetTy().getOrThrow()),
+        return CreateObjCMsgSendCall(nativeHandle, objcName, typeMapper.Cj2CType(TyOf(pd)),
             ArrayList<Expr>())
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2032-2037.
     public func CreatePropSetterCallViaMsgSend(pd: PropDecl, nativeHandle: Expr, arg: Expr): Expr {
         let objcName = nameGenerator.GetObjCSetterName(pd)
-        let args = ArrayList<Expr>()
-        args.add(arg)
-        return CreateObjCMsgSendCall(nativeHandle, objcName, typeMapper.Cj2CType(pd.GetTy().getOrThrow()), args)
+        let args = ArrayList<Expr>([arg])
+        return CreateObjCMsgSendCall(nativeHandle, objcName, typeMapper.Cj2CType(TyOf(pd)), args)
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2039-2072.
     public func CreateFuncCallViaOpaquePointer(pointer: Expr, retTy: Ty, args: ArrayList<Expr>): Expr {
         let argTys = ArrayList<Ty>()
         for (arg in args) {
-            argTys.add(arg.GetTy().getOrThrow())
+            argTys.add(TyOf(arg))
         }
         let cfg = FuncTyConfig()
         cfg.isC = true
@@ -271,8 +255,7 @@ extend ASTFactory {
         let cFuncRefExpr = CreateRefExpr(cFuncDecl)
         cFuncRefExpr.SetTy(funcTy)
         cFuncRefExpr.instTys.add(funcTy)
-        let cFuncArgs = ArrayList<FuncArg>()
-        cFuncArgs.add(CreateFuncArg(pointer))
+        let cFuncArgs = ArrayList<FuncArg>([CreateFuncArg(pointer)])
         let cFuncCallExpr = CreateCallExpr(cFuncRefExpr, cFuncArgs, None, Some(funcTy),
             CallKind.CALL_FUNCTION_PTR)
         let actualArgs = ArrayList<FuncArg>()
@@ -296,13 +279,12 @@ extend ASTFactory {
             let unwrappedTy = typeMapper.Cj2CType(ty)
             autoreleasePoolRef = CreateRefExpr(autoreleasePoolDecl)
             autoreleasePoolRef.instTys.add(unwrappedTy)
-            autoreleasePoolRef.SetTy(typeManager.GetInstantiatedTy(autoreleasePoolDecl.GetTy().getOrThrow(),
+            autoreleasePoolRef.SetTy(typeManager.GetInstantiatedTy(TyOf(autoreleasePoolDecl),
                 GenerateTypeMapping(autoreleasePoolDecl, autoreleasePoolRef.instTys)))
             autoreleasePoolRef.typeArguments.add(CreateType(unwrappedTy))
         }
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(WrapReturningLambdaExpr(typeManager, actions)))
-        let retTy = (autoreleasePoolRef.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+        let args = ArrayList<FuncArg>([CreateFuncArg(WrapReturningLambdaExpr(typeManager, actions))])
+        let retTy = (TyOf(autoreleasePoolRef) as FuncTy).getOrThrow().retTy
         return CreateCallExpr(autoreleasePoolRef, args, Some(autoreleasePoolDecl), Some(retTy),
             CallKind.CALL_DECLARED_FUNCTION)
     }
@@ -312,24 +294,22 @@ extend ASTFactory {
         let getInstanceVariableDecl: FuncDecl
         let getInstanceVariableRef: RefExpr
         let curFile = nativeHandle.curFile
-        if (IsObjCObjectType(field.GetTy().getOrThrow())) {
+        if (IsObjCObjectType(TyOf(field))) {
             getInstanceVariableDecl = bridge.GetGetInstanceVariableObjDecl().getOrThrow()
             getInstanceVariableRef = CreateRefExpr(getInstanceVariableDecl)
         } else {
             getInstanceVariableDecl = bridge.GetGetInstanceVariableDecl().getOrThrow()
             getInstanceVariableRef = CreateRefExpr(getInstanceVariableDecl)
-            getInstanceVariableRef.instTys.add(typeMapper.Cj2CType(field.GetTy().getOrThrow()))
+            getInstanceVariableRef.instTys.add(typeMapper.Cj2CType(TyOf(field)))
             getInstanceVariableRef.SetTy(typeManager.GetInstantiatedTy(
-                getInstanceVariableDecl.GetTy().getOrThrow(),
+                TyOf(getInstanceVariableDecl),
                 GenerateTypeMapping(getInstanceVariableDecl, getInstanceVariableRef.instTys)))
         }
         let objcName = NameGenerator.GetObjCDeclName(field)
         let nameExpr = WithinFile<LitConstExpr>(CreateLitConstExpr(LitConstKind.STRING, objcName,
             GetStringDecl(importManager).GetTy().getOrThrow()), curFile)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(nativeHandle))
-        args.add(CreateFuncArg(nameExpr))
-        let retTy = (getInstanceVariableRef.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+        let args = ArrayList<FuncArg>([CreateFuncArg(nativeHandle), CreateFuncArg(nameExpr)])
+        let retTy = (TyOf(getInstanceVariableRef) as FuncTy).getOrThrow().retTy
         let call = CreateCallExpr(getInstanceVariableRef, args, Some(getInstanceVariableDecl), Some(retTy),
             CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(call, curFile)
@@ -340,24 +320,21 @@ extend ASTFactory {
         let setInstanceVariableDecl: FuncDecl
         let setInstanceVariableRef: RefExpr
         let curFile = nativeHandle.curFile
-        if (IsObjCObjectType(field.GetTy().getOrThrow())) {
+        if (IsObjCObjectType(TyOf(field))) {
             setInstanceVariableDecl = bridge.GetSetInstanceVariableObjDecl().getOrThrow()
             setInstanceVariableRef = CreateRefExpr(setInstanceVariableDecl)
         } else {
             setInstanceVariableDecl = bridge.GetSetInstanceVariableDecl().getOrThrow()
             setInstanceVariableRef = CreateRefExpr(setInstanceVariableDecl)
-            setInstanceVariableRef.instTys.add(typeMapper.Cj2CType(field.GetTy().getOrThrow()))
+            setInstanceVariableRef.instTys.add(typeMapper.Cj2CType(TyOf(field)))
             setInstanceVariableRef.SetTy(typeManager.GetInstantiatedTy(
-                setInstanceVariableDecl.GetTy().getOrThrow(),
+                TyOf(setInstanceVariableDecl),
                 GenerateTypeMapping(setInstanceVariableDecl, setInstanceVariableRef.instTys)))
         }
         let objcName = NameGenerator.GetObjCDeclName(field)
         let nameExpr = WithinFile<LitConstExpr>(CreateLitConstExpr(LitConstKind.STRING, objcName,
             GetStringDecl(importManager).GetTy().getOrThrow()), curFile)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(nativeHandle))
-        args.add(CreateFuncArg(nameExpr))
-        args.add(CreateFuncArg(value))
+        let args = ArrayList<FuncArg>([CreateFuncArg(nativeHandle), CreateFuncArg(nameExpr), CreateFuncArg(value)])
         let call = CreateCallExpr(setInstanceVariableRef, args, Some(setInstanceVariableDecl),
             Some(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)), CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(call, curFile)
@@ -367,7 +344,7 @@ extend ASTFactory {
     public func CreateMethodCallViaMsgSendSuper(fd: FuncDecl, receiver: Expr, objCSuper: Expr,
         rawArgs: ArrayList<Expr>): Expr {
         let objcName = NameGenerator.GetObjCDeclName(fd)
-        let funcTy = (fd.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        let funcTy = (TyOf(fd) as FuncTy).getOrThrow()
         return CreateObjCMsgSendSuperCall(receiver, objCSuper, objcName,
             typeMapper.Cj2CType(funcTy.retTy), rawArgs)
     }
@@ -376,7 +353,7 @@ extend ASTFactory {
     public func CreatePropGetterCallViaMsgSendSuper(pd: PropDecl, receiver: Expr, objCSuper: Expr): Expr {
         let objcName = NameGenerator.GetObjCDeclName(pd)
         return CreateObjCMsgSendSuperCall(receiver, objCSuper, objcName,
-            typeMapper.Cj2CType(pd.GetTy().getOrThrow()), ArrayList<Expr>())
+            typeMapper.Cj2CType(TyOf(pd)), ArrayList<Expr>())
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2247-2258.
@@ -384,10 +361,9 @@ extend ASTFactory {
         value: Expr): Expr {
         var objcName = NameGenerator.GetObjCDeclName(pd)
         objcName = "set" + objcName[0..1].toAsciiUpper() + objcName[1..] + ":"
-        let args = ArrayList<Expr>()
-        args.add(value)
+        let args = ArrayList<Expr>([value])
         return CreateObjCMsgSendSuperCall(receiver, objCSuper, objcName,
-            typeMapper.Cj2CType(pd.GetTy().getOrThrow()), args)
+            typeMapper.Cj2CType(TyOf(pd)), args)
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2260-2280.
@@ -400,7 +376,7 @@ extend ASTFactory {
         rawArgs.add(receiver, at: 0)
         let paramTys = ArrayList<Ty>()
         for (param in rawArgs) {
-            let paramTy = param.GetTy().getOrThrow()
+            let paramTy = TyOf(param)
             funcType.paramTypes.add(CreateType(paramTy))
             paramTys.add(paramTy)
         }
@@ -415,19 +391,16 @@ extend ASTFactory {
     public func CreateObjCMsgSendSuperCall(objCSuper: Expr, selector: Expr, ty: FuncTy,
         funcType: FuncType, funcArgs: ArrayList<Expr>): CallExpr {
         let msgSendSuperDecl = bridge.GetObjCMsgSendSuperDecl().getOrThrow()
-        let msgSendSuperArgs = ArrayList<FuncArg>()
-        msgSendSuperArgs.add(CreateFuncArg(objCSuper))
-        msgSendSuperArgs.add(CreateFuncArg(selector))
-        let msgSendSuperRetTy = msgSendSuperDecl.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow()
+        let msgSendSuperArgs = ArrayList<FuncArg>([CreateFuncArg(objCSuper), CreateFuncArg(selector)])
+        let msgSendSuperRetTy = TyOf(BodyOf(msgSendSuperDecl).retType.getOrThrow())
         let msgSendSuperExpr = CreateCallExpr(CreateRefExpr(msgSendSuperDecl), msgSendSuperArgs, None,
             Some(msgSendSuperRetTy), CallKind.CALL_DECLARED_FUNCTION)
-        let retTy = funcType.retType.getOrThrow().GetTy().getOrThrow()
+        let retTy = TyOf(funcType.retType.getOrThrow())
         let cFuncDecl = importManager.GetCoreDecl<BuiltInDecl>(CFUNC_NAME).getOrThrow()
         let cFuncRefExpr = CreateRefExpr(cFuncDecl)
         cFuncRefExpr.SetTy(ty)
         cFuncRefExpr.typeArguments.add(funcType)
-        let cFuncArgs = ArrayList<FuncArg>()
-        cFuncArgs.add(CreateFuncArg(msgSendSuperExpr))
+        let cFuncArgs = ArrayList<FuncArg>([CreateFuncArg(msgSendSuperExpr)])
         let cFuncCallExpr = CreateCallExpr(cFuncRefExpr, cFuncArgs, None, Some(ty),
             CallKind.CALL_FUNCTION_PTR)
         let msgSendSuperCallArgs = ArrayList<FuncArg>()
@@ -443,9 +416,8 @@ extend ASTFactory {
     // called declaration's return type as the single source of truth (UPSTREAM_BUGS.md UB-007).
     public func CreateObjectGetClassCall(id: Expr, curFile: Option<File>): Expr {
         let objectGetClassDecl = bridge.GetObjectGetClassDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(id))
-        let retTy = (objectGetClassDecl.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+        let args = ArrayList<FuncArg>([CreateFuncArg(id)])
+        let retTy = (TyOf(objectGetClassDecl) as FuncTy).getOrThrow().retTy
         let call = CreateCallExpr(CreateRefExpr(objectGetClassDecl), args, Some(objectGetClassDecl), Some(retTy),
             CallKind.CALL_DECLARED_FUNCTION)
         return WithinFile<CallExpr>(call, curFile)
@@ -454,15 +426,13 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2322-2339.
     public func CreateConvertToNSStringCall(id: Expr, classDecl: ClassDecl, curFile: Option<File>): Expr {
         let convertDecl = bridge.GetConvertToNSStringDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(id))
+        let args = ArrayList<FuncArg>([CreateFuncArg(id)])
         let nativeObjCIdTy = bridge.GetNativeObjCIdTy().getOrThrow()
         let convertCallExpr = CreateCallExpr(CreateRefExpr(convertDecl), args, Some(convertDecl),
             Some(nativeObjCIdTy), CallKind.CALL_DECLARED_FUNCTION)
-        let ctorArgs = ArrayList<FuncArg>()
-        ctorArgs.add(CreateFuncArg(convertCallExpr))
+        let ctorArgs = ArrayList<FuncArg>([CreateFuncArg(convertCallExpr)])
         let realTarget = GetBaseCtor((classDecl as ClassDecl).getOrThrow()).getOrThrow()
-        let thisCall = CreateThisCall(classDecl, realTarget, realTarget.GetTy().getOrThrow(),
+        let thisCall = CreateThisCall(classDecl, realTarget, TyOf(realTarget),
             curFile.getOrThrow(), ctorArgs)
         AddMarkerToCallIfNeeded(thisCall)
         return thisCall
@@ -471,8 +441,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2341-2345.
     public func CreateDescriptionAsStringCall(id: Expr): Expr {
         let convertDecl = bridge.GetDescriptionAsStringDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(id))
+        let args = ArrayList<FuncArg>([CreateFuncArg(id)])
         return CreateCall(Some(convertDecl), convertDecl.curFile, args: args).getOrThrow()
     }
 }

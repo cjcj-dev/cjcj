@@ -4,7 +4,7 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::modules.SemaImportManager
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateType, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CreateType, TyOf, WithinFile}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK}
 
 // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.h:37-47,279-283.
@@ -37,7 +37,7 @@ public class ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:50-58.
     public static func GetParams(fn: FuncDecl): ArrayList<FuncParam> {
         CJC_NULLPTR_CHECK(fn.funcBody)
-        let paramLists = fn.funcBody.getOrThrow().paramLists
+        let paramLists = BodyOf(fn).paramLists
         CJC_ASSERT(paramLists.size == 1)
         return paramLists[0].params
     }
@@ -72,7 +72,7 @@ public class ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:91-98.
     public static func CreateParenExpr(expr: Expr): ParenExpr {
         let parenExpr = ParenExpr()
-        parenExpr.SetTy(expr.GetTy().getOrThrow())
+        parenExpr.SetTy(TyOf(expr))
         parenExpr.expr = expr
         return parenExpr
     }
@@ -124,15 +124,15 @@ public class ASTFactory {
 extend ASTFactory {
     // Upstream f94a365c; final form a51ced71 ASTFactory.cpp:1879-1955.
     public func CreateGetCachedSelectorAccess(selector: String, curFile: Option<File>): Expr {
-        let ty = bridge.GetNativeObjCSelDecl().getOrThrow().typeNode.getOrThrow().GetTy().getOrThrow()
+        let ty = TyOf(bridge.GetNativeObjCSelDecl().getOrThrow().typeNode.getOrThrow())
         let cached = declarationCache.cachedSelectorDecls
         if (let Some(decl) <- cached.get(selector)) {
-            let ifNull = ArrayList<Node>()
-            ifNull.add(CreateAssignExpr(WithinFile<RefExpr>(CreateRefExpr(decl), curFile),
-                CreateRegisterNameCall(selector, curFile), TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
-            ifNull.add(WithinFile<RefExpr>(CreateRefExpr(decl), curFile))
-            let ifNotNull = ArrayList<Node>()
-            ifNotNull.add(WithinFile<RefExpr>(CreateRefExpr(decl), curFile))
+            let ifNull = ArrayList<Node>([
+                CreateAssignExpr(WithinFile<RefExpr>(CreateRefExpr(decl), curFile),
+                    CreateRegisterNameCall(selector, curFile), TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)),
+                WithinFile<RefExpr>(CreateRefExpr(decl), curFile)
+            ])
+            let ifNotNull = ArrayList<Node>([WithinFile<RefExpr>(CreateRefExpr(decl), curFile)])
             return CreateIfExpr(CreateGetObjcEntityOrNullCall(decl, curFile),
                 CreateBlock(ifNull, ty), Some(CreateBlock(ifNotNull, ty)), Some(ty))
         } else {
@@ -158,12 +158,12 @@ extend ASTFactory {
         let ty = bridge.GetNativeObjCClassTy().getOrThrow()
         let cached = declarationCache.cachedClassDecls
         if (let Some(decl) <- cached.get(className)) {
-            let ifNull = ArrayList<Node>()
-            ifNull.add(CreateAssignExpr(WithinFile<RefExpr>(CreateRefExpr(decl), curFile),
-                CreateGetClassCall(className, curFile), TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
-            ifNull.add(WithinFile<RefExpr>(CreateRefExpr(decl), curFile))
-            let ifNotNull = ArrayList<Node>()
-            ifNotNull.add(WithinFile<RefExpr>(CreateRefExpr(decl), curFile))
+            let ifNull = ArrayList<Node>([
+                CreateAssignExpr(WithinFile<RefExpr>(CreateRefExpr(decl), curFile),
+                    CreateGetClassCall(className, curFile), TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)),
+                WithinFile<RefExpr>(CreateRefExpr(decl), curFile)
+            ])
+            let ifNotNull = ArrayList<Node>([WithinFile<RefExpr>(CreateRefExpr(decl), curFile)])
             return CreateIfExpr(CreateGetObjcEntityOrNullCall(decl, curFile),
                 CreateBlock(ifNull, ty), Some(CreateBlock(ifNotNull, ty)), Some(ty))
         } else {

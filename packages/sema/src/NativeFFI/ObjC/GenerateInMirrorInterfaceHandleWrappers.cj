@@ -23,14 +23,7 @@ private func RebindClonedStubToSynthetic(stub: Decl, synthetic: ClassDecl): Unit
 private func GenerateHandleWrapperClassStub(handleWrapper: ClassDecl, member: Decl): Unit {
     let stub = (ASTCloner.Clone(member) as Decl).getOrThrow()
     if (let Some(annotations) <- stub.GetAnnotationsOrNone()) {
-        var i: Int64 = 0
-        while (i < annotations.size) {
-            if (annotations[i].kind == AstAnnotationKind.FOREIGN_NAME) {
-                annotations.remove(at: i)
-            } else {
-                i++
-            }
-        }
+        annotations.removeIf {annotation => annotation.kind == AstAnnotationKind.FOREIGN_NAME}
     }
     RebindClonedStubToSynthetic(stub, handleWrapper)
     handleWrapper.body.getOrThrow().decls.add(stub)

@@ -10,7 +10,7 @@ public func CreateZeroValue(importManager: SemaImportManager, typeManager: TypeM
     let call = CallExpr()
     let ref = CreateRefExpr(decl)
     ref.instTys.add(ty)
-    ref.SetTy(typeManager.GetInstantiatedTy(decl.GetTy().getOrThrow(), GenerateTypeMapping(decl, ref.instTys)))
+    ref.SetTy(typeManager.GetInstantiatedTy(TyOf(decl), GenerateTypeMapping(decl, ref.instTys)))
     call.baseFunc = Some(ref)
     call.SetTy(ty)
     call.callKind = CallKind.CALL_INTRINSIC_FUNCTION

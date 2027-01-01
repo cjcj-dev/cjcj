@@ -48,7 +48,7 @@ class JsClassBridges {
                 }
                 bridge("identity", owner, receiver(), CreateRefType(storage), CreateRefExpr("$self"))
                 func property(member: VarDecl) {
-                    let t = member.typeNode ?? return
+                    let t = member.typeNode ?? return ()
                     let name = member.identifier.Val()
                     bridge("get", member, receiver(), cloneType(t), CreateMemberAccess(self(), name))
                     if (member.isVar) {

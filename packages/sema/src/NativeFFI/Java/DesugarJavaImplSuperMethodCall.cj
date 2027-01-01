@@ -2,7 +2,7 @@ package cjcj::sema.NativeFFI.Java
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.{CreateJavaRefCall, InteropLibBridge, Utils}
+import cjcj::sema.NativeFFI.{CreateJavaRefCall, InteropLibBridge, TyOf, Utils}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK}
 
 public class DesugarJavaImplSuperMethodCall {
@@ -33,7 +33,7 @@ public class DesugarJavaImplSuperMethodCall {
         CJC_NULLPTR_CHECK(jobjectInstance)
         CJC_NULLPTR_CHECK(call.GetTy())
         let desugared = factory.CreateNonvirtualJavaMethodCall(ctx, file, jobjectInstance.getOrThrow(),
-            JavaMemberSignature.FromMethod(utils, superFunc), call.GetTy().getOrThrow(),
+            JavaMemberSignature.FromMethod(utils, superFunc), TyOf(call),
             factory.ExtractArgExprs(call.args), predecessor)
         if (let Some(block) <- desugared) {
             call.desugarExpr = Some(block)

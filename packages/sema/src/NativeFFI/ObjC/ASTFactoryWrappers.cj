@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.ObjC
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateType, CreateUnitType, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CreateType, CreateUnitType, TyOf, WithinFile}
 import cjcj::utils.{CJC_ASSERT, NATIVE_HANDLE_IDENT, REGISTRY_ID_IDENT}
 
 // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:37.
@@ -12,7 +12,7 @@ private let VALUE_IDENT: String = "value"
 extend ASTFactory {
     private func WrapperType(params: ArrayList<FuncParam>, result: Ty): FuncTy {
         let paramTys = ArrayList<Ty>(params.size)
-        for (param in params) { paramTys.add(param.GetTy().getOrThrow()) }
+        for (param in params) { paramTys.add(TyOf(param)) }
         let cfg = FuncTyConfig()
         cfg.isC = true
         typeManager.GetFunctionTy(paramTys.toArray(), result, cfg: cfg)
@@ -20,8 +20,7 @@ extend ASTFactory {
 
     private func CreateWrapper(member: Decl, name: String, params: FuncParamList, nodes: ArrayList<Node>,
         ty: FuncTy, result: Type): FuncDecl {
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(params)
+        let paramLists = ArrayList<FuncParamList>([params])
         let body = CreateFuncBody(paramLists, result, CreateBlock(nodes, ty.retTy), ty)
         let wrapper = CreateFuncDecl(name, body, ty)
         wrapper.moduleName = member.moduleName
@@ -62,11 +61,11 @@ extend ASTFactory {
         propGetterExpr.end = pd.GetEnd()
         let propGetterCall = CreateCallExpr(propGetterExpr, ArrayList<FuncArg>(), Some(getter), pd.GetTy(),
             CallKind.CALL_DECLARED_FUNCTION)
-        let wrapperTy = WrapperType(wrapperParams, typeMapper.Cj2CType(pd.GetTy().getOrThrow()))
+        let wrapperTy = WrapperType(wrapperParams, typeMapper.Cj2CType(TyOf(pd)))
         let wrapperNodes = ArrayList<Node>()
         if (let Some(temp) <- objTmpVarDecl) { wrapperNodes.add(temp) }
         var unwrappedGetterCall = UnwrapEntity(propGetterCall)
-        if (IsObjCObjectType(pd.GetTy().getOrThrow())) {
+        if (IsObjCObjectType(TyOf(pd))) {
             unwrappedGetterCall = CreateObjCRetainCall(unwrappedGetterCall)
         }
         wrapperNodes.add(unwrappedGetterCall)
@@ -77,14 +76,14 @@ extend ASTFactory {
     public func CreateSetterWrapper(pd: PropDecl, impl: ClassDecl): FuncDecl {
         let registryIdTy = bridge.GetRegistryIdTy().getOrThrow()
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
-        let convertedPropTy = typeMapper.Cj2CType(pd.GetTy().getOrThrow())
+        let convertedPropTy = typeMapper.Cj2CType(TyOf(pd))
         let setterParam = CreateFuncParam(VALUE_IDENT, CreateType(convertedPropTy), None, convertedPropTy)
 
         let wrapperParamList = FuncParamList()
         let wrapperParams = wrapperParamList.params
         let wrapperNodes = ArrayList<Node>()
         let setter = pd.setters[0]
-        let originParams = setter.funcBody.getOrThrow().paramLists[0].params
+        let originParams = BodyOf(setter).paramLists[0].params
         let propSetterExpr: Expr
         var objTmpVarDecl: Option<Decl> = None
         if (pd.TestAttr(Attribute.STATIC)) {
@@ -109,7 +108,7 @@ extend ASTFactory {
         CJC_ASSERT(wrapperParams.size <= 3)
         let wrapperParam = wrapperParams[wrapperParams.size - 1]
         let originParam = originParams[originParams.size - 1]
-        let wrappedParamRef = WrapEntity(CreateRefExpr(wrapperParam), originParam.GetTy().getOrThrow())
+        let wrappedParamRef = WrapEntity(CreateRefExpr(wrapperParam), TyOf(originParam))
         let setterArgs = ArrayList<FuncArg>()
         setterArgs.add(CreateFuncArg(wrappedParamRef, wrapperParam.identifier.Val(), originParam.GetTy()))
         let wrapperTy = WrapperType(wrapperParams, unitTy)
@@ -124,7 +123,7 @@ extend ASTFactory {
     public func CreateSetterWrapper(field: VarDecl, impl: ClassDecl): FuncDecl {
         let registryIdTy = bridge.GetRegistryIdTy().getOrThrow()
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
-        let convertedFieldTy = typeMapper.Cj2CType(field.GetTy().getOrThrow())
+        let convertedFieldTy = typeMapper.Cj2CType(TyOf(field))
         let setterParam = CreateFuncParam(VALUE_IDENT, CreateType(convertedFieldTy), None, convertedFieldTy)
         let setterParamRef = CreateRefExpr(setterParam)
 
@@ -146,7 +145,7 @@ extend ASTFactory {
             lhs = CreateMemberAccess(CreateRefExpr(objTmpVarDecl), field)
             wrapperNodes.add(objTmpVarDecl)
         }
-        let assignFieldExpr = CreateAssignExpr(lhs, WrapEntity(setterParamRef, field.GetTy().getOrThrow()), unitTy)
+        let assignFieldExpr = CreateAssignExpr(lhs, WrapEntity(setterParamRef, TyOf(field)), unitTy)
         assignFieldExpr.curFile = field.curFile
         assignFieldExpr.begin = field.GetBegin()
         assignFieldExpr.end = field.GetEnd()
@@ -180,11 +179,11 @@ extend ASTFactory {
         fieldExpr.curFile = field.curFile
         fieldExpr.begin = field.GetBegin()
         fieldExpr.end = field.GetEnd()
-        let wrapperTy = WrapperType(wrapperParams, typeMapper.Cj2CType(field.GetTy().getOrThrow()))
+        let wrapperTy = WrapperType(wrapperParams, typeMapper.Cj2CType(TyOf(field)))
         let wrapperNodes = ArrayList<Node>()
         if (let Some(temp) <- objTmpVarDecl) { wrapperNodes.add(temp) }
         var unwrappedFieldExpr = UnwrapEntity(fieldExpr)
-        if (IsObjCObjectType(field.GetTy().getOrThrow())) {
+        if (IsObjCObjectType(TyOf(field))) {
             unwrappedFieldExpr = CreateObjCRetainCall(unwrappedFieldExpr)
         }
         wrapperNodes.add(unwrappedFieldExpr)
@@ -195,9 +194,9 @@ extend ASTFactory {
     public func CreateMethodWrapper(method: FuncDecl, impl: ClassDecl): FuncDecl {
         let wrapperParamList = FuncParamList()
         let wrapperParams = wrapperParamList.params
-        let methodBody = method.funcBody.getOrThrow()
+        let methodBody = BodyOf(method)
         let methodRetType = methodBody.retType.getOrThrow()
-        let methodRetTy = methodRetType.GetTy().getOrThrow()
+        let methodRetTy = TyOf(methodRetType)
         var objTmpVarDecl: Option<VarDecl> = None
         let methodExpr: MemberAccess
         if (method.TestAttr(Attribute.STATIC)) {
@@ -221,7 +220,7 @@ extend ASTFactory {
 
         let originParams = methodBody.paramLists[0].params
         for (param in originParams) {
-            let finalTy = param.GetTy().getOrThrow()
+            let finalTy = TyOf(param)
             let convertedParamTy = typeMapper.Cj2CType(finalTy)
             wrapperParams.add(CreateFuncParam(param.identifier.GetRawText(),
                 CreateType(convertedParamTy), None, convertedParamTy))
@@ -235,7 +234,7 @@ extend ASTFactory {
         for (index in firstParamIndex..wrapperParams.size) {
             let wrapperParam = wrapperParams[index]
             let originParam = originParams[index - firstParamIndex]
-            let finalTy = originParam.GetTy().getOrThrow()
+            let finalTy = TyOf(originParam)
             let wrappedParam = WrapEntity(WithinFile<RefExpr>(CreateRefExpr(wrapperParam), method.curFile), finalTy)
             methodArgs.add(CreateFuncArg(wrappedParam, wrapperParam.identifier.Val(), finalTy))
         }
@@ -245,7 +244,7 @@ extend ASTFactory {
         let wrapperNodes = ArrayList<Node>()
         if (let Some(temp) <- objTmpVarDecl) { wrapperNodes.add(temp) }
         var unwrappedMethodCall = UnwrapEntity(methodCall)
-        if (IsObjCObjectType(methodCall.GetTy().getOrThrow())) {
+        if (IsObjCObjectType(TyOf(methodCall))) {
             unwrappedMethodCall = CreateObjCRetainCall(unwrappedMethodCall)
         }
         wrapperNodes.add(unwrappedMethodCall)

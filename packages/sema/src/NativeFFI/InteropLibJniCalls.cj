@@ -10,173 +10,196 @@ import cjcj::utils.*
 private let JAVA_CONSTRUCTOR: String = "<init>"
 private let markerClassDecl: ClassDecl = CreateConstructorMarkerClassDecl()
 
-/** Builders for JNI object creation, method calls, field accesses and the class/member ID lookups they need. */
+/**
+ * Builders for JNI object creation, method calls, field accesses and the class/member ID lookups they need.
+ * Each builder looks up every interop decl before testing any of them, so that all missing decls are diagnosed.
+ */
 extend InteropLibBridge {
     public func CreateCFFIArrayLengthGetCall(javarefExpr: Expr,
         curFile: Option<File>): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(CreateGetJniEnvCall(curFile).getOrThrow()))
-        args.add(CreateFuncArg(javarefExpr))
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CreateGetJniEnvCall(curFile).getOrThrow()),
+            CreateFuncArg(javarefExpr)
+        ])
         return CreateCall(GetJavaArrayGetLengthDecl(), curFile, args: args)
     }
 
     public func CreateCFFINewJavaArrayCall(jniEnv: Expr, params: FuncParamList): Option<CallExpr> {
         CJC_ASSERT_WITH_MSG(params.params.size == 2, "expected 2 params: 'length', '$jniType'.")
         let curFile = jniEnv.curFile.getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(jniEnv))
-        args.add(CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(params.params[1]), curFile)))
-        args.add(CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(params.params[0]), curFile)))
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(jniEnv),
+            CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(params.params[1]), curFile)),
+            CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(params.params[0]), curFile))
+        ])
         return CreateCall(GetNewJavaArrayDecl(), Some(curFile), args: args)
     }
 
     public func CreateNewJavaObjectCall(env: Expr, classTypeSignature: String,
         constructorSignature: String, callArgs: ArrayList<Expr>): Option<CallExpr> {
-        let funcDecl = GetNewJavaObjectDecl()
-        let jclassDecl = GetJClassDecl()
-        let parseDecl = GetParseMethodSignatureDecl()
-        let callNestDecl = GetCallNestDecl()
-        let methodIDDecl = GetMethodIdConstr()
-        if (funcDecl.isNone() || jclassDecl.isNone() || parseDecl.isNone() ||
-            callNestDecl.isNone() || methodIDDecl.isNone()) { return None }
+        let funcDeclOpt = GetNewJavaObjectDecl()
+        let jclassDeclOpt = GetJClassDecl()
+        let parseDeclOpt = GetParseMethodSignatureDecl()
+        let callNestDeclOpt = GetCallNestDecl()
+        let methodIDDeclOpt = GetMethodIdConstr()
+        let funcDecl = funcDeclOpt ?? return None
+        let jclassDecl = jclassDeclOpt ?? return None
+        let parseDecl = parseDeclOpt ?? return None
+        let callNestDecl = callNestDeclOpt ?? return None
+        let methodIDDecl = methodIDDeclOpt ?? return None
         let curFile = env.curFile.getOrThrow()
-        let classBody = jclassDecl.getOrThrow().funcBody.getOrThrow()
-        let nestBody = callNestDecl.getOrThrow().funcBody.getOrThrow()
+        let classBody = BodyOf(jclassDecl)
+        let nestBody = BodyOf(callNestDecl)
         CJC_ASSERT_WITH_MSG(!classBody.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(classBody.paramLists[0].params.size > 1,
             "at least 2 parameters expected for classInit function")
         CJC_ASSERT_WITH_MSG(!nestBody.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(!nestBody.paramLists[0].params.isEmpty(),
             "at least 1 parameter expected for callNestInit function")
-        let strTy = classBody.paramLists[0].params[1].GetTy().getOrThrow()
-        let intTy = nestBody.paramLists[0].params[0].GetTy().getOrThrow()
+        let strTy = TyOf(classBody.paramLists[0].params[1])
+        let intTy = TyOf(nestBody.paramLists[0].params[0])
         let classExpr = CreateLitConstExpr(LitConstKind.STRING, classTypeSignature, strTy)
         classExpr.curFile = Some(curFile)
         let ctorSignatureExpr = CreateLitConstExpr(LitConstKind.STRING, constructorSignature, strTy)
         ctorSignatureExpr.curFile = Some(curFile)
         let methodNameExpr = CreateLitConstExpr(LitConstKind.STRING, JAVA_CONSTRUCTOR, strTy)
         methodNameExpr.curFile = Some(curFile)
-        let jclass = CreateCall(jclassDecl.getOrThrow(), curFile,
-            (ASTCloner.Clone(env) as Expr).getOrThrow(), classExpr)
-        let parsedSignature = CreateCall(parseDecl.getOrThrow(), curFile, ctorSignatureExpr)
-        let idArgs = ArrayList<FuncArg>()
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(jclass) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg(methodNameExpr))
-        idArgs.add(CreateFuncArg(parsedSignature))
-        let methodID = CreateCall(methodIDDecl.getOrThrow(), curFile, args: idArgs)
-        let arrayDecl = importManager.GetCoreDecl(STD_LIB_ARRAY)
-        if (let None <- arrayDecl) { return None }
-        let arrayTy = typeManager.GetStructTy((arrayDecl.getOrThrow() as StructDecl).getOrThrow(),
+        let jclass = CreateCall(jclassDecl, curFile,
+            CloneExpr(env), classExpr)
+        let parsedSignature = CreateCall(parseDecl, curFile, ctorSignatureExpr)
+        let idArgs = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(CloneExpr(jclass)),
+            CreateFuncArg(methodNameExpr),
+            CreateFuncArg(parsedSignature)
+        ])
+        let methodID = CreateCall(methodIDDecl, curFile, args: idArgs)
+        let arrayDecl = importManager.GetCoreDecl(STD_LIB_ARRAY) ?? return None
+        let arrayTy = typeManager.GetStructTy((arrayDecl as StructDecl).getOrThrow(),
             [GetJavaEntityTy().getOrThrow()])
         let argsSize = CreateLitConstExpr(LitConstKind.INTEGER, callArgs.size.toString(), intTy)
         let argsAsArray = WithinFile<ArrayLit>(CreateArrayLit(callArgs, arrayTy), curFile)
-        let callNest = CreateCall(callNestDecl.getOrThrow(), curFile, argsSize)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(jclass))
-        args.add(CreateFuncArg(methodID))
-        args.add(CreateFuncArg(argsAsArray))
-        args.add(CreateFuncArg(callNest))
-        return Some(CreateCall(funcDecl.getOrThrow(), curFile, args: args))
+        let callNest = CreateCall(callNestDecl, curFile, argsSize)
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(jclass),
+            CreateFuncArg(methodID),
+            CreateFuncArg(argsAsArray),
+            CreateFuncArg(callNest)
+        ])
+        return Some(CreateCall(funcDecl, curFile, args: args))
     }
 
     public func CreateCallMethodCall(env: Expr, obj: Expr, signature: MemberJNISignature,
         callArgs: ArrayList<Expr>, curFile: File, virt!: Bool = true): Option<CallExpr> {
-        let funcDecl = if (virt) { GetCallMethodDecl() } else { GetNonVirtualCallMethodDecl() }
-        let jclassDecl = GetJClassDecl()
-        let parseDecl = GetParseMethodSignatureDecl()
-        let callNestDecl = GetCallNestDecl()
-        let methodIDDecl = GetMethodIdConstr()
-        if (funcDecl.isNone() || jclassDecl.isNone() || parseDecl.isNone() ||
-            callNestDecl.isNone() || methodIDDecl.isNone()) { return None }
-        let classBody = jclassDecl.getOrThrow().funcBody.getOrThrow()
-        let nestBody = callNestDecl.getOrThrow().funcBody.getOrThrow()
+        let funcDeclOpt = if (virt) { GetCallMethodDecl() } else { GetNonVirtualCallMethodDecl() }
+        let jclassDeclOpt = GetJClassDecl()
+        let parseDeclOpt = GetParseMethodSignatureDecl()
+        let callNestDeclOpt = GetCallNestDecl()
+        let methodIDDeclOpt = GetMethodIdConstr()
+        let funcDecl = funcDeclOpt ?? return None
+        let jclassDecl = jclassDeclOpt ?? return None
+        let parseDecl = parseDeclOpt ?? return None
+        let callNestDecl = callNestDeclOpt ?? return None
+        let methodIDDecl = methodIDDeclOpt ?? return None
+        let classBody = BodyOf(jclassDecl)
+        let nestBody = BodyOf(callNestDecl)
         CJC_ASSERT_WITH_MSG(!classBody.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(classBody.paramLists[0].params.size > 1,
             "at least 2 parameters expected for classInit function")
         CJC_ASSERT_WITH_MSG(!nestBody.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(!nestBody.paramLists[0].params.isEmpty(),
             "at least 1 parameter expected for callNestInit function")
-        let strTy = classBody.paramLists[0].params[1].GetTy().getOrThrow()
-        let intTy = nestBody.paramLists[0].params[0].GetTy().getOrThrow()
+        let strTy = TyOf(classBody.paramLists[0].params[1])
+        let intTy = TyOf(nestBody.paramLists[0].params[0])
         let classExpr = CreateLitConstExpr(LitConstKind.STRING, signature.classTypeSignature, strTy)
         classExpr.curFile = Some(curFile)
         let nameExpr = CreateLitConstExpr(LitConstKind.STRING, signature.name, strTy)
         nameExpr.curFile = Some(curFile)
         let signatureExpr = CreateLitConstExpr(LitConstKind.STRING, signature.signature, strTy)
         signatureExpr.curFile = Some(curFile)
-        let jclass = CreateCall(jclassDecl.getOrThrow(), curFile,
-            (ASTCloner.Clone(env) as Expr).getOrThrow(), classExpr)
-        let parsedSignature = CreateCall(parseDecl.getOrThrow(), curFile, signatureExpr)
-        let idArgs = ArrayList<FuncArg>()
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg(jclass))
-        idArgs.add(CreateFuncArg(nameExpr))
-        idArgs.add(CreateFuncArg(parsedSignature))
-        let methodID = CreateCall(methodIDDecl.getOrThrow(), curFile, args: idArgs)
-        let arrayDecl = importManager.GetCoreDecl(STD_LIB_ARRAY)
-        if (arrayDecl.isNone() || GetJavaEntityTy().isNone()) { return None }
-        let arrayTy = typeManager.GetStructTy((arrayDecl.getOrThrow() as StructDecl).getOrThrow(),
+        let jclass = CreateCall(jclassDecl, curFile,
+            CloneExpr(env), classExpr)
+        let parsedSignature = CreateCall(parseDecl, curFile, signatureExpr)
+        let idArgs = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(jclass),
+            CreateFuncArg(nameExpr),
+            CreateFuncArg(parsedSignature)
+        ])
+        let methodID = CreateCall(methodIDDecl, curFile, args: idArgs)
+        let arrayDecl = importManager.GetCoreDecl(STD_LIB_ARRAY) ?? return None
+        if (GetJavaEntityTy().isNone()) {
+            return None
+        }
+        let arrayTy = typeManager.GetStructTy((arrayDecl as StructDecl).getOrThrow(),
             [GetJavaEntityTy().getOrThrow()])
-        let callNest = CreateCall(callNestDecl.getOrThrow(), curFile,
+        let callNest = CreateCall(callNestDecl, curFile,
             CreateLitConstExpr(LitConstKind.INTEGER, callArgs.size.toString(), intTy))
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(obj))
-        args.add(CreateFuncArg(methodID))
-        args.add(CreateFuncArg(CreateArrayLit(callArgs, arrayTy)))
-        args.add(CreateFuncArg(callNest))
-        return Some(CreateCall(funcDecl.getOrThrow(), curFile, args: args))
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(obj),
+            CreateFuncArg(methodID),
+            CreateFuncArg(CreateArrayLit(callArgs, arrayTy)),
+            CreateFuncArg(callNest)
+        ])
+        return Some(CreateCall(funcDecl, curFile, args: args))
     }
 
     public func CreateCallStaticMethodCall(env: Expr, signature: MemberJNISignature,
         callArgs: ArrayList<Expr>, curFile: File): Option<CallExpr> {
-        let funcDecl = GetCallStaticMethodDecl()
-        let jclassDecl = GetJClassDecl()
-        let parseDecl = GetParseMethodSignatureDecl()
-        let callNestDecl = GetCallNestDecl()
-        let methodIDDecl = GetMethodIdConstrStatic()
-        if (funcDecl.isNone() || jclassDecl.isNone() || parseDecl.isNone() ||
-            callNestDecl.isNone() || methodIDDecl.isNone()) { return None }
-        let classBody = jclassDecl.getOrThrow().funcBody.getOrThrow()
-        let nestBody = callNestDecl.getOrThrow().funcBody.getOrThrow()
+        let funcDeclOpt = GetCallStaticMethodDecl()
+        let jclassDeclOpt = GetJClassDecl()
+        let parseDeclOpt = GetParseMethodSignatureDecl()
+        let callNestDeclOpt = GetCallNestDecl()
+        let methodIDDeclOpt = GetMethodIdConstrStatic()
+        let funcDecl = funcDeclOpt ?? return None
+        let jclassDecl = jclassDeclOpt ?? return None
+        let parseDecl = parseDeclOpt ?? return None
+        let callNestDecl = callNestDeclOpt ?? return None
+        let methodIDDecl = methodIDDeclOpt ?? return None
+        let classBody = BodyOf(jclassDecl)
+        let nestBody = BodyOf(callNestDecl)
         CJC_ASSERT_WITH_MSG(!classBody.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(classBody.paramLists[0].params.size > 1,
             "at least 2 parameters expected for classInit function")
         CJC_ASSERT_WITH_MSG(!nestBody.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(!nestBody.paramLists[0].params.isEmpty(),
             "at least 1 parameter expected for callNestInit function")
-        let strTy = classBody.paramLists[0].params[1].GetTy().getOrThrow()
-        let intTy = nestBody.paramLists[0].params[0].GetTy().getOrThrow()
+        let strTy = TyOf(classBody.paramLists[0].params[1])
+        let intTy = TyOf(nestBody.paramLists[0].params[0])
         let classExpr = CreateLitConstExpr(LitConstKind.STRING, signature.classTypeSignature, strTy)
         classExpr.curFile = Some(curFile)
         let nameExpr = CreateLitConstExpr(LitConstKind.STRING, signature.name, strTy)
         nameExpr.curFile = Some(curFile)
         let signatureExpr = CreateLitConstExpr(LitConstKind.STRING, signature.signature, strTy)
         signatureExpr.curFile = Some(curFile)
-        let jclass = CreateCall(jclassDecl.getOrThrow(), curFile,
-            (ASTCloner.Clone(env) as Expr).getOrThrow(), classExpr)
-        let parsedSignature = CreateCall(parseDecl.getOrThrow(), curFile, signatureExpr)
-        let idArgs = ArrayList<FuncArg>()
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(jclass) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg(nameExpr))
-        idArgs.add(CreateFuncArg(parsedSignature))
-        let methodID = CreateCall(methodIDDecl.getOrThrow(), curFile, args: idArgs)
-        let arrayDecl = importManager.GetCoreDecl(STD_LIB_ARRAY)
-        if (arrayDecl.isNone() || GetJavaEntityTy().isNone()) { return None }
-        let arrayTy = typeManager.GetStructTy((arrayDecl.getOrThrow() as StructDecl).getOrThrow(),
+        let jclass = CreateCall(jclassDecl, curFile,
+            CloneExpr(env), classExpr)
+        let parsedSignature = CreateCall(parseDecl, curFile, signatureExpr)
+        let idArgs = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(CloneExpr(jclass)),
+            CreateFuncArg(nameExpr),
+            CreateFuncArg(parsedSignature)
+        ])
+        let methodID = CreateCall(methodIDDecl, curFile, args: idArgs)
+        let arrayDecl = importManager.GetCoreDecl(STD_LIB_ARRAY) ?? return None
+        if (GetJavaEntityTy().isNone()) {
+            return None
+        }
+        let arrayTy = typeManager.GetStructTy((arrayDecl as StructDecl).getOrThrow(),
             [GetJavaEntityTy().getOrThrow()])
-        let callNest = CreateCall(callNestDecl.getOrThrow(), curFile,
+        let callNest = CreateCall(callNestDecl, curFile,
             CreateLitConstExpr(LitConstKind.INTEGER, callArgs.size.toString(), intTy))
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(jclass))
-        args.add(CreateFuncArg(methodID))
-        args.add(CreateFuncArg(CreateArrayLit(callArgs, arrayTy)))
-        args.add(CreateFuncArg(callNest))
-        return Some(CreateCall(funcDecl.getOrThrow(), curFile, args: args))
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(jclass),
+            CreateFuncArg(methodID),
+            CreateFuncArg(CreateArrayLit(callArgs, arrayTy)),
+            CreateFuncArg(callNest)
+        ])
+        return Some(CreateCall(funcDecl, curFile, args: args))
     }
 
     public func CreateCFFINewJavaObjectCall(jniEnv: Expr, classTypeSignature: String,
@@ -213,20 +236,21 @@ extend InteropLibBridge {
                 { selectedKind: TypeKind, selectedTy: Ty =>
                     SelectJPrimitiveNameByTypeKind(selectedKind, selectedTy)
                 }),
-            javaEntityKindDecl.GetTy().getOrThrow(),
+            TyOf(javaEntityKindDecl),
             WithinFile<RefExpr>(CreateRefExpr(GetJavaEntityKindJObject()), curFile))
         if (kind == ArrayOperationKind.GET) {
-            let args = ArrayList<FuncArg>()
-            args.add(CreateFuncArg(jniEnv))
-            args.add(CreateFuncArg(primitiveKind))
-            args.add(CreateFuncArg(obj))
-            args.add(CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(indexArg), curFile)))
+            let args = ArrayList<FuncArg>([
+                CreateFuncArg(jniEnv),
+                CreateFuncArg(primitiveKind),
+                CreateFuncArg(obj),
+                CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(indexArg), curFile))
+            ])
             if (let Some(call) <- CreateCall(funcDecl, Some(curFile), args: args)) { return Some(call) }
             return None
         }
         let valueArg = params.params[1]
         let paramRef = WithinFile<RefExpr>(CreateRefExpr(valueArg), curFile)
-        let valueEntity: Expr = if (valueArg.GetTy().getOrThrow().name == INTEROPLIB_CFFI_JAVA_ENTITY) {
+        let valueEntity: Expr = if (TyOf(valueArg).name == INTEROPLIB_CFFI_JAVA_ENTITY) {
             paramRef
         } else {
             CreateMatchByTypeArgument(genericParam,
@@ -235,15 +259,16 @@ extend InteropLibBridge {
                         SelectEntityWrapperByTypeKind(selectedKind, selectedTy, valueArg, Some(curFile))
                     }),
                 GetJavaEntityDecl().getOrThrow().GetTy().getOrThrow(),
-                CreateMemberAccess(CreateMatchWithTypeCast(paramRef, jObject.GetTy().getOrThrow()).getOrThrow(),
+                CreateMemberAccess(CreateMatchWithTypeCast(paramRef, TyOf(jObject)).getOrThrow(),
                     javaRef))
         }
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(jniEnv))
-        args.add(CreateFuncArg(primitiveKind))
-        args.add(CreateFuncArg(obj))
-        args.add(CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(indexArg), curFile)))
-        args.add(CreateFuncArg(valueEntity))
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(jniEnv),
+            CreateFuncArg(primitiveKind),
+            CreateFuncArg(obj),
+            CreateFuncArg(WithinFile<RefExpr>(CreateRefExpr(indexArg), curFile)),
+            CreateFuncArg(valueEntity)
+        ])
         if (let Some(call) <- CreateCall(funcDecl, Some(curFile), args: args)) { return Some(call) }
         return None
     }
@@ -267,19 +292,13 @@ extend InteropLibBridge {
     }
 
     public func CreateGetClassCall(className: String, envPtr: Expr, curFile: File): Option<Expr> {
-        let getClassDecl = GetGetClassDecl()
-        if (let None <- getClassDecl) {
-            return None
-        }
-        let fd = getClassDecl.getOrThrow()
-        CJC_ASSERT_WITH_MSG(!fd.funcBody.getOrThrow().paramLists.isEmpty(), "paramLists cannot be empty")
-        CJC_ASSERT_WITH_MSG(fd.funcBody.getOrThrow().paramLists[0].params.size == 2, "expected 2 parameters")
-        let strTy = utils.GetStringDecl().GetTy().getOrThrow()
+        let fd = GetGetClassDecl() ?? return None
+        CJC_ASSERT_WITH_MSG(!BodyOf(fd).paramLists.isEmpty(), "paramLists cannot be empty")
+        CJC_ASSERT_WITH_MSG(BodyOf(fd).paramLists[0].params.size == 2, "expected 2 parameters")
+        let strTy = TyOf(utils.GetStringDecl())
         let classNameExpr = CreateLitConstExpr(LitConstKind.STRING, className, strTy)
         classNameExpr.curFile = Some(curFile)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(envPtr) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(classNameExpr))
+        let args = ArrayList<FuncArg>([CreateFuncArg(CloneExpr(envPtr)), CreateFuncArg(classNameExpr)])
         if (let Some(call) <- CreateCall(Some(fd), Some(curFile), args: args)) {
             return Some(call)
         }
@@ -296,16 +315,17 @@ extend InteropLibBridge {
         if (let None <- fd) {
             return None
         }
-        let strTy = utils.GetStringDecl().GetTy().getOrThrow()
+        let strTy = TyOf(utils.GetStringDecl())
         let methodName = CreateLitConstExpr(LitConstKind.STRING, name, strTy)
         let signatureStr = CreateLitConstExpr(LitConstKind.STRING, signature, strTy)
         methodName.curFile = env.curFile
         signatureStr.curFile = env.curFile
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(clazz))
-        args.add(CreateFuncArg(methodName))
-        args.add(CreateFuncArg(signatureStr))
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(clazz),
+            CreateFuncArg(methodName),
+            CreateFuncArg(signatureStr)
+        ])
         return CreateCall(fd, env.curFile, args: args)
     }
 
@@ -319,53 +339,42 @@ extend InteropLibBridge {
         if (let None <- fd) {
             return None
         }
-        let strTy = utils.GetStringDecl().GetTy().getOrThrow()
+        let strTy = TyOf(utils.GetStringDecl())
         let fieldNameLit = CreateLitConstExpr(LitConstKind.STRING, name, strTy)
         let fieldSignatureLit = CreateLitConstExpr(LitConstKind.STRING, signature, strTy)
         fieldNameLit.curFile = env.curFile
         fieldSignatureLit.curFile = env.curFile
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(clazz))
-        args.add(CreateFuncArg(fieldNameLit))
-        args.add(CreateFuncArg(fieldSignatureLit))
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(clazz),
+            CreateFuncArg(fieldNameLit),
+            CreateFuncArg(fieldSignatureLit)
+        ])
         return CreateCall(fd, env.curFile, args: args)
     }
 
     public func CreateNewJavaObjectLambdaNodes(curFile: File, ctor: FuncDecl,
         callArgs: ArrayList<Expr>): Option<ArrayList<Node>> {
-        let envCall = CreateGetJniEnvCall(Some(curFile))
-        if (let None <- envCall) {
-            return None
-        }
-        let env = envCall.getOrThrow()
+        let env = CreateGetJniEnvCall(Some(curFile)) ?? return None
         let signature = MemberJNISignature(utils, ctor)
         signature.name = JAVA_CONSTRUCTOR
-        let local = CreateNewJavaObjectCall(env, signature.classTypeSignature, signature.signature, callArgs)
-        if (let None <- local) {
+        let local = CreateNewJavaObjectCall(env, signature.classTypeSignature, signature.signature, callArgs) ??
             return None
-        }
         let nodes = ArrayList<Node>()
-        let callRes = CreateTmpVarDecl(None, Some((local.getOrThrow() as Expr).getOrThrow()))
+        let callRes = CreateTmpVarDecl(None, Some((local as Expr).getOrThrow()))
         callRes.curFile = Some(curFile)
-        if (let Some(ty) <- local.getOrThrow().GetTy()) {
+        if (let Some(ty) <- local.GetTy()) {
             callRes.SetTy(ty)
         }
         nodes.add(callRes)
-        let pendingEnv = (ASTCloner.Clone(env) as Expr).getOrThrow()
+        let pendingEnv = CloneExpr(env)
         if (let Some(pending) <- CreateJNIHandlePendingExceptionCall(pendingEnv)) {
             nodes.add(pending)
         }
-        let asObj = CreateAsJniJobjectCall(WithinFile<RefExpr>(CreateRefExpr(callRes), curFile))
-        if (let None <- asObj) {
-            return None
-        }
-        let swapEnv = (ASTCloner.Clone(env) as Expr).getOrThrow()
-        let swapped = CreateSwapLocalWithGlobalRefCall(swapEnv, asObj.getOrThrow())
-        if (let None <- swapped) {
-            return None
-        }
-        let entity = CreateJavaEntityJobjectCall(swapped.getOrThrow())
+        let asObj = CreateAsJniJobjectCall(WithinFile<RefExpr>(CreateRefExpr(callRes), curFile)) ?? return None
+        let swapEnv = CloneExpr(env)
+        let swapped = CreateSwapLocalWithGlobalRefCall(swapEnv, asObj) ?? return None
+        let entity = CreateJavaEntityJobjectCall(swapped)
         if (let None <- entity) {
             return None
         }
@@ -381,70 +390,69 @@ extend InteropLibBridge {
 
     public func CreateGetFieldCall(env: Expr, obj: Expr, typeSignature: String,
         fieldName: String, fieldSignature: String): Option<CallExpr> {
-        let funcDecl = GetGetFieldDecl()
-        let jclassInitFuncDecl = GetJClassDecl()
-        let parseSignatureFuncDecl = GetParseComponentSignatureDecl()
-        let fieldIDFuncDecl = GetFieldIdConstr()
-        if (funcDecl.isNone() || jclassInitFuncDecl.isNone() ||
-            parseSignatureFuncDecl.isNone() || fieldIDFuncDecl.isNone()) {
-            return None
-        }
+        let funcDeclOpt = GetGetFieldDecl()
+        let jclassInitFuncDeclOpt = GetJClassDecl()
+        let parseSignatureFuncDeclOpt = GetParseComponentSignatureDecl()
+        let fieldIDFuncDeclOpt = GetFieldIdConstr()
+        let funcDecl = funcDeclOpt ?? return None
+        let jclassInitFuncDecl = jclassInitFuncDeclOpt ?? return None
+        let parseSignatureFuncDecl = parseSignatureFuncDeclOpt ?? return None
+        let fieldIDFuncDecl = fieldIDFuncDeclOpt ?? return None
         let curFile = obj.curFile.getOrThrow()
-        let body = jclassInitFuncDecl.getOrThrow().funcBody.getOrThrow()
+        let body = BodyOf(jclassInitFuncDecl)
         CJC_ASSERT_WITH_MSG(!body.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(body.paramLists[0].params.size > 1,
             "at least 2 parameters expected for classInit function")
-        let strTy = body.paramLists[0].params[1].GetTy().getOrThrow()
-        let jclass = CreateCall(jclassInitFuncDecl.getOrThrow(), curFile,
-            (ASTCloner.Clone(env) as Expr).getOrThrow(),
+        let strTy = TyOf(body.paramLists[0].params[1])
+        let jclass = CreateCall(jclassInitFuncDecl, curFile,
+            CloneExpr(env),
             CreateLitConstExpr(LitConstKind.STRING, typeSignature, strTy))
-        let fieldSig = CreateCall(parseSignatureFuncDecl.getOrThrow(), curFile,
+        let fieldSig = CreateCall(parseSignatureFuncDecl, curFile,
             CreateLitConstExpr(LitConstKind.STRING, fieldSignature, strTy))
-        let fieldIDArgs = ArrayList<FuncArg>()
-        fieldIDArgs.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        fieldIDArgs.add(CreateFuncArg(jclass))
-        fieldIDArgs.add(CreateFuncArg(CreateLitConstExpr(LitConstKind.STRING, fieldName, strTy)))
-        fieldIDArgs.add(CreateFuncArg(fieldSig))
-        let fieldID = CreateCall(fieldIDFuncDecl.getOrThrow(), curFile, args: fieldIDArgs)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(obj))
-        args.add(CreateFuncArg(fieldID))
-        return Some(CreateCall(funcDecl.getOrThrow(), curFile, args: args))
+        let fieldIDArgs = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(jclass),
+            CreateFuncArg(CreateLitConstExpr(LitConstKind.STRING, fieldName, strTy)),
+            CreateFuncArg(fieldSig)
+        ])
+        let fieldID = CreateCall(fieldIDFuncDecl, curFile, args: fieldIDArgs)
+        let args = ArrayList<FuncArg>([CreateFuncArg(CloneExpr(env)), CreateFuncArg(obj), CreateFuncArg(fieldID)])
+        return Some(CreateCall(funcDecl, curFile, args: args))
     }
 
     public func CreateGetStaticFieldCall(env: Expr, typeSignature: String,
         fieldName: String, fieldSignature: String): Option<CallExpr> {
-        let funcDecl = GetGetStaticFieldDecl()
-        let jclassInitFuncDecl = GetJClassDecl()
-        let parseSignatureFuncDecl = GetParseComponentSignatureDecl()
-        let fieldIDFuncDecl = GetFieldIdConstrStatic()
-        if (funcDecl.isNone() || jclassInitFuncDecl.isNone() || parseSignatureFuncDecl.isNone() ||
-            fieldIDFuncDecl.isNone() || GetJavaEntityTy().isNone()) {
+        let funcDeclOpt = GetGetStaticFieldDecl()
+        let jclassInitFuncDeclOpt = GetJClassDecl()
+        let parseSignatureFuncDeclOpt = GetParseComponentSignatureDecl()
+        let fieldIDFuncDeclOpt = GetFieldIdConstrStatic()
+        let funcDecl = funcDeclOpt ?? return None
+        let jclassInitFuncDecl = jclassInitFuncDeclOpt ?? return None
+        let parseSignatureFuncDecl = parseSignatureFuncDeclOpt ?? return None
+        let fieldIDFuncDecl = fieldIDFuncDeclOpt ?? return None
+        if (GetJavaEntityTy().isNone()) {
             return None
         }
         let curFile = env.curFile.getOrThrow()
-        let body = jclassInitFuncDecl.getOrThrow().funcBody.getOrThrow()
+        let body = BodyOf(jclassInitFuncDecl)
         CJC_ASSERT_WITH_MSG(!body.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(body.paramLists[0].params.size > 1,
             "at least 2 parameters expected for classInit function")
-        let strTy = body.paramLists[0].params[1].GetTy().getOrThrow()
-        let jclass = CreateCall(jclassInitFuncDecl.getOrThrow(), curFile,
-            (ASTCloner.Clone(env) as Expr).getOrThrow(),
+        let strTy = TyOf(body.paramLists[0].params[1])
+        let jclass = CreateCall(jclassInitFuncDecl, curFile,
+            CloneExpr(env),
             CreateLitConstExpr(LitConstKind.STRING, typeSignature, strTy))
-        let fieldSig = CreateCall(parseSignatureFuncDecl.getOrThrow(), curFile,
+        let fieldSig = CreateCall(parseSignatureFuncDecl, curFile,
             CreateLitConstExpr(LitConstKind.STRING, fieldSignature, strTy))
-        let fieldIDArgs = ArrayList<FuncArg>()
-        fieldIDArgs.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        fieldIDArgs.add(CreateFuncArg((ASTCloner.Clone(jclass) as Expr).getOrThrow()))
-        fieldIDArgs.add(CreateFuncArg(CreateLitConstExpr(LitConstKind.STRING, fieldName, strTy)))
-        fieldIDArgs.add(CreateFuncArg(fieldSig))
-        let fieldID = CreateCall(fieldIDFuncDecl.getOrThrow(), curFile, args: fieldIDArgs)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(jclass))
-        args.add(CreateFuncArg(fieldID))
-        return Some(CreateCall(funcDecl.getOrThrow(), curFile, args: args))
+        let fieldIDArgs = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(CloneExpr(jclass)),
+            CreateFuncArg(CreateLitConstExpr(LitConstKind.STRING, fieldName, strTy)),
+            CreateFuncArg(fieldSig)
+        ])
+        let fieldID = CreateCall(fieldIDFuncDecl, curFile, args: fieldIDArgs)
+        let args = ArrayList<FuncArg>([CreateFuncArg(CloneExpr(env)), CreateFuncArg(jclass), CreateFuncArg(fieldID)])
+        return Some(CreateCall(funcDecl, curFile, args: args))
     }
 
     private func CreateFieldStoreCall(fd: FuncDecl, curFile: File, args: ArrayList<FuncArg>,
@@ -452,93 +460,94 @@ extend InteropLibBridge {
         if (fd.GetGeneric().isNone()) {
             return CreateCall(fd, curFile, args: args)
         }
-        if (let None <- value.GetTy()) {
-            return CreateCall(fd, curFile, args: args)
-        }
-        let valueTy = value.GetTy().getOrThrow()
+        let valueTy = value.GetTy() ?? return CreateCall(fd, curFile, args: args)
         let fdRef = WithinFile<RefExpr>(CreateRefExpr(fd), curFile)
         fdRef.instTys.add(valueTy)
         fdRef.typeArguments.add(CreateType(valueTy))
-        fdRef.SetTy(typeManager.GetInstantiatedTy(fd.GetTy().getOrThrow(), GenerateTypeMapping(fd, fdRef.instTys)))
-        let funcTy = (fdRef.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(fd), GenerateTypeMapping(fd, fdRef.instTys)))
+        let funcTy = (TyOf(fdRef) as FuncTy).getOrThrow()
         return CreateCallExpr(fdRef, args, Some(fd), funcTy.retTy, CallKind.CALL_DECLARED_FUNCTION)
     }
 
     public func CreateSetFieldCall(env: Expr, obj: Expr, signature: MemberJNISignature,
         value: Expr): Option<CallExpr> {
-        let funcDecl = GetSetFieldDecl()
-        let jclassInitFuncDecl = GetJClassDecl()
-        let parseSignatureFuncDecl = GetParseComponentSignatureDecl()
-        let fieldIDFuncDecl = GetFieldIdConstr()
-        if (funcDecl.isNone() || jclassInitFuncDecl.isNone() ||
-            parseSignatureFuncDecl.isNone() || fieldIDFuncDecl.isNone()) {
-            return None
-        }
+        let funcDeclOpt = GetSetFieldDecl()
+        let jclassInitFuncDeclOpt = GetJClassDecl()
+        let parseSignatureFuncDeclOpt = GetParseComponentSignatureDecl()
+        let fieldIDFuncDeclOpt = GetFieldIdConstr()
+        let funcDecl = funcDeclOpt ?? return None
+        let jclassInitFuncDecl = jclassInitFuncDeclOpt ?? return None
+        let parseSignatureFuncDecl = parseSignatureFuncDeclOpt ?? return None
+        let fieldIDFuncDecl = fieldIDFuncDeclOpt ?? return None
         let curFile = value.curFile.getOrThrow()
-        let body = jclassInitFuncDecl.getOrThrow().funcBody.getOrThrow()
+        let body = BodyOf(jclassInitFuncDecl)
         CJC_ASSERT_WITH_MSG(!body.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(body.paramLists[0].params.size > 1,
             "at least 2 parameters expected for classInit function")
-        let strTy = body.paramLists[0].params[1].GetTy().getOrThrow()
+        let strTy = TyOf(body.paramLists[0].params[1])
         let typeExpr = CreateLitConstExpr(LitConstKind.STRING, signature.classTypeSignature, strTy)
         typeExpr.curFile = Some(curFile)
         let nameExpr = CreateLitConstExpr(LitConstKind.STRING, signature.name, strTy)
         nameExpr.curFile = Some(curFile)
         let signatureExpr = CreateLitConstExpr(LitConstKind.STRING, signature.signature, strTy)
         signatureExpr.curFile = Some(curFile)
-        let jclass = CreateCall(jclassInitFuncDecl.getOrThrow(), curFile,
-            (ASTCloner.Clone(env) as Expr).getOrThrow(), typeExpr)
-        let fieldSignature = CreateCall(parseSignatureFuncDecl.getOrThrow(), curFile, signatureExpr)
-        let idArgs = ArrayList<FuncArg>()
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg(jclass))
-        idArgs.add(CreateFuncArg(nameExpr))
-        idArgs.add(CreateFuncArg(fieldSignature))
-        let fieldID = CreateCall(fieldIDFuncDecl.getOrThrow(), curFile, args: idArgs)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(obj))
-        args.add(CreateFuncArg(fieldID))
-        args.add(CreateFuncArg(value))
-        return Some(CreateFieldStoreCall(funcDecl.getOrThrow(), curFile, args, value))
+        let jclass = CreateCall(jclassInitFuncDecl, curFile,
+            CloneExpr(env), typeExpr)
+        let fieldSignature = CreateCall(parseSignatureFuncDecl, curFile, signatureExpr)
+        let idArgs = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(jclass),
+            CreateFuncArg(nameExpr),
+            CreateFuncArg(fieldSignature)
+        ])
+        let fieldID = CreateCall(fieldIDFuncDecl, curFile, args: idArgs)
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(obj),
+            CreateFuncArg(fieldID),
+            CreateFuncArg(value)
+        ])
+        return Some(CreateFieldStoreCall(funcDecl, curFile, args, value))
     }
 
     public func CreateSetStaticFieldCall(env: Expr, typeSignature: String, fieldName: String,
         fieldSignature: String, value: Expr): Option<CallExpr> {
-        let funcDecl = GetSetStaticFieldDecl()
-        let jclassInitFuncDecl = GetJClassDecl()
-        let parseSignatureFuncDecl = GetParseComponentSignatureDecl()
-        let fieldIDFuncDecl = GetFieldIdConstrStatic()
-        if (funcDecl.isNone() || jclassInitFuncDecl.isNone() ||
-            parseSignatureFuncDecl.isNone() || fieldIDFuncDecl.isNone()) {
-            return None
-        }
+        let funcDeclOpt = GetSetStaticFieldDecl()
+        let jclassInitFuncDeclOpt = GetJClassDecl()
+        let parseSignatureFuncDeclOpt = GetParseComponentSignatureDecl()
+        let fieldIDFuncDeclOpt = GetFieldIdConstrStatic()
+        let funcDecl = funcDeclOpt ?? return None
+        let jclassInitFuncDecl = jclassInitFuncDeclOpt ?? return None
+        let parseSignatureFuncDecl = parseSignatureFuncDeclOpt ?? return None
+        let fieldIDFuncDecl = fieldIDFuncDeclOpt ?? return None
         let curFile = value.curFile.getOrThrow()
-        let body = jclassInitFuncDecl.getOrThrow().funcBody.getOrThrow()
+        let body = BodyOf(jclassInitFuncDecl)
         CJC_ASSERT_WITH_MSG(!body.paramLists.isEmpty(), "paramLists cannot be empty")
         CJC_ASSERT_WITH_MSG(body.paramLists[0].params.size > 1,
             "at least 2 parameters expected for classInit function")
-        let strTy = body.paramLists[0].params[1].GetTy().getOrThrow()
+        let strTy = TyOf(body.paramLists[0].params[1])
         let typeExpr = CreateLitConstExpr(LitConstKind.STRING, typeSignature, strTy)
         typeExpr.curFile = Some(curFile)
         let nameExpr = CreateLitConstExpr(LitConstKind.STRING, fieldName, strTy)
         nameExpr.curFile = Some(curFile)
         let signatureExpr = CreateLitConstExpr(LitConstKind.STRING, fieldSignature, strTy)
         signatureExpr.curFile = Some(curFile)
-        let jclass = CreateCall(jclassInitFuncDecl.getOrThrow(), curFile,
-            (ASTCloner.Clone(env) as Expr).getOrThrow(), typeExpr)
-        let parsedSignature = CreateCall(parseSignatureFuncDecl.getOrThrow(), curFile, signatureExpr)
-        let idArgs = ArrayList<FuncArg>()
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg((ASTCloner.Clone(jclass) as Expr).getOrThrow()))
-        idArgs.add(CreateFuncArg(nameExpr))
-        idArgs.add(CreateFuncArg(parsedSignature))
-        let fieldID = CreateCall(fieldIDFuncDecl.getOrThrow(), curFile, args: idArgs)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(env) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(jclass))
-        args.add(CreateFuncArg(fieldID))
-        args.add(CreateFuncArg(value))
-        return Some(CreateFieldStoreCall(funcDecl.getOrThrow(), curFile, args, value))
+        let jclass = CreateCall(jclassInitFuncDecl, curFile,
+            CloneExpr(env), typeExpr)
+        let parsedSignature = CreateCall(parseSignatureFuncDecl, curFile, signatureExpr)
+        let idArgs = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(CloneExpr(jclass)),
+            CreateFuncArg(nameExpr),
+            CreateFuncArg(parsedSignature)
+        ])
+        let fieldID = CreateCall(fieldIDFuncDecl, curFile, args: idArgs)
+        let args = ArrayList<FuncArg>([
+            CreateFuncArg(CloneExpr(env)),
+            CreateFuncArg(jclass),
+            CreateFuncArg(fieldID),
+            CreateFuncArg(value)
+        ])
+        return Some(CreateFieldStoreCall(funcDecl, curFile, args, value))
     }
 }

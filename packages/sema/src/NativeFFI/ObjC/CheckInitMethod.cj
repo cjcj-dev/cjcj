@@ -1,6 +1,7 @@
 package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::basic.DiagKindRefactor
 
 public class CheckInitMethod <: Handler<TypeCheckContext> {
@@ -14,8 +15,8 @@ public class CheckInitMethod <: Handler<TypeCheckContext> {
             let methodOpt = member as FuncDecl
             if (methodOpt.isNone() || !IsObjCInitMethod(methodOpt.getOrThrow())) { continue }
             let method = methodOpt.getOrThrow()
-            let fTy = method.GetTy().getOrThrow() as FuncTy
-            let methodBody = method.funcBody.getOrThrow()
+            let fTy = TyOf(method) as FuncTy
+            let methodBody = BodyOf(method)
             if (fTy.isNone() || methodBody.retType.isNone()) {
                 continue
             }

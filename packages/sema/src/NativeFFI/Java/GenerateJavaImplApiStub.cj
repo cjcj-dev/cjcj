@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{InteropLibBridge, JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, InteropLibBridge, JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, TyOf, WithinFile}
 
 public class GenerateJavaImplApiStub {
     private let typeManager: TypeManager
@@ -17,11 +17,7 @@ public class GenerateJavaImplApiStub {
     }
 
     private func CreateWrappingConstructorStub(refWrapper: ClassDecl): Option<FuncDecl> {
-        let javaEntityDecl = ilib.GetJavaEntityDecl()
-        if (let None <- javaEntityDecl) {
-            return None
-        }
-        let entity = javaEntityDecl.getOrThrow()
+        let entity = ilib.GetJavaEntityDecl() ?? return None
         let paramList = CreateFuncParamList(ArrayList<FuncParam>(), None)
         paramList.EnableAttr(Attribute.COMPILER_ADD)
         let entityParam = CreateFuncParam(JAVA_IMPL_ENTITY_ARG_NAME_IN_GENERATED_CTOR, Some(CreateRefType(entity)), None,
@@ -29,27 +25,21 @@ public class GenerateJavaImplApiStub {
         paramList.params.add(entityParam)
         let regIdParam = jni.CreateRegistryIdParam()
         paramList.params.add(regIdParam)
-        let paramTys = ArrayList<Ty>()
-        paramTys.add(entityParam.GetTy().getOrThrow())
-        paramTys.add(regIdParam.GetTy().getOrThrow())
-        let retTy = refWrapper.GetTy().getOrThrow()
+        let paramTys = ArrayList<Ty>([TyOf(entityParam), TyOf(regIdParam)])
+        let retTy = TyOf(refWrapper)
         let ctorTy = typeManager.GetFunctionTy(paramTys.toArray(), retTy)
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(paramList)
+        let paramLists = ArrayList<FuncParamList>([paramList])
         let block = CreateBlock(ArrayList<Node>(), Some(retTy))
         let ctorFuncBody = CreateFuncBody(paramLists, Some(CreateRefType(refWrapper)), Some(block), Some(ctorTy))
         let ctor = CreateFuncDecl("init", Some(ctorFuncBody), Some(ctorTy))
-        ctor.funcBody.getOrThrow().funcDecl = ctor
+        BodyOf(ctor).funcDecl = ctor
         ctor.EnableAttr(Attribute.CONSTRUCTOR)
         return Some(ctor)
     }
 
     public func InsertWrappingConstructor(refWrapper: ClassDecl): Option<FuncDecl> {
-        let stub = CreateWrappingConstructorStub(refWrapper)
-        if (let None <- stub) {
-            return None
-        }
-        let ctor = WithinFile<FuncDecl>(stub.getOrThrow(), refWrapper.curFile)
+        let stub = CreateWrappingConstructorStub(refWrapper) ?? return None
+        let ctor = WithinFile<FuncDecl>(stub, refWrapper.curFile)
         ctor.outerDecl = Some(refWrapper)
         ctor.fullPackageName = refWrapper.fullPackageName
         ctor.moduleName = refWrapper.moduleName
@@ -57,7 +47,7 @@ public class GenerateJavaImplApiStub {
             ctor.begin = body.begin
             ctor.end = body.begin
         }
-        ctor.funcBody.getOrThrow().parentClassLike = Some(refWrapper)
+        BodyOf(ctor).parentClassLike = Some(refWrapper)
         ctor.EnableAttr(Attribute.IN_CLASSLIKE)
         ctor.EnableAttr(Attribute.PUBLIC)
         refWrapper.GetMemberDecls().add(ctor)

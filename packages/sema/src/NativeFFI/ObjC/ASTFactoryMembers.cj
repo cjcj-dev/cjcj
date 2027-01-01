@@ -4,8 +4,8 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.Linkage
 import cjcj::sema.{CreateThrowException, GenerateTypeMapping, TypeManager}
-import cjcj::sema.NativeFFI.{CreateCall, CreateThisRef, CreateType, CreateUnitType, GetStringDecl, WithinFile,
-    INIT_IDENT}
+import cjcj::sema.NativeFFI.{BodyOf, CreateCall, CreateThisRef, CreateType, CreateUnitType, GetStringDecl, INIT_IDENT,
+    TyOf, WithinFile}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, GET_OBJ_C_CLASS_IDENT, NATIVE_HANDLE_GETTER_IDENT,
     NATIVE_HANDLE_IDENT, NATIVE_HANDLE_MARKER, REGISTRY_ID_IDENT}
 
@@ -33,7 +33,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1500-1520.
     public func GetGeneratedBaseCtor(decl: Decl): Option<FuncDecl> {
         CJC_ASSERT(decl.astKind == ASTKind.CLASS_DECL)
-        let declTy = decl.GetTy().getOrThrow()
+        let declTy = TyOf(decl)
         CJC_ASSERT(IsObjCMirror(declTy) || IsObjCImpl(declTy) ||
             IsObjCMirrorInterfaceHandleWrapper(declTy))
         if (IsObjCImpl(decl)) {
@@ -98,8 +98,7 @@ extend ASTFactory {
         let className = NameGenerator.GetObjCDeclName(cls)
         let message = "Initialization error: expected " + className + ", got nil."
         let arg = CreateLitConstExpr(LitConstKind.STRING, message, argTy)
-        let args = ArrayList<Expr>()
-        args.add(arg)
+        let args = ArrayList<Expr>([arg])
         return CreateThrowException(exceptionDecl.getOrThrow(), args, file, typeManager)
     }
 
@@ -122,26 +121,24 @@ extend ASTFactory {
     private func CreateBaseCtorDecl(target: ClassDecl, withMarker: Bool): FuncDecl {
         let nativeObjCIdTy = bridge.GetNativeObjCIdTy().getOrThrow()
         let param = CreateFuncParam(NATIVE_HANDLE_IDENT, CreateType(nativeObjCIdTy), None, nativeObjCIdTy)
-        let ctorParams = ArrayList<FuncParam>()
-        ctorParams.add(param)
+        let ctorParams = ArrayList<FuncParam>([param])
         if (withMarker) {
             let markerTy = bridge.GetNativeObjCIdMarkerTy().getOrThrow()
             ctorParams.add(CreateFuncParam(NATIVE_HANDLE_MARKER, CreateType(markerTy), None, markerTy))
         }
         let paramTys = ArrayList<Ty>()
-        for (p in ctorParams) { paramTys.add(p.GetTy().getOrThrow()) }
-        let ctorFuncTy = typeManager.GetFunctionTy(paramTys.toArray(), target.GetTy().getOrThrow())
+        for (p in ctorParams) { paramTys.add(TyOf(p)) }
+        let ctorFuncTy = typeManager.GetFunctionTy(paramTys.toArray(), TyOf(target))
         // C++ ASTFactory.cpp:1096 moves ctor params; cloning would split later body refs.
         let paramList = CreateFuncParamList(ctorParams, None)
         let ctorNodes = ArrayList<Node>()
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(paramList)
+        let paramLists = ArrayList<FuncParamList>([paramList])
         let ctorFuncBody = CreateFuncBody(paramLists, CreateRefType(target),
             CreateBlock(ctorNodes, target.GetTy()), ctorFuncTy)
         let ctor = CreateFuncDecl(INIT_IDENT, ctorFuncBody, ctorFuncTy)
-        ctor.funcBody.getOrThrow().funcDecl = ctor
+        BodyOf(ctor).funcDecl = ctor
         ctor.constructorCall = ConstructorCall.NONE
-        ctor.funcBody.getOrThrow().parentClassLike = target
+        BodyOf(ctor).parentClassLike = target
         ctor.EnableAttr(Attribute.PUBLIC)
         ctor.EnableAttr(Attribute.CONSTRUCTOR)
         PutDeclToClassLikeBody(ctor, target)
@@ -192,9 +189,8 @@ extend ASTFactory {
 
     public func CreatePutToRegistryCall(expr: Expr): CallExpr {
         let putToRegistryDecl = bridge.GetPutToRegistryDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(expr))
-        let retTy = putToRegistryDecl.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow()
+        let args = ArrayList<FuncArg>([CreateFuncArg(expr)])
+        let retTy = TyOf(BodyOf(putToRegistryDecl).retType.getOrThrow())
         return CreateCallExpr(CreateRefExpr(putToRegistryDecl), args, Some(putToRegistryDecl), Some(retTy),
             CallKind.CALL_DECLARED_FUNCTION)
     }
@@ -202,9 +198,8 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1760-1771.
     public func CreateRemoveFromRegistryCall(registryId: Expr): CallExpr {
         let removeFromRegistryDecl = bridge.GetRemoveFromRegistryDecl().getOrThrow()
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(registryId))
-        let retTy = removeFromRegistryDecl.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow()
+        let args = ArrayList<FuncArg>([CreateFuncArg(registryId)])
+        let retTy = TyOf(BodyOf(removeFromRegistryDecl).retType.getOrThrow())
         return CreateCallExpr(CreateRefExpr(removeFromRegistryDecl), args, Some(removeFromRegistryDecl), Some(retTy),
             CallKind.CALL_DECLARED_FUNCTION)
     }
@@ -232,14 +227,13 @@ extend ASTFactory {
     public func CreateNativeHandleGetterDecl(target: ClassLikeDecl): FuncDecl {
         let nativeObjCIdTy = bridge.GetNativeObjCIdTy().getOrThrow()
         let getterParamList = CreateFuncParamList(ArrayList<FuncParam>())
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(getterParamList)
+        let paramLists = ArrayList<FuncParamList>([getterParamList])
         let getterFuncBody = CreateFuncBody(paramLists, CreateType(nativeObjCIdTy),
             CreateBlock(ArrayList<Node>(), nativeObjCIdTy), nativeObjCIdTy)
         let getterDecl = CreateFuncDecl(NATIVE_HANDLE_GETTER_IDENT, getterFuncBody,
             typeManager.GetFunctionTy([], nativeObjCIdTy))
-        getterDecl.funcBody.getOrThrow().funcDecl = getterDecl
-        getterDecl.funcBody.getOrThrow().parentClassLike = target
+        BodyOf(getterDecl).funcDecl = getterDecl
+        BodyOf(getterDecl).parentClassLike = target
         getterDecl.EnableAttr(Attribute.PUBLIC)
         getterDecl.EnableAttr(Attribute.INITIALIZED)
         getterDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
@@ -251,7 +245,7 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2224-2229.
     public func CreateNativeHandleFieldExpr(target: ClassDecl): Expr {
         let nativeHandleDecl = GetNativeHandleField(target).getOrThrow()
-        let thisRef = CreateThisRef(target, target.GetTy().getOrThrow(), target.curFile.getOrThrow())
+        let thisRef = CreateThisRef(target, TyOf(target), target.curFile.getOrThrow())
         return CreateMemberAccess(thisRef, nativeHandleDecl)
     }
 
@@ -259,14 +253,13 @@ extend ASTFactory {
     public func CreateGetFromRegistryByIdCall(registryId: Expr, typeArg: Type): CallExpr {
         let registryDecl = bridge.GetGetFromRegistryByIdDecl().getOrThrow()
         let registryRef = CreateRefExpr(registryDecl)
-        let ty = typeArg.GetTy().getOrThrow()
+        let ty = TyOf(typeArg)
         CJC_ASSERT(IsObjCImpl(ty))
         registryRef.instTys.add(ty)
-        registryRef.SetTy(typeManager.GetInstantiatedTy(registryDecl.GetTy().getOrThrow(),
+        registryRef.SetTy(typeManager.GetInstantiatedTy(TyOf(registryDecl),
             GenerateTypeMapping(registryDecl, registryRef.instTys)))
         registryRef.typeArguments.add(typeArg)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(registryId))
+        let args = ArrayList<FuncArg>([CreateFuncArg(registryId)])
         return CreateCallExpr(registryRef, args, Some(registryDecl), Some(ty), CallKind.CALL_DECLARED_FUNCTION)
     }
 
@@ -285,9 +278,8 @@ extend ASTFactory {
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:559-581.
     public func CreateGetObjCClassDecl(target: ClassLikeDecl): FuncDecl {
         let nativeObjCClassTy = bridge.GetNativeObjCClassTy().getOrThrow()
-        let paramLists = ArrayList<FuncParamList>()
-        paramLists.add(FuncParamList())
-        let _ = CreateGetCachedClassAccess((target.GetTy().getOrThrow() as ClassLikeTy).getOrThrow(), target.curFile)
+        let paramLists = ArrayList<FuncParamList>([FuncParamList()])
+        let _ = CreateGetCachedClassAccess((TyOf(target) as ClassLikeTy).getOrThrow(), target.curFile)
         let wrapperBody = CreateFuncBody(paramLists, CreateType(nativeObjCClassTy),
             CreateBlock(ArrayList<Node>(), nativeObjCClassTy), nativeObjCClassTy)
         let classDecl = CreateFuncDecl(GET_OBJ_C_CLASS_IDENT, wrapperBody,
@@ -298,21 +290,20 @@ extend ASTFactory {
         classDecl.EnableAttr(Attribute.STATIC)
         classDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
         classDecl.isObjCGeneratedMember = true
-        classDecl.funcBody.getOrThrow().funcDecl = classDecl
+        BodyOf(classDecl).funcDecl = classDecl
         classDecl.linkage = Linkage.EXTERNAL
-        classDecl.funcBody.getOrThrow().parentClassLike = target
+        BodyOf(classDecl).parentClassLike = target
         PutDeclToClassLikeBody(classDecl, target)
         return classDecl
     }
 
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:583-590.
     public func CreateGetObjCClass(target: ClassLikeDecl): FuncDecl {
-        let targetTy = (target.GetTy().getOrThrow() as ClassTy).getOrThrow()
+        let targetTy = (TyOf(target) as ClassTy).getOrThrow()
         let getClassCall = CreateGetCachedClassAccess(targetTy, target.curFile)
         let classDecl = CreateGetObjCClassDecl(target)
-        let nodes = ArrayList<Node>()
-        nodes.add(getClassCall)
-        classDecl.funcBody.getOrThrow().body = CreateBlock(nodes)
+        let nodes = ArrayList<Node>([getClassCall])
+        BodyOf(classDecl).body = CreateBlock(nodes)
         return classDecl
     }
 
@@ -325,39 +316,37 @@ extend ASTFactory {
         let selfParam = CreateFuncParam(NATIVE_HANDLE_IDENT, None, None, nativeObjCIdTy)
         let selfRef = CreateRefExpr(selfParam)
         wrapperParams.add(selfParam)
-        let ctorParams = ctor.funcBody.getOrThrow().paramLists[0].params
+        let ctorParams = BodyOf(ctor).paramLists[0].params
         for (i in 1..ctorParams.size) {
             let param = ctorParams[i]
             wrapperParams.add(CreateFuncParam(param.identifier.Val(), None, None,
-                typeMapper.Cj2CType(param.GetTy().getOrThrow())))
+                typeMapper.Cj2CType(TyOf(param))))
         }
         let wrapperParamTys = ArrayList<Ty>()
         for (param in wrapperParams) {
-            wrapperParamTys.add(param.GetTy().getOrThrow())
+            wrapperParamTys.add(TyOf(param))
         }
         let cfg = FuncTyConfig()
         cfg.isC = true
         let wrapperTy = typeManager.GetFunctionTy(wrapperParamTys.toArray(), nativeObjCIdTy, cfg: cfg)
-        let wrapperParamLists = ArrayList<FuncParamList>()
-        wrapperParamLists.add(wrapperParamList)
+        let wrapperParamLists = ArrayList<FuncParamList>([wrapperParamList])
 
         let ctorCallArgs = ArrayList<FuncArg>()
         let regCtor = GetObjCImplRegCompanionBaseCtor(regComp).getOrThrow()
         let regInstance = CreateCall(regCtor, curFile.getOrThrow(), (ASTCloner.Clone(selfRef) as Expr).getOrThrow())
-        let tupleTy = typeManager.GetTupleTy([nativeObjCIdTy, regComp.GetTy().getOrThrow()])
-        let elements = ArrayList<Expr>()
-        elements.add((ASTCloner.Clone(selfRef) as Expr).getOrThrow())
-        elements.add(regInstance)
+        let tupleTy = typeManager.GetTupleTy([nativeObjCIdTy, TyOf(regComp)])
+        let elements = ArrayList<Expr>([(ASTCloner.Clone(selfRef) as Expr).getOrThrow(), regInstance])
         ctorCallArgs.add(CreateFuncArg(CreateTupleLit(elements, tupleTy)))
         for (i in 1..ctorParams.size) {
             let paramRef = WithinFile<RefExpr>(CreateRefExpr(wrapperParams[i]), curFile)
-            ctorCallArgs.add(CreateFuncArg(WrapEntity(paramRef, ctorParams[i].GetTy().getOrThrow())))
+            ctorCallArgs.add(CreateFuncArg(WrapEntity(paramRef, TyOf(ctorParams[i]))))
         }
         let ctorCall = WithinFile<CallExpr>(CreateCallExpr(CreateRefExpr(ctor), ctorCallArgs, Some(ctor),
             target.GetTy(), CallKind.CALL_OBJECT_CREATION), curFile)
-        let bodyNodes = ArrayList<Node>()
-        bodyNodes.add(CreateObjCRetainAutoreleasedReturnValueCall(WithinFile<RefExpr>(selfRef, curFile)))
-        bodyNodes.add(UnwrapEntity(ctorCall))
+        let bodyNodes = ArrayList<Node>([
+            CreateObjCRetainAutoreleasedReturnValueCall(WithinFile<RefExpr>(selfRef, curFile)),
+            UnwrapEntity(ctorCall)
+        ])
         let wrapperBody = CreateFuncBody(wrapperParamLists, None,
             CreateBlock(bodyNodes, nativeObjCIdTy), wrapperTy)
         let wrapper = CreateFuncDecl(nameGenerator.GenerateInitCjObjectName(ctor), wrapperBody, wrapperTy)
@@ -367,7 +356,7 @@ extend ASTFactory {
         wrapper.EnableAttr(Attribute.GLOBAL)
         wrapper.EnableAttr(Attribute.PUBLIC)
         wrapper.EnableAttr(Attribute.NO_MANGLE)
-        wrapper.funcBody.getOrThrow().funcDecl = wrapper
+        BodyOf(wrapper).funcDecl = wrapper
         PutDeclToFile(wrapper, ctor.curFile.getOrThrow())
         return wrapper
     }
@@ -380,12 +369,10 @@ extend ASTFactory {
         let paramRef = CreateRefExpr(param)
         let cfg = FuncTyConfig()
         cfg.isC = true
-        let funcTy = typeManager.GetFunctionTy([param.GetTy().getOrThrow()], unitTy, cfg: cfg)
+        let funcTy = typeManager.GetFunctionTy([TyOf(param)], unitTy, cfg: cfg)
         let removeFromRegistryCall = CreateRemoveFromRegistryCall(paramRef)
-        let funcNodes = ArrayList<Node>()
-        funcNodes.add(removeFromRegistryCall)
-        let funcParams = ArrayList<FuncParam>()
-        funcParams.add(param)
+        let funcNodes = ArrayList<Node>([removeFromRegistryCall])
+        let funcParams = ArrayList<FuncParam>([param])
         let paramLists = ArrayList<FuncParamList>()
         // Body RefExprs already target `param`. C++ moves it into the list; do not clone.
         paramLists.add(CreateFuncParamList(funcParams, None))
@@ -399,7 +386,7 @@ extend ASTFactory {
         result.EnableAttr(Attribute.GLOBAL)
         result.EnableAttr(Attribute.PUBLIC)
         result.EnableAttr(Attribute.NO_MANGLE)
-        result.funcBody.getOrThrow().funcDecl = result
+        BodyOf(result).funcDecl = result
         PutDeclToFile(result, target.curFile.getOrThrow())
         return result
     }

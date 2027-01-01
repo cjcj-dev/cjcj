@@ -63,7 +63,7 @@ extend InteropLibBridge {
 
     public func SelectJSigByTypeKind(_: TypeKind, ty: Ty): Expr {
         return CreateLitConstExpr(LitConstKind.STRING, utils.GetJavaTypeSignature(ty),
-            utils.GetStringDecl().GetTy().getOrThrow())
+            TyOf(utils.GetStringDecl()))
     }
 
     public func SelectJPrimitiveNameByTypeKind(kind: TypeKind, _: Ty): Expr {
@@ -114,9 +114,9 @@ extend InteropLibBridge {
     public func CreateGetTypeForTypeParameterCall(genericParam: GenericParamDecl): Expr {
         let getTypeForTypeParamDecl = FindGetTypeForTypeParamDecl(genericParam.curFile.getOrThrow())
         let refExpr = WithinFile<RefExpr>(CreateRefExpr(getTypeForTypeParamDecl), genericParam.curFile)
-        refExpr.instTys.add(genericParam.GetTy().getOrThrow())
+        refExpr.instTys.add(TyOf(genericParam))
         let callExpr = CreateCallExpr(refExpr, ArrayList<FuncArg>(), Some(getTypeForTypeParamDecl),
-            getTypeForTypeParamDecl.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow(),
+            TyOf(BodyOf(getTypeForTypeParamDecl).retType.getOrThrow()),
             CallKind.CALL_INTRINSIC_FUNCTION)
         callExpr.curFile = genericParam.curFile
         return callExpr
@@ -124,7 +124,7 @@ extend InteropLibBridge {
 
     public func CreateMatchByTypeArgument(genericParam: GenericParamDecl,
         typeToCaseMap: HashMap<String, Expr>, retTy: Ty, defaultCase: Expr): MatchExpr {
-        let strTy = utils.GetStringDecl().GetTy().getOrThrow()
+        let strTy = TyOf(utils.GetStringDecl())
         let cStrToStringDecl = FindCStringToStringDecl()
         let strEqualsDecl = FindStringEqualsDecl()
         let strStartsWithDecl = FindStringStartsWithDecl()
@@ -132,7 +132,7 @@ extend InteropLibBridge {
         let file = genericParam.curFile
         let cStrToStringCall = CallExpr()
         let cStrToStringMa = CreateMemberAccess(CreateGetTypeForTypeParameterCall(genericParam), "toString")
-        cStrToStringMa.SetTy(cStrToStringDecl.GetTy().getOrThrow())
+        cStrToStringMa.SetTy(TyOf(cStrToStringDecl))
         cStrToStringMa.target = Some(cStrToStringDecl)
         cStrToStringMa.callOrPattern = Some(cStrToStringCall)
         cStrToStringCall.SetTy(strTy)
@@ -147,8 +147,8 @@ extend InteropLibBridge {
             let caseCall = CallExpr()
             let caseName: String = if (isOption) { "startsWith" } else { "==" }
             let caseMa = CreateMemberAccess(
-                (ASTCloner.Clone(cStrToStringCall) as Expr).getOrThrow(), caseName)
-            caseMa.SetTy(selectedDecl.GetTy().getOrThrow())
+                CloneExpr(cStrToStringCall), caseName)
+            caseMa.SetTy(TyOf(selectedDecl))
             caseMa.target = Some(selectedDecl)
             caseMa.callOrPattern = Some(caseCall)
             caseCall.SetTy(boolTy)

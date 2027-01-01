@@ -3,10 +3,9 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{ArrayOperationKind, CreateJavaRefCall, CreateThisCall, GetArrayOperationKind,
+import cjcj::sema.NativeFFI.{ArrayOperationKind, BodyOf, CreateJavaRefCall, CreateThisCall, GetArrayOperationKind,
     GetJavaMirrorWrappingConstructor, InteropLibBridge, IsGeneratedJavaMirrorConstructor, IsJArray, IsJavaRefGetter,
-    IsSynthetic,
-    Utils, WithinFile, WrapReturningLambdaCall}
+    IsSynthetic, TyOf, Utils, WithinFile, WrapReturningLambdaCall}
 
 public class PopulateJavaMirrorStubs {
     private let typeManager: TypeManager
@@ -42,7 +41,7 @@ public class PopulateJavaMirrorStubs {
             userCtor.EnableAttr(Attribute.IS_BROKEN)
             return
         }
-        let paramList = userCtor.funcBody.getOrThrow().paramLists[0]
+        let paramList = BodyOf(userCtor).paramLists[0]
         paramList.curFile = userCtor.curFile
         let constructorExpr = factory.CreateNewJavaObjectCall(ctx, file,
             JavaMemberSignature.FromConstructor(utils, userCtor, false), factory.CreateParamsUsage(paramList))
@@ -53,12 +52,12 @@ public class PopulateJavaMirrorStubs {
         let scopeBody = constructorExpr.getOrThrow()
         scopeBody.curFile = curFile
         let exclusive = WrapWithExclusiveScope(ctx, scopeBody,
-            userCtor.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow())
+            TyOf(BodyOf(userCtor).retType.getOrThrow()))
         if (exclusive.isNone()) { userCtor.EnableAttr(Attribute.IS_BROKEN); return }
         let thisCall = CreateThisCall(userCtor.outerDecl.getOrThrow(), wrappingCtor,
-            wrappingCtor.GetTy().getOrThrow(), file)
+            TyOf(wrappingCtor), file)
         thisCall.args.add(CreateFuncArg(exclusive.getOrThrow()))
-        userCtor.funcBody.getOrThrow().body.getOrThrow().body.add(thisCall)
+        BodyOf(userCtor).body.getOrThrow().body.add(thisCall)
     }
 
     private func PopulateJArrayMethod(ctx: AfterTypeCheckContext, jarray: ClassDecl, userMethod: FuncDecl): Unit {
@@ -76,17 +75,17 @@ public class PopulateJavaMirrorStubs {
         }
         let genericParam = generic.typeParameters[0]
         let curFile = userMethod.curFile
-        let retType = userMethod.funcBody.getOrThrow().retType
+        let retType = BodyOf(userMethod).retType
         if (let None <- retType) {
             userMethod.EnableAttr(Attribute.IS_BROKEN)
             return
         }
         let retTy = retType.getOrThrow().GetTy()
-        userMethod.funcBody.getOrThrow().body = Some(CreateBlock(ArrayList<Node>(), retTy))
+        BodyOf(userMethod).body = Some(CreateBlock(ArrayList<Node>(), retTy))
         if (let Some(ty) <- retTy) {
-            userMethod.funcBody.getOrThrow().SetTy(ty)
+            BodyOf(userMethod).SetTy(ty)
         }
-        let body = userMethod.funcBody.getOrThrow().body.getOrThrow().body
+        let body = BodyOf(userMethod).body.getOrThrow().body
         let envCall = ilib.CreateGetJniEnvCall(curFile)
         if (let None <- envCall) {
             userMethod.EnableAttr(Attribute.IS_BROKEN)
@@ -96,7 +95,7 @@ public class PopulateJavaMirrorStubs {
         jniEnv.curFile = curFile
         let scopeBody = CreateBlock(ArrayList<Node>([jniEnv]), retTy)
         scopeBody.curFile = curFile
-        let paramList = userMethod.funcBody.getOrThrow().paramLists[0]
+        let paramList = BodyOf(userMethod).paramLists[0]
         let methodCall = ilib.CreateCFFICallArrayMethodCall(
             WithinFile<RefExpr>(CreateRefExpr(jniEnv), curFile),
             CreateJavaRefCall(jarray, curFile), paramList, genericParam, GetArrayOperationKind(userMethod))
@@ -128,24 +127,24 @@ public class PopulateJavaMirrorStubs {
             return
         }
         let file = curFile.getOrThrow()
-        let retType = userMethod.funcBody.getOrThrow().retType
+        let retType = BodyOf(userMethod).retType
         if (let None <- retType) {
             userMethod.EnableAttr(Attribute.IS_BROKEN)
             return
         }
         let retTy = retType.getOrThrow().GetTy()
-        userMethod.funcBody.getOrThrow().body = Some(CreateBlock(ArrayList<Node>(), retTy))
+        BodyOf(userMethod).body = Some(CreateBlock(ArrayList<Node>(), retTy))
         if (let Some(ty) <- retTy) {
-            userMethod.funcBody.getOrThrow().SetTy(ty)
+            BodyOf(userMethod).SetTy(ty)
         }
-        let body = userMethod.funcBody.getOrThrow().body.getOrThrow().body
+        let body = BodyOf(userMethod).body.getOrThrow().body
         if (let None <- retTy) {
             userMethod.EnableAttr(Attribute.IS_BROKEN)
             return
         }
         let ty = retTy.getOrThrow()
         let methodSignature = JavaMemberSignature.FromMethod(utils, userMethod)
-        let paramList = userMethod.funcBody.getOrThrow().paramLists[0]
+        let paramList = BodyOf(userMethod).paramLists[0]
         paramList.curFile = userMethod.curFile
         var methodBlock: Option<Block> = None
         if (userMethod.TestAttr(Attribute.STATIC)) {
@@ -177,11 +176,11 @@ public class PopulateJavaMirrorStubs {
         }
         let getter = property.getters[0]
         let curFile = property.curFile
-        getter.funcBody.getOrThrow().body = Some(CreateBlock(ArrayList<Node>(), property.GetTy()))
+        BodyOf(getter).body = Some(CreateBlock(ArrayList<Node>(), property.GetTy()))
         if (let Some(ty) <- property.GetTy()) {
-            getter.funcBody.getOrThrow().SetTy(ty)
+            BodyOf(getter).SetTy(ty)
         }
-        let body = getter.funcBody.getOrThrow().body.getOrThrow().body
+        let body = BodyOf(getter).body.getOrThrow().body
         var getterCall: Option<Expr> = None
         if (let Some(outer) <- property.outerDecl) {
             if (IsJArray(outer) && GetArrayOperationKind(property) == ArrayOperationKind.GET_LENGTH) {
@@ -226,14 +225,14 @@ public class PopulateJavaMirrorStubs {
             getter.EnableAttr(Attribute.IS_BROKEN)
             return
         }
-        let getterBody = getter.funcBody.getOrThrow().body.getOrThrow()
+        let getterBody = BodyOf(getter).body.getOrThrow()
         getterBody.curFile = curFile
-        let exclusive = WrapWithExclusiveScope(ctx, getterBody, property.GetTy().getOrThrow())
+        let exclusive = WrapWithExclusiveScope(ctx, getterBody, TyOf(property))
         if (exclusive.isNone()) { getter.EnableAttr(Attribute.IS_BROKEN); return }
         let replacement = CreateBlock(ArrayList<Node>(), property.GetTy())
         replacement.curFile = curFile
         replacement.body.add(CreateReturnExpr(exclusive.getOrThrow(), getter.funcBody))
-        getter.funcBody.getOrThrow().body = Some(replacement)
+        BodyOf(getter).body = Some(replacement)
     }
 
     private func InsertPropSetter(ctx: AfterTypeCheckContext, mirror: ClassLikeDecl, property: PropDecl): Unit {
@@ -242,18 +241,15 @@ public class PopulateJavaMirrorStubs {
         }
         let setter = property.setters[0]
         let curFile = property.curFile
-        if (let None <- curFile) {
-            return
-        }
-        let file = curFile.getOrThrow()
+        let file = curFile ?? return ()
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
-        setter.funcBody.getOrThrow().body = Some(CreateBlock(ArrayList<Node>(), Some(unitTy)))
-        setter.funcBody.getOrThrow().SetTy(unitTy)
-        let body = setter.funcBody.getOrThrow().body.getOrThrow().body
-        if (setter.funcBody.getOrThrow().paramLists.isEmpty()) {
+        BodyOf(setter).body = Some(CreateBlock(ArrayList<Node>(), Some(unitTy)))
+        BodyOf(setter).SetTy(unitTy)
+        let body = BodyOf(setter).body.getOrThrow().body
+        if (BodyOf(setter).paramLists.isEmpty()) {
             return
         }
-        let params = setter.funcBody.getOrThrow().paramLists[0].params
+        let params = BodyOf(setter).paramLists[0].params
         if (params.isEmpty()) {
             return
         }
@@ -263,10 +259,7 @@ public class PopulateJavaMirrorStubs {
         if (valueTy.isNone()) {
             valueTy = property.GetTy()
         }
-        if (let None <- valueTy) {
-            return
-        }
-        let ty = valueTy.getOrThrow()
+        let ty = valueTy ?? return ()
         param.SetTy(ty)
         paramRef.SetTy(ty)
         let signature = JavaMemberSignature.FromProperty(utils, property)
@@ -299,7 +292,7 @@ public class PopulateJavaMirrorStubs {
                 continue
             }
             var wrappingCtor: Option<FuncDecl> = None
-            if ((mirror as ClassDecl).isSome()) {
+            if ((mirror is ClassDecl)) {
                 wrappingCtor = GetJavaMirrorWrappingConstructor(mirror)
             }
             let members = ArrayList<Decl>()

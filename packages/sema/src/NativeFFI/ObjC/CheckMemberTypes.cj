@@ -1,11 +1,12 @@
 package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::basic.DiagKindRefactor
 public class CheckMemberTypes <: Handler<TypeCheckContext> {
     // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:22-45.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
-        let isImpl = IsObjCImpl(ctx.target.GetTy().getOrThrow())
+        let isImpl = IsObjCImpl(TyOf(ctx.target))
         for (decl in ctx.target.GetMemberDeclPtrs()) {
             if (isImpl && !decl.TestAttr(Attribute.PUBLIC)) {
                 continue
@@ -22,11 +23,11 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
 
     // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:47-57.
     private func CheckPropTypes(pd: PropDecl, ctx: TypeCheckContext): Unit {
-        if (IsObjCCompatible(pd.GetTy().getOrThrow())) {
+        if (IsObjCCompatible(TyOf(pd))) {
             return
         }
 
-        let kind = if (!IsObjCImpl(pd.outerDecl.getOrThrow().GetTy().getOrThrow()) &&
+        let kind = if (!IsObjCImpl(TyOf(pd.outerDecl.getOrThrow())) &&
             pd.TestAttr(Attribute.DESUGARED_FOREIGN_FIELD)) {
             DiagKindRefactor.sema_objc_interop_field_must_be_objc_compatible
         } else { DiagKindRefactor.sema_objc_interop_prop_must_be_objc_compatible }
@@ -42,7 +43,7 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
 
     // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:59-69.
     private func CheckVarTypes(vd: VarDecl, ctx: TypeCheckContext): Unit {
-        if (IsObjCCompatible(vd.GetTy().getOrThrow())) {
+        if (IsObjCCompatible(TyOf(vd))) {
             return
         }
 
@@ -71,9 +72,9 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
 
     // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:84-93.
     private func CheckFuncRetType(fd: FuncDecl, ctx: TypeCheckContext): Unit {
-        let funcBody = fd.funcBody.getOrThrow()
+        let funcBody = BodyOf(fd)
         if (let Some(retType) <- funcBody.retType) {
-            if (!IsObjCCompatible(retType.GetTy().getOrThrow(), TypePosition.OUT)) {
+            if (!IsObjCCompatible(TyOf(retType), TypePosition.OUT)) {
                 let builder = DiagnoseRefactor(ctx.diag,
                     DiagKindRefactor.sema_objc_interop_method_ret_must_be_objc_compatible,
                     retType, GetDeclInteropName(ctx))
@@ -96,9 +97,9 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
             DiagKindRefactor.sema_objc_interop_method_param_must_be_objc_compatible
         }
 
-        for (paramList in fd.funcBody.getOrThrow().paramLists) {
+        for (paramList in BodyOf(fd).paramLists) {
             for (param in paramList.params) {
-                if (IsObjCCompatible(param.GetTy().getOrThrow(), TypePosition.IN)) {
+                if (IsObjCCompatible(TyOf(param), TypePosition.IN)) {
                     continue
                 }
 
@@ -116,6 +117,6 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
 
     // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:115-126.
     private func GetDeclInteropName(ctx: TypeCheckContext): String {
-        return if (IsObjCImpl(ctx.target.GetTy().getOrThrow())) { "exported '@ObjC'" } else { "'@ObjC' foreign" }
+        return if (IsObjCImpl(TyOf(ctx.target))) { "exported '@ObjC'" } else { "'@ObjC' foreign" }
     }
 }

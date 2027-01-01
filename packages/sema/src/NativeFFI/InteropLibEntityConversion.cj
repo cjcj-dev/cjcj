@@ -17,8 +17,8 @@ private func IsWrappingConstructorOfJavaImpl(refWrapperMember: Decl): Bool {
         if (let Some(body) <- ctor.funcBody) {
             if (!body.paramLists.isEmpty() && body.paramLists[0].params.size == 2) {
                 let params = body.paramLists[0].params
-                return InteropLibBridge.IsJavaEntityTy(params[0].GetTy().getOrThrow()) &&
-                    params[1].GetTy().getOrThrow().kind == TypeKind.TYPE_INT64
+                return InteropLibBridge.IsJavaEntityTy(TyOf(params[0])) &&
+                    TyOf(params[1]).kind == TypeKind.TYPE_INT64
             }
         }
     }
@@ -39,16 +39,13 @@ private func GetJavaImplWrappingConstructor(refWrapper: ClassDecl): FuncDecl {
 /** Conversions between Cangjie values and `JavaEntity`/`jvalue`/`jobject` expressions. */
 extend InteropLibBridge {
     public func CreateJavaEntityCall(file: Option<File>): Option<CallExpr> {
-        let javaEntityDecl = GetJavaEntityDecl()
-        if (let None <- javaEntityDecl) {
-            return None
-        }
+        let javaEntityDecl = GetJavaEntityDecl() ?? return None
         var suitableCtor: Option<FuncDecl> = None
-        for (decl in javaEntityDecl.getOrThrow().body.getOrThrow().decls) {
+        for (decl in javaEntityDecl.body.getOrThrow().decls) {
             if (let Some(ctor) <- (decl as FuncDecl)) {
-                CJC_ASSERT_WITH_MSG(!ctor.funcBody.getOrThrow().paramLists.isEmpty(),
+                CJC_ASSERT_WITH_MSG(!BodyOf(ctor).paramLists.isEmpty(),
                     "at least one paramLists expected")
-                if (ctor.funcBody.getOrThrow().paramLists[0].params.isEmpty()) {
+                if (BodyOf(ctor).paramLists[0].params.isEmpty()) {
                     suitableCtor = Some(ctor)
                     break
                 }
@@ -66,8 +63,7 @@ extend InteropLibBridge {
     }
 
     public func CreateJavaEntityJobjectCall(arg: Expr): Option<Expr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(arg))
+        let args = ArrayList<FuncArg>([CreateFuncArg(arg)])
         if (let Some(call) <- CreateCall(GetCreateJavaEntityJobjectDecl(), arg.curFile, args: args)) {
             return Some(call)
         }
@@ -83,7 +79,7 @@ extend InteropLibBridge {
 
     public func CreateJavaEntityFromOptionMirror(option: Expr, mirror: ClassLikeDecl): Expr {
         let curFile = option.curFile.getOrThrow()
-        let optionTy = option.GetTy().getOrThrow()
+        let optionTy = TyOf(option)
         CJC_ASSERT_WITH_MSG(!optionTy.typeArgs.isEmpty(), "Option type must be generic")
         let mirrorTy = optionTy.typeArgs[0]
         let vp = CreateVarPattern(V_COMPILER, Some(mirrorTy))
@@ -101,12 +97,10 @@ extend InteropLibBridge {
 
         let nonePattern = EnumPattern()
         nonePattern.constructor = Some(utils.CreateOptionNoneRef(mirrorTy))
-        nonePattern.SetTy(nonePattern.constructor.getOrThrow().GetTy().getOrThrow())
+        nonePattern.SetTy(TyOf(nonePattern.constructor.getOrThrow()))
         nonePattern.curFile = Some(curFile)
         let caseNone = CreateMatchCase(nonePattern, CreateJavaEntityNullCall(Some(curFile)).getOrThrow())
-        let cases = ArrayList<MatchCase>()
-        cases.add(caseSome)
-        cases.add(caseNone)
+        let cases = ArrayList<MatchCase>([caseSome, caseNone])
         return WithinFile<MatchExpr>(
             CreateMatchExpr(option, cases, GetJavaEntityTy().getOrThrow()), curFile)
     }
@@ -134,7 +128,7 @@ extend InteropLibBridge {
         let exceptionCallArgs = ArrayList<Expr>()
         let message = CreateLitConstExpr(LitConstKind.STRING,
             "internal error: CreateMatchWithTypeCast(" + Ty.KindName(exprToCast.TyKind()) + " -> " +
-                Ty.KindName(castTy.kind) + ")", utils.GetStringDecl().GetTy().getOrThrow())
+                Ty.KindName(castTy.kind) + ")", TyOf(utils.GetStringDecl()))
         message.curFile = Some(curFile)
         exceptionCallArgs.add(message)
 
@@ -150,11 +144,8 @@ extend InteropLibBridge {
     }
 
     public func CreateJavaEntityCall(arg: Expr): Option<Expr> {
-        let javaEntityDecl = GetJavaEntityDecl()
-        if (let None <- javaEntityDecl) {
-            return None
-        }
-        let argTy = arg.GetTy().getOrThrow()
+        let javaEntityDecl = GetJavaEntityDecl() ?? return None
+        let argTy = TyOf(arg)
         if (let Some(classLikeTy) <- (argTy as ClassLikeTy)) {
             if (let Some(decl) <- classLikeTy.commonDecl) {
                 if (decl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
@@ -172,13 +163,13 @@ extend InteropLibBridge {
             }
         }
         var suitableCtor: Option<FuncDecl> = None
-        for (decl in javaEntityDecl.getOrThrow().body.getOrThrow().decls) {
+        for (decl in javaEntityDecl.body.getOrThrow().decls) {
             if (let Some(ctor) <- (decl as FuncDecl)) {
                 if (ctor.TestAttr(Attribute.CONSTRUCTOR)) {
-                    let body = ctor.funcBody.getOrThrow()
+                    let body = BodyOf(ctor)
                     CJC_ASSERT_WITH_MSG(!body.paramLists.isEmpty(), "paramLists cannot be empty")
                     if (body.paramLists[0].params.size == 1 &&
-                        typeManager.IsTyEqual(argTy, body.paramLists[0].params[0].GetTy().getOrThrow())) {
+                        typeManager.IsTyEqual(argTy, TyOf(body.paramLists[0].params[0]))) {
                         suitableCtor = Some(ctor)
                     }
                 }
@@ -189,8 +180,7 @@ extend InteropLibBridge {
                 arg.begin, "Type " + argTy.name).Emit()
             return None
         }
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(arg))
+        let args = ArrayList<FuncArg>([CreateFuncArg(arg)])
         if (let Some(call) <- CreateCall(suitableCtor, arg.curFile, args: args)) {
             call.callKind = CallKind.CALL_STRUCT_CREATION
             return Some(call)
@@ -199,12 +189,9 @@ extend InteropLibBridge {
     }
 
     public func JObjectToString(jobjectExpr: Expr, curFile: Option<File>): Option<Expr> {
-        let entity = CreateJavaEntityJobjectCall(WithinFile<Expr>(jobjectExpr, curFile))
-        if (let None <- entity) {
-            return None
-        }
+        let entity = CreateJavaEntityJobjectCall(WithinFile<Expr>(jobjectExpr, curFile)) ?? return None
         if (let Some(call) <- CreateJavaStringToCangjieCall(
-            CreateGetJniEnvCall(curFile).getOrThrow(), entity.getOrThrow())) {
+            CreateGetJniEnvCall(curFile).getOrThrow(), entity)) {
             return Some(call)
         }
         return None
@@ -226,11 +213,8 @@ extend InteropLibBridge {
         jniEnvParam: FuncParam, outerDecl: Decl): Option<Expr> {
         let env = WithinFile<RefExpr>(CreateRefExpr(jniEnvParam), curFile)
         let entity = CreateCangjieStringToJavaCall(
-            env, WithinFile<Expr>(cjStringExpr, curFile))
-        if (let None <- entity) {
-            return None
-        }
-        return UnwrapJavaEntity(WithinFile<Expr>(entity.getOrThrow(), curFile),
+            env, WithinFile<Expr>(cjStringExpr, curFile)) ?? return None
+        return UnwrapJavaEntity(WithinFile<Expr>(entity, curFile),
             GetJniJobjectTy(), outerDecl, toRaw: true)
     }
 
@@ -242,7 +226,7 @@ extend InteropLibBridge {
             }
             return None
         }
-        if (IsOptionOfString(cjExpr.GetTy().getOrThrow())) {
+        if (IsOptionOfString(TyOf(cjExpr))) {
             let matchExpr = utils.CreateOptionMatch(cjExpr,
                 { value: VarDecl => WrapJavaEntity(
                     WithinFile<RefExpr>(CreateRefExpr(value), curFile)).getOrThrow() },
@@ -250,7 +234,7 @@ extend InteropLibBridge {
                 GetJavaEntityTy().getOrThrow())
             return Some(WithinFile<Expr>(matchExpr, curFile))
         }
-        if (cjExpr.GetTy().getOrThrow().IsString()) {
+        if (TyOf(cjExpr).IsString()) {
             if (let Some(call) <- CreateCangjieStringToJavaCall(
                 CreateGetJniEnvCall(Some(curFile)).getOrThrow(), cjExpr)) {
                 return Some(call)
@@ -268,11 +252,8 @@ extend InteropLibBridge {
     }
 
     public func FindAsJObjectDecl(): Option<FuncDecl> {
-        let entityDecl = GetJavaEntityDecl()
-        if (let None <- entityDecl) {
-            return None
-        }
-        for (decl in entityDecl.getOrThrow().GetMemberDecls()) {
+        let entityDecl = GetJavaEntityDecl() ?? return None
+        for (decl in entityDecl.GetMemberDecls()) {
             if (decl.identifier.Val() == "asJObject") {
                 return decl as FuncDecl
             }
@@ -281,11 +262,8 @@ extend InteropLibBridge {
     }
 
     public func FindAsJValueDecl(): Option<FuncDecl> {
-        let entityDecl = GetJavaEntityDecl()
-        if (let None <- entityDecl) {
-            return None
-        }
-        for (decl in entityDecl.getOrThrow().GetMemberDecls()) {
+        let entityDecl = GetJavaEntityDecl() ?? return None
+        for (decl in entityDecl.GetMemberDecls()) {
             if (decl.identifier.Val() == "asJValue") {
                 return decl as FuncDecl
             }
@@ -294,35 +272,24 @@ extend InteropLibBridge {
     }
 
     public func CreateAsJvalueCall(javaEntity: Expr): Option<CallExpr> {
-        let asJValue = FindAsJValueDecl()
-        if (let None <- asJValue) {
-            return None
-        }
-        return Some(CreateMemberCall(javaEntity, asJValue.getOrThrow()))
+        let asJValue = FindAsJValueDecl() ?? return None
+        return Some(CreateMemberCall(javaEntity, asJValue))
     }
 
     public func CreateAsJniJobjectCall(javaEntity: Expr): Option<CallExpr> {
-        let asJObject = FindAsJObjectDecl()
-        if (let None <- asJObject) {
-            return None
-        }
-        return Some(CreateMemberCall(javaEntity, asJObject.getOrThrow()))
+        let asJObject = FindAsJObjectDecl() ?? return None
+        return Some(CreateMemberCall(javaEntity, asJObject))
     }
 
     public func CreateBitCastExpr(expr: Expr, resultTy: Ty, valueTy: Ty, curFile: File): Option<CallExpr> {
-        let bitCastDecl = importManager.GetCoreDecl<FuncDecl>("bitCast")
-        if (let None <- bitCastDecl) {
-            return None
-        }
-        let fd = bitCastDecl.getOrThrow()
+        let fd = importManager.GetCoreDecl<FuncDecl>("bitCast") ?? return None
         let ref = WithinFile<RefExpr>(CreateRefExpr(fd), curFile)
         ref.instTys.add(valueTy)
         ref.instTys.add(resultTy)
         ref.typeArguments.add(CreateType(valueTy))
         ref.typeArguments.add(CreateType(resultTy))
-        ref.SetTy(typeManager.GetInstantiatedTy(fd.GetTy().getOrThrow(), GenerateTypeMapping(fd, ref.instTys)))
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(expr))
+        ref.SetTy(typeManager.GetInstantiatedTy(TyOf(fd), GenerateTypeMapping(fd, ref.instTys)))
+        let args = ArrayList<FuncArg>([CreateFuncArg(expr)])
         let call = CreateCallExpr(ref, args, Some(fd), Some(resultTy), CallKind.CALL_INTRINSIC_FUNCTION)
         call.curFile = Some(curFile)
         return Some(call)
@@ -330,11 +297,7 @@ extend InteropLibBridge {
 
     public func CreateJValueExpr(expr: Expr): Option<Expr> {
         let curFile = expr.curFile
-        let ty = expr.GetTy()
-        if (let None <- ty) {
-            return None
-        }
-        let valueTy = ty.getOrThrow()
+        let valueTy = expr.GetTy() ?? return None
         if (valueTy.IsPrimitive()) {
             match (valueTy.kind) {
                 case TypeKind.TYPE_BOOLEAN =>
@@ -390,11 +353,8 @@ extend InteropLibBridge {
     }
 
     public func CreateJObjectExpr(cjExpr: Expr): Option<Expr> {
-        let entityExpr = WrapJavaEntity(cjExpr)
-        if (let None <- entityExpr) {
-            return None
-        }
-        if (let Some(call) <- CreateAsJniJobjectCall(entityExpr.getOrThrow())) {
+        let entityExpr = WrapJavaEntity(cjExpr) ?? return None
+        if (let Some(call) <- CreateAsJniJobjectCall(entityExpr)) {
             return Some((call as Expr).getOrThrow())
         }
         return None
@@ -426,22 +386,17 @@ extend InteropLibBridge {
     }
 
     public func CreateCangjieStringToJavaCall(env: Expr, string: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(string))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(string)])
         return CreateCall(GetCangjieStringToJava(), string.curFile, args: args)
     }
 
     public func CreateJavaStringToCangjieCall(env: Expr, jstring: Expr): Option<CallExpr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(env))
-        args.add(CreateFuncArg(jstring))
+        let args = ArrayList<FuncArg>([CreateFuncArg(env), CreateFuncArg(jstring)])
         return CreateCall(GetJavaStringToCangjie(), jstring.curFile, args: args)
     }
 
     public func CreateEnsureNotNullCall(entity: Expr): Option<Expr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(entity))
+        let args = ArrayList<FuncArg>([CreateFuncArg(entity)])
         if (let Some(call) <- CreateCall(GetEnsureNotNullDecl(), entity.curFile, args: args)) {
             return Some(call)
         }
@@ -449,8 +404,7 @@ extend InteropLibBridge {
     }
 
     public func CreateGetJavaEntityOrNullCall(entity: Expr): Option<Expr> {
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(entity))
+        let args = ArrayList<FuncArg>([CreateFuncArg(entity)])
         if (let Some(call) <- CreateCall(GetGetJavaEntityOrNullDecl(), entity.curFile, args: args)) {
             return Some(call)
         }
@@ -459,7 +413,7 @@ extend InteropLibBridge {
 
     public func SelectEntityUnwrapperByTypeKind(_: TypeKind, ty: Ty,
         entity: Expr, mirror: ClassLikeDecl): Expr {
-        let clonedEntity = (ASTCloner.Clone(entity) as Expr).getOrThrow()
+        let clonedEntity = CloneExpr(entity)
         clonedEntity.curFile = entity.curFile
         return CreateMatchWithTypeCast(
             UnwrapJavaEntity(clonedEntity, ty, mirror).getOrThrow(), ty).getOrThrow()
@@ -510,7 +464,7 @@ extend InteropLibBridge {
         CJC_ASSERT(IsImplReferenceWrapper(classDecl))
         let ctor = GetJavaImplWrappingConstructor(classDecl)
         let entityVar = WithinFile<VarDecl>(CreateTmpVarDecl(None, Some(entity)), entity.curFile)
-        entityVar.SetTy(entity.GetTy().getOrThrow())
+        entityVar.SetTy(TyOf(entity))
         let receiver = WithinFile<RefExpr>(CreateRefExpr(entityVar), entity.curFile)
         let registryEntity = WithinFile<RefExpr>(CreateRefExpr(entityVar), entity.curFile)
         let args = ArrayList<FuncArg>([CreateFuncArg(receiver),
@@ -546,11 +500,10 @@ extend InteropLibBridge {
         } else {
             typeManager.GetPointerTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
         }
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(entity))
+        let args = ArrayList<FuncArg>([CreateFuncArg(entity)])
         let fdRef = WithinFile<RefExpr>(CreateRefExpr(funcDecl.getOrThrow()), entity.curFile)
         fdRef.instTys.add(actualEntityTy)
-        fdRef.SetTy(typeManager.GetInstantiatedTy(funcDecl.getOrThrow().GetTy().getOrThrow(),
+        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(funcDecl.getOrThrow()),
             GenerateTypeMapping(funcDecl.getOrThrow(), fdRef.instTys)))
         let callExpr = CreateCallExpr(fdRef, args, funcDecl, actualEntityTy, CallKind.CALL_DECLARED_FUNCTION)
         callExpr.curFile = entity.curFile

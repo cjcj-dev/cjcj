@@ -48,16 +48,14 @@ public func InsertMethodStub(fd: FuncDecl, importManager: SemaImportManager, typ
     CJC_ASSERT(fd.funcBody.isSome())
     let argTy = GetStringDecl(importManager).GetTy().getOrThrow()
     let arg = CreateLitConstExpr(LitConstKind.STRING, "It's compiler generated stub.", argTy)
-    let args = ArrayList<Expr>()
-    args.add(arg)
+    let args = ArrayList<Expr>([arg])
 
     // C++ caches this lookup in a function-local static. Cangjie has no equivalent construct;
     // repeated core-declaration lookup returns the same declaration during one compilation.
     let exception = GetExceptionDecl(importManager)
     let throwExpr = CreateThrowException(exception, args, fd.curFile.getOrThrow(), typeManager)
 
-    let nodes = ArrayList<Node>()
-    nodes.add(throwExpr)
+    let nodes = ArrayList<Node>([throwExpr])
     fd.funcBody.getOrThrow().body = CreateBlock(nodes)
 }
 
