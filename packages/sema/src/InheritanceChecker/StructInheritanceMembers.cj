@@ -171,6 +171,9 @@ extend StructInheritanceChecker {
         if (let Some(currentPkg) <- curFile.curPackage) {
             RemoveInvisibleMember(members, currentPkg.fullPackageName)
         }
+        if (baseTy.IsClass()) {
+            RemoveInapplicableAncestorMembers(typeManager, members, baseTy)
+        }
         if (ignoreExtends) {
             return members
         }
@@ -179,6 +182,9 @@ extend StructInheritanceChecker {
                 continue
             }
             if (!importManager.IsExtendAccessible(curFile, extendDecl, None)) {
+                continue
+            }
+            if (IsInapplicableExtension(typeManager, extendDecl, baseTy)) {
                 continue
             }
             CheckMembersWithInheritedDecls(extendDecl)

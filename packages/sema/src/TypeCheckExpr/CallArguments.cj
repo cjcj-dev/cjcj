@@ -260,6 +260,11 @@ extend TypeChecker {
             return false
         }
         if (let Some(baseRef) <- (baseExpr as RefExpr)) {
+            // A package qualifier is not a variable; the accessed member was checked above.
+            if (let Some(baseTarget) <- GetRealTarget(baseExpr.GetTarget()) &&
+                baseTarget.astKind == ASTKind.PACKAGE_DECL) {
+                return meetConstraints
+            }
             return ChkInoutRefExpr(baseRef, isBase: true) && meetConstraints
         }
         if (let Some(baseMember) <- (baseExpr as MemberAccess)) {
@@ -268,7 +273,7 @@ extend TypeChecker {
                     return ChkInoutMemberAccess(baseMember) && meetConstraints
                 }
             }
-            return false
+            return meetConstraints
         }
         if (let Some(diagValue5) <- impl.diag) {
             let builder5 = diagValue5.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,

@@ -51,10 +51,9 @@ extend TypeChecker {
         }
         let target = typeNode.GetTarget().getOrThrow()
         if (target.astKind != ASTKind.TYPE_ALIAS_DECL) {
-            for (ty in typeNode.GetTy().getOrThrow().typeArgs) {
-                if (let Some(genericTy) <- (ty as GenericsTy)) {
-                    typeMapping.Put(genericTy, ty)
-                }
+            // Parameters nested in arguments, as in `Box<Array<X>>`, must also survive the next alias substitution.
+            for (genericTy in GetAllGenericTys(typeNode.GetTy().getOrThrow())) {
+                typeMapping.Put(genericTy, genericTy)
             }
             return typeMapping
         }
@@ -162,6 +161,16 @@ extend TypeChecker {
     }
 
 
+    // Omitted alias arguments are inference placeholders; explicitly supplied outer type variables stay as written.
+    private func MarkOmittedAliasArguments(reference: NameReferenceExpr): Unit {
+        for (arg in reference.typeArguments) {
+            let ty = arg.GetTy() ?? continue
+            if (Ty.IsTyCorrect(ty)) {
+                arg.SetTy(impl.typeManager.SubstituteTypeAliasInTy(ty, needSubstituteGeneric: true))
+            }
+        }
+    }
+
     private func HandleAlias(expr: Expr, targets: ArrayList<Decl>): Unit {
         var idx: Int64 = 0
         while (idx < targets.size) {
@@ -176,6 +185,9 @@ extend TypeChecker {
                                 if (!wasEmpty || HasSyntaxTypeArguments(innerType)) {
                                     let typeMapping = GenerateTypeMappingForTypeAliasUse(aliasDecl, reference)
                                     SubstituteTypeArguments(innerTypeAliasTarget, reference.typeArguments, typeMapping)
+                                    if (wasEmpty && aliasDecl.generic.isSome() && !typeMapping.IsEmpty()) {
+                                        MarkOmittedAliasArguments(reference)
+                                    }
                                 }
                                 let _ = UpdateInstTysWithTypeArgs(reference)
                                 if (wasEmpty && reference.HasNonEmptyTypeArguments()) {
