@@ -6,21 +6,13 @@ import cjcj::sema.*
 import cjcj::sema.Desugar.*
 
 internal func GetChildBinaryExpr(child: Expr): Option<BinaryExpr> {
-    if (let Some(binary) <- (child as BinaryExpr)) {
-        if (let None <- binary.desugarExpr) {
-            return Some(binary)
-        }
+    let binary = match (child) {
+        case binary: BinaryExpr => Some(binary)
+        case parenExpr: ParenExpr => parenExpr.expr.flatMap({ innerExpr => innerExpr as BinaryExpr })
+        case _ => None<BinaryExpr>
     }
-    if (let Some(parenExpr) <- (child as ParenExpr)) {
-        if (let Some(innerExpr) <- parenExpr.expr) {
-            if (let Some(innerBinary) <- (innerExpr as BinaryExpr)) {
-                if (let None <- innerBinary.desugarExpr) {
-                    return Some(innerBinary)
-                }
-            }
-        }
-    }
-    return None
+    let candidate = binary ?? return None
+    return if (candidate.desugarExpr.isNone()) { Some(candidate) } else { None }
 }
 
 internal func HasInvalidChild(be: BinaryExpr): Bool {
@@ -47,9 +39,7 @@ internal func HasInvalidChild(be: BinaryExpr): Bool {
             }
         }
         let children = current.Children()
-        var idx = children.size
-        while (idx > 0) {
-            idx--
+        for (idx in (children.size - 1)..=0 : -1) {
             stack.add(children[idx])
         }
     }
@@ -122,9 +112,7 @@ internal func SynBinaryLeafs(typeManager: TypeManager, be: BinaryExpr,
         }
         if (!skipChildren) {
             let children = current.Children()
-            var idx = children.size
-            while (idx > 0) {
-                idx--
+            for (idx in (children.size - 1)..=0 : -1) {
                 stack.add(children[idx])
             }
         }

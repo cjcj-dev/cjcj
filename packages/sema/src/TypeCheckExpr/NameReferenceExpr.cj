@@ -94,7 +94,7 @@ func GetUpperBoundTargetsWithGivenKind(allTargets: ArrayList<(Ty, ArrayList<Decl
 func IsCloserToImpl(source: Decl, target: Decl): Bool {
     let updateAbstract = source.TestAttr(Attribute.ABSTRACT) && !target.TestAttr(Attribute.ABSTRACT)
     let updateNonInterface = !source.TestAttr(Attribute.ABSTRACT) && !target.TestAttr(Attribute.ABSTRACT) &&
-        target.outerDecl.isSome() && target.outerDecl.getOrThrow().astKind != ASTKind.INTERFACE_DECL
+        (target.outerDecl.map({ outerDecl => outerDecl.astKind != ASTKind.INTERFACE_DECL }) ?? false)
     return updateAbstract || updateNonInterface
 }
 

@@ -93,12 +93,11 @@ extend TypeCheckerImpl {
         fd: FuncDecl,
         decl: Decl
     ): Unit {
-        if (fd.outerDecl.isNone() || decl.outerDecl.isNone() || !IsDeclaredFuncOrProp(decl) ||
-            decl.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.STATIC)) {
+        let fdOuterDecl = fd.outerDecl ?? return ()
+        let declOuterDecl = decl.outerDecl ?? return ()
+        if (!IsDeclaredFuncOrProp(decl) || decl.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.STATIC)) {
             return
         }
-        let fdOuterDecl = fd.outerDecl.getOrThrow()
-        let declOuterDecl = decl.outerDecl.getOrThrow()
         let inOpenClassCtor = fdOuterDecl.astKind == ASTKind.CLASS_DECL &&
             fd.TestAttr(Attribute.CONSTRUCTOR) &&
             fdOuterDecl.TestAnyAttr(Attribute.OPEN, Attribute.ABSTRACT)
@@ -129,8 +128,8 @@ extend TypeCheckerImpl {
             (let Some(funcSymbol) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, ma.scopeName))) {
             let isThisOrSuper = re.GetTy().isSome() && (re.isThis || re.isSuper)
             if (re.isThis) {
-                let accessStructLeftValue = ma.TestAttr(Attribute.LEFT_VALUE) && re.GetTy().isSome() &&
-                    re.GetTy().getOrThrow().IsStruct()
+                let accessStructLeftValue = ma.TestAttr(Attribute.LEFT_VALUE) &&
+                    (re.GetTy().map({ ty => ty.IsStruct() }) ?? false)
                 CheckImmutableFuncAccessMutableFunc(ma.begin, funcSymbol.node.getOrThrow(), target,
                     accessStructLeftValue)
             }

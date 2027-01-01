@@ -79,24 +79,15 @@ private func GetArrayTypeByInterface(typeManager: TypeManager, arrayStruct: Opti
     return arrTys.values[0]
 }
 
+// The array type written in the (already synthesized) type node of `arrayExpr`.
+private func DeclaredArrayTy(arrayExpr: ArrayExpr): ArrayTy {
+    return (arrayExpr.typeNode.getOrThrow().GetTy().getOrThrow() as ArrayTy).getOrThrow()
+}
+
 private func IgnoreEmptyIntersection(baseArgs: ArrayList<Type>): Unit {
-    var idx: Int64 = 0
-    while (idx < baseArgs.size) {
-        let isEmpty = if (let Some(argTy) <- baseArgs[idx].GetTy()) {
-            if (let Some(intersectionTy) <- (argTy as IntersectionTy)) {
-                intersectionTy.tys.isEmpty()
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-        if (isEmpty) {
-            baseArgs.remove(at: idx)
-        } else {
-            idx++
-        }
-    }
+    baseArgs.removeIf({ arg =>
+        arg.GetTy().flatMap({ ty => ty as IntersectionTy }).map({ ty => ty.tys.isEmpty() }) ?? false
+    })
 }
 
 private func DesugarPointerCall(typeManager: TypeManager, ctx: Option<ASTContext>, ce: CallExpr,
@@ -288,11 +279,8 @@ public func ChkArrayArgs(arrayExpr: ArrayExpr,
 }
 
 public func AddArrayLitConstructor(arrayLit: ArrayLit): Unit {
-    let decl = Ty.GetDeclPtrOfTy(arrayLit.GetTy())
-    if (let None <- decl) {
-        return
-    }
-    for (member in decl.getOrThrow().GetMemberDeclPtrs()) {
+    let decl = Ty.GetDeclPtrOfTy(arrayLit.GetTy()) ?? return ()
+    for (member in decl.GetMemberDeclPtrs()) {
         if (let Some(funcDecl) <- (member as FuncDecl)) {
             if (!IsInstanceConstructor(funcDecl)) {
                 continue
@@ -476,7 +464,7 @@ public func ChkSizedArrayElement(typeManager: TypeManager, elemTargetTy: Ty, arr
 // C++ src/Sema/TypeCheckBuiltinExpr.cpp:194-241 TypeCheckerImpl::ChkSizedArrayWithoutElemTy.
 public func ChkSizedArrayWithoutElemTy(typeManager: TypeManager, target: Ty, arrayExpr: ArrayExpr,
     checker: CallArgChecker, argSynthesizer: (FuncArg) -> Ty, diag: BasicDiagnosticEngine): Bool {
-    let arrayTy = (arrayExpr.typeNode.getOrThrow().GetTy().getOrThrow() as ArrayTy).getOrThrow()
+    let arrayTy = DeclaredArrayTy(arrayExpr)
     let sizeTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
     let isArgLambda = arrayExpr.args[1].name.Empty()
     if (!isArgLambda) {
@@ -520,7 +508,7 @@ public func ChkSizedArrayWithoutElemTy(typeManager: TypeManager, target: Ty, arr
 public func ChkSizedArrayExpr(typeManager: TypeManager, target: Ty, arrayExpr: ArrayExpr,
     importManager: SemaImportManager, checker: CallArgChecker, argSynthesizer: (FuncArg) -> Ty,
     declSynthesizer: CallDeclSynthesizer, diag: BasicDiagnosticEngine): Bool {
-    let arrayTy = (arrayExpr.typeNode.getOrThrow().GetTy().getOrThrow() as ArrayTy).getOrThrow()
+    let arrayTy = DeclaredArrayTy(arrayExpr)
     let sizeTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
     if (!checker(sizeTy, arrayExpr.args[0])) {
         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_size_type_error, arrayExpr.args[0]).Emit()
@@ -548,7 +536,7 @@ public func ChkSingeArgArrayWithoutElemTy(typeManager: TypeManager, target: Ty, 
     importManager: SemaImportManager, argSynthesizer: (FuncArg) -> Ty,
     declSynthesizer: CallDeclSynthesizer, diag: BasicDiagnosticEngine): Bool {
     let collectionDecl = importManager.GetCoreDecl<InterfaceDecl>("Collection").getOrThrow()
-    let arrayTy = (arrayExpr.typeNode.getOrThrow().GetTy().getOrThrow() as ArrayTy).getOrThrow()
+    let arrayTy = DeclaredArrayTy(arrayExpr)
     let exprTy = argSynthesizer(arrayExpr.args[0])
     if (!Ty.IsTyCorrect(exprTy)) {
         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_single_element_type_error, arrayExpr.args[0]).Emit()
@@ -577,7 +565,7 @@ public func ChkSingeArgArrayExpr(typeManager: TypeManager, target: Ty, arrayExpr
     } else {
         return false
     }
-    let arrayTy = (arrayExpr.typeNode.getOrThrow().GetTy().getOrThrow() as ArrayTy).getOrThrow()
+    let arrayTy = DeclaredArrayTy(arrayExpr)
     if (arrayTy.typeArgs[0].IsInvalid()) {
         return ChkSingeArgArrayWithoutElemTy(typeManager, target, arrayExpr, importManager,
             argSynthesizer, declSynthesizer, diag)
@@ -613,12 +601,13 @@ public func ChkArrayExpr(typeManager: TypeManager, target: Ty, arrayExpr: ArrayE
     }
     let typeNode = arrayExpr.typeNode.getOrThrow()
     typeNode.SetTy(typeSynthesizer(typeNode))
-    if (!typeNode.GetTy().getOrThrow().IsArray()) {
+    let nodeTy = typeNode.GetTy().getOrThrow()
+    if (!nodeTy.IsArray()) {
         arrayExpr.SetTy(TypeManager.GetNonNullTy(arrayExpr.GetTy() ?? TypeManager.GetInvalidTy()))
         return false
     }
-    arrayExpr.SetTy(typeNode.GetTy().getOrThrow())
-    let arrayTy = (typeNode.GetTy().getOrThrow() as ArrayTy).getOrThrow()
+    arrayExpr.SetTy(nodeTy)
+    let arrayTy = (nodeTy as ArrayTy).getOrThrow()
     var ret = true
     if (arrayExpr.args.isEmpty()) {
         if (!arrayTy.typeArgs[0].IsInvalid()) {
@@ -650,11 +639,12 @@ public func SynArrayExpr(typeManager: TypeManager, arrayExpr: ArrayExpr,
     diag: BasicDiagnosticEngine): Ty {
     let typeNode = arrayExpr.typeNode.getOrThrow()
     typeNode.SetTy(typeSynthesizer(typeNode))
-    if (!typeNode.GetTy().getOrThrow().IsArray()) {
+    let nodeTy = typeNode.GetTy().getOrThrow()
+    if (!nodeTy.IsArray()) {
         return InvalidExprTy(arrayExpr)
     }
-    arrayExpr.SetTy(typeNode.GetTy().getOrThrow())
-    let arrayTy = (typeNode.GetTy().getOrThrow() as ArrayTy).getOrThrow()
+    arrayExpr.SetTy(nodeTy)
+    let arrayTy = (nodeTy as ArrayTy).getOrThrow()
     var checkRet = true
     if (arrayExpr.args.isEmpty()) {
         if (arrayTy.typeArgs[0].IsInvalid()) {

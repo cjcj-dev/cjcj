@@ -44,17 +44,7 @@ private func ChkExpoExprExponent(typeManager: TypeManager, exponent: Expr, exTys
         if (CanSkipDiag(exponent)) {
             let _ = SynBinaryOperand(typeManager, exponent, synthesizer)
         } else {
-            var tgtTyStr = ""
-            if (exTys.size == 1) {
-                tgtTyStr = exTys[0].String()
-            } else {
-                var idx2: Int64 = 0
-                while (idx2 < exTys.size - 1) {
-                    tgtTyStr += exTys[idx2].String() + "' or '"
-                    idx2++
-                }
-                tgtTyStr += exTys[exTys.size - 1].String()
-            }
+            let tgtTyStr = String.join(exTys.toArray().map({ ty => ty.String() }), delimiter: "' or '")
             if (let Some(diagValue2) <- diag) {
                 DiagMismatchedTypesWithFoundTy(diagValue2, exponent, tgtTyStr,
                     Ty.ToString(exponent.GetTy()), note: "the type of the right operand must be " +
