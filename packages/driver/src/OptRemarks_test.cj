@@ -11,7 +11,7 @@ import std.unittest.testmacro.*
 @Test
 class DriverOptRemarksTest {
     private func compile(root: String, flags: Array<String>): Unit {
-        let sdk = getVariable("CANGJIE_HOME").getOrThrow()
+        let sdk = getVariable("CANGJIE_HOME") ?? throw Exception("CANGJIE_HOME is required for compilation")
         let args = ["cjc", "-O2", "--emit-chir=opt", root + "/test.cj", "-o", root + "/output.chir"]
         try (diag = DiagnosticEngine()) {
             let driver = Driver(args.concat(flags), diag, executableName: sdk + "/bin/cjc")

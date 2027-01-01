@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "option"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler Option module scaffold"
+  description = "Command-line options for the self-hosted Cangjie compiler"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

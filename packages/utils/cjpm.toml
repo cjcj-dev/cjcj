@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "utils"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler Utils module scaffold"
+  description = "Shared utilities for the self-hosted Cangjie compiler"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

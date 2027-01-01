@@ -59,7 +59,7 @@ class DiffOptDriverTest {
             let _ = WithDiffVariant { diag =>
                 diagnostics.add(diag)
                 // Driver.ExecuteCompilation owns its session in the same way.
-                try (session = TempFileManager.Open(DriverOptions(), false).getOrThrow()) {
+                try (session = TempFileManager.Open(DriverOptions(), false) ?? throw Exception("Cannot open session")) {
                     sessions.add(session)
                     throw Exception("compile failed")
                 }

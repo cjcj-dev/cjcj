@@ -117,7 +117,8 @@ class WindowsEntryTest {
             @Expect(GetApplicationPath("", env).isNone(), true)
             @Expect(GetApplicationPath("bad\0.exe", env).isNone(), true)
             // Direct raw invocation remains rooted at its own real entry.
-            let raw = GetApplicationPath(FileUtil.JoinPath(retained, "cjc.exe"), env).getOrThrow()
+            let raw = GetApplicationPath(FileUtil.JoinPath(retained, "cjc.exe"), env) ??
+                throw Exception("Cannot resolve retained compiler entry")
             @Expect(raw.contains("libexec"), true)
         } finally {
             @Expect(FileUtil.RemoveDirectoryRecursively(root), true)

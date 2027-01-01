@@ -7,7 +7,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 private func OpenSession(options: GlobalOptions): TempFileManager {
-    return TempFileManager.Open(options, false).getOrThrow()
+    return TempFileManager.Open(options, false) ?? throw Exception("Cannot open temporary file session")
 }
 
 private func WriteTemp(session: TempFileManager, name: String): String {

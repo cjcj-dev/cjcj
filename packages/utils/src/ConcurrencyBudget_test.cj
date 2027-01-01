@@ -18,7 +18,7 @@ import std.unittest.testmacro.*
 @Test
 func windowsJobserverAuth(): Unit {
     for (name in ["gmake_semaphore_123", "Local\\cargo-42", "Global\\make,worker", "123"]) {
-        @Expect(ParseWindowsSemaphoreAuth(name).getOrThrow(), name)
+        @Expect(ParseWindowsSemaphoreAuth(name), Some(name))
     }
     for (auth in ["", "-2,-2", "-name", "3,-1", "3,4", "0,0", "fifo:", "fifo:/tmp/jobs", "a b", "a\0b"]) {
         @Expect(ParseWindowsSemaphoreAuth(auth).isNone())
@@ -27,9 +27,9 @@ func windowsJobserverAuth(): Unit {
     @Expect(IsJobserverAuthDisabled("3,-1"))
     @Expect(!IsJobserverAuthDisabled("fifo:/tmp/,-1"))
     @Expect(FindJobserverAuth("-j8").isNone())
-    @Expect(FindJobserverAuth("--jobserver-fds=3,4\t--jobserver-auth=make").getOrThrow(), "make")
-    @Expect(FindJobserverAuth("--jobserver-auth=make --jobserver-fds=-2,-2").getOrThrow(), "-2,-2")
-    @Expect(FindJobserverAuth("--jobserver-auth=make --jobserver-auth=").getOrThrow(), "")
+    @Expect(FindJobserverAuth("--jobserver-fds=3,4\t--jobserver-auth=make"), Some("make"))
+    @Expect(FindJobserverAuth("--jobserver-auth=make --jobserver-fds=-2,-2"), Some("-2,-2"))
+    @Expect(FindJobserverAuth("--jobserver-auth=make --jobserver-auth="), Some(""))
 }
 
 @When[os != "Windows"]
@@ -135,7 +135,7 @@ class ConcurrencyBudgetTest {
         @Expect(budget.GetParallelism(2, 8), if (mode == "inherited") { 8 } else { 2 })
 
         // The test FIFO is empty and the test semaphore has one extra permit.
-        let first = budget.TryAcquire().getOrThrow()
+        let first = budget.TryAcquire() ?? throw Exception("Expected an initial jobserver permit")
         let second = budget.TryAcquire()
         let third = budget.TryAcquire()
         @Expect(second.isSome(), mode != "inherited" || inheritedExtraToken)

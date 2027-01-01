@@ -13,9 +13,9 @@ public func DynamicCast<T>(value: Any): Option<T> {
 }
 
 public func StaticCast<T>(value: Any): T {
-    return (value as T).getOrThrow()
+    return (value as T) ?? throw NoneValueException("Invalid static cast")
 }
 
 public func RawStaticCast<T>(value: Any): T {
-    return (value as T).getOrThrow()
+    return StaticCast<T>(value)
 }

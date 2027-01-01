@@ -60,7 +60,7 @@ class InProcessSingleSourceTest {
             removeVariable(key)
             let input = root + "/hello.cj"
             File.writeTo(input, "main() { println(\"hello\") }\n".toArray())
-            let sdk = getVariable("CANGJIE_HOME").getOrThrow()
+            let sdk = getVariable("CANGJIE_HOME") ?? throw Exception("CANGJIE_HOME is required for compilation")
             for (level in ["-O0", "-O1"]) {
                 for (explicitApc in [false, true]) {
                     let args = ["cjc", level, input, "-o", root + "/hello"]
@@ -139,7 +139,7 @@ class InProcessGateTest {
             let driverOpts = driver.driverOptions
             driverOpts.host = HostTripleInfo()
             driverOpts.target = HostTripleInfo()
-            driverOpts.cangjieHome = getVariable("CANGJIE_HOME").getOrThrow()
+            driverOpts.cangjieHome = getVariable("CANGJIE_HOME") ?? throw Exception("Missing CANGJIE_HOME")
             driverOpts.executablePath = driverOpts.cangjieHome + "/bin/cjc"
             driverOpts.srcFiles.add(input)
             driverOpts.output = root + "/result.a"
@@ -481,11 +481,11 @@ class InProcessGateTest {
         let manager = TempFileManager.Instance()
         try {
             @Assert(manager.Init(opts, false))
-            let single = opts.PlanFinalizedBitcode("first", 1).getOrThrow()
+            let single = opts.PlanFinalizedBitcode("first", 1) ?? throw Exception("Expected single-module plan")
             @Expect(single.size, 1)
             @Expect(FileUtil.GetFileName(single[0]), "first" + TempFileKindSuffix(TempFileKind.T_OBJ, opts))
             opts.PublishFinalizedBitcode(0, true)
-            let split = opts.PlanFinalizedBitcode("second", 3).getOrThrow()
+            let split = opts.PlanFinalizedBitcode("second", 3) ?? throw Exception("Expected split-module plan")
             @Expect(opts.frontendOutputFiles.size, 4)
             @Expect(published.size, 1)
             for (i in 0..split.size) {
@@ -682,8 +682,8 @@ class InProcessGateTest {
             driver1.driverOptions.compilationCachedPath = cacheDir
             let hFailed = CGUContentHash(0xdeadbeefu64, 0x11112222u64)
             let frontendOpts1 = DriverFrontendOptions(driver1)
-            frontendOpts1.pendingCGUReady.getOrThrow()(
-                CGUPendingEntry(dirA + "/0-mod.bc", "pkgA", 0, 1, Some(hFailed)))
+            let ready = frontendOpts1.pendingCGUReady ?? throw Exception("Missing pending CGU callback")
+            ready(CGUPendingEntry(dirA + "/0-mod.bc", "pkgA", 0, 1, Some(hFailed)))
             @Expect(driver1.pendingCGUObjects.size, 1)
             // Cache directory must contain ZERO pending files after aborted build 1.
             @Expect(exists(cacheDir + "/__pending_cgu_batch__.cguPending"), false)
@@ -744,10 +744,11 @@ class InProcessGateTest {
                 File.readFrom(objA))
             @Expect(File.readFrom(CGUObjectCachePath(driver3.driverOptions, "pkgB", 0, hB)),
                 File.readFrom(objB))
-            @Expect(CGUObjectManifest.Read(CGUObjectManifestPath(driver3.driverOptions, "pkgA")).getOrThrow().Get(0),
-                Some(hA))
-            @Expect(CGUObjectManifest.Read(CGUObjectManifestPath(driver3.driverOptions, "pkgB")).getOrThrow().Get(0),
-                Some(hB))
+            for ((pkg, hash) in [("pkgA", hA), ("pkgB", hB)]) {
+                let path = CGUObjectManifestPath(driver3.driverOptions, pkg)
+                let manifest = CGUObjectManifest.Read(path) ?? throw Exception("Cannot read manifest: ${path}")
+                @Expect(manifest.Get(0), Some(hash))
+            }
         } finally {
             let _ = removeIfExists(root, recursive: true)
         }
@@ -782,7 +783,8 @@ class InProcessGateTest {
             let target = root + "/pkg.cachedast"
             func staged(content: String): Driver {
                 let driver = Driver([], DiagnosticEngine())
-                driver.pendingCachedAstStagePath = CreateCacheStagingFile(target).getOrThrow()
+                driver.pendingCachedAstStagePath = CreateCacheStagingFile(target) ??
+                    throw Exception("Cannot stage cached AST: ${target}")
                 driver.pendingCachedAstFinalPath = target
                 File.writeTo(driver.pendingCachedAstStagePath, content.toArray())
                 return driver

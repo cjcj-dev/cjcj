@@ -43,7 +43,7 @@ public class TaskResult<T> {
         if (let Some(e) <- failure) {
             throw e
         }
-        let result = value.getOrThrow()
+        let result = value ?? throw NoneValueException("Task result already consumed")
         value = None
         return result
     }

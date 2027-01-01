@@ -474,7 +474,7 @@ class FileUtilTest {
                 let other = FileUtilFixture()
                 other.cleanup()
             } else {
-                let sync = getVariable("FILEUTIL_ISOLATION_SYNC").getOrThrow()
+                let sync = getVariable("FILEUTIL_ISOLATION_SYNC") ?? throw Exception("Missing isolation sync path")
                 @Assert(role == "A" || role == "B", true)
                 if (role == "A") {
                     fixtureSignal(sync, "waiting")

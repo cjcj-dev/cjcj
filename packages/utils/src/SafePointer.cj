@@ -37,10 +37,7 @@ public class Ptr<T> {
     }
 
     public func getOrThrow(): T {
-        if (let Some(value) <- ptr) {
-            return value
-        }
-        throw NullPointerException()
+        return ptr ?? throw NullPointerException()
     }
 
     public func isNull(): Bool {
@@ -73,7 +70,7 @@ public class OwnedPtr<T> {
     }
 
     public func getOrThrow(): T {
-        return get().getOrThrow()
+        return origin ?? throw NullPointerException()
     }
 
     public func reset(value!: Option<T> = None): Unit {
