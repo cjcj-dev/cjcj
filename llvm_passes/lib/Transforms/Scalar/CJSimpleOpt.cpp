@@ -382,8 +382,8 @@ struct MutexLockLower {
       return F;
     F->setLinkage(GlobalValue::InternalLinkage);
     F->addFnAttr(Attribute::AlwaysInline);
-    if (NativeAddress)
-      F->setGC("cangjie");
+    // Both stubs read the reserved TLS register, even before inlining.
+    F->setGC("cangjie");
 
     // Create function body.
     BasicBlock *BB0 = BasicBlock::Create(F->getContext(), "entry", F);
@@ -449,9 +449,11 @@ struct MutexLockLower {
   bool optCJMutexLock() {
     if (!F->hasCangjieGC() || CJTsanSupport)
       return false;
-    // Only these targets select llvm.cj.get.thread.id.
+    // The mutex fields and the TLS loads use the 64-bit runtime layout.
     const Triple &TT = F->getParent()->getTargetTriple();
-    if (TT.getArch() != Triple::x86_64 && !TT.isAArch64())
+    const DataLayout &DL = F->getDataLayout();
+    if ((TT.getArch() != Triple::x86_64 && !TT.isAArch64(64)) || TT.isX32() ||
+        DL.getPointerSize() != 8 || DL.getPointerSize(1) != 8)
       return false;
 
     SetVector<CallBase *> CallBases;
@@ -461,7 +463,10 @@ struct MutexLockLower {
       if (!CB || !CB->getCalledFunction())
         continue;
       StringRef Name = CB->getCalledFunction()->getName();
-      if (Name == "CJ_MCC_MutexLock")
+      if (Name == "CJ_MCC_MutexLock" && CB->getType()->isVoidTy() &&
+          CB->arg_size() == 1 && !CB->getFunctionType()->isVarArg() &&
+          CB->getCallingConv() == CallingConv::C &&
+          CB->getArgOperand(0)->getType() == PointerType::get(F->getContext(), 1))
         CallBases.insert(CB);
       // Match only the compiler's tied address operand, never arbitrary
       // UInt64 calls made by the freestanding runtime itself.
@@ -498,10 +503,9 @@ struct MutexLockLower {
         Type::getVoidTy(F->getContext()),
         {CallBases.front()->getArgOperand(0)->getType()}, false);
     Function *Stub = createMutexLockStub(FT, F->getParent());
-    for (auto *CB : CallBases) {
-      CallInst::Create(Stub, {CB->getArgOperand(0)}, "", CB->getIterator());
-      CB->eraseFromParent();
-    }
+    // Preserve invoke successors, operand bundles and call-site metadata.
+    for (auto *CB : CallBases)
+      CB->setCalledFunction(Stub);
     return true;
   }
 };
