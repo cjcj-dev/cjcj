@@ -1070,6 +1070,8 @@ public enum DiagKindRefactor {
     | sema_extern_conversion_in_const
     | sema_extern_member_type_arguments
     | sema_extern_subscript_multiple_indices
+    | sema_cfunc_type_cannot_be_generic
+    | driver_warning_linker_input_unused
 }
 
 public func DiagKindRefactorName(kind: DiagKindRefactor): String {
@@ -1081,6 +1083,7 @@ public func GetDiagnoseCategory(diagKind: DiagKindRefactor): DiagCategory {
         diagKind == DiagKindRefactor.sema_no_match_prop_accessor_for_call ||
         diagKind == DiagKindRefactor.sema_illegal_copy_type_usage ||
         diagKind == DiagKindRefactor.sema_cfunc_cannot_capture_generic ||
+        diagKind == DiagKindRefactor.sema_cfunc_type_cannot_be_generic ||
         diagKind == DiagKindRefactor.sema_inline_asm_requires_unsafe ||
         diagKind == DiagKindRefactor.sema_inline_asm_invalid_operand_type ||
         diagKind == DiagKindRefactor.sema_inline_asm_invalid_register ||

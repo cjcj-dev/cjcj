@@ -34,6 +34,7 @@ struct DriverMacroMessages {
     static const driver_warning_invalid_path = "Invalid path: '%s'.%s"
     static const driver_warning_unexpected_file_extension = "Not a .%s file: '%s' ('%s').%s"
     static const driver_warning_argument_unused = "the arg '%s' may be unused"
+    static const driver_warning_linker_input_unused = "'%s': linker input file unused because linking not done"
     static const driver_warning_path_close_to_length_limit = "the path length for %s is close to the system limit (%s characters). The compilation has a possibility to fail."
     static const driver_invalid_compile_target = "--compile-target only takes effect when --output-type=obj, this option will be ignored in other scenarios"
     static const driver_warning_unusable_static = "'--static' option is only effective when compiling executables."

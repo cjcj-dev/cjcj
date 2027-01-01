@@ -1072,6 +1072,8 @@ public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(SemaMessages.sema_extern_conversion_in_const),
     ErrorData(SemaMessages.sema_extern_member_type_arguments),
     ErrorData(SemaMessages.sema_extern_subscript_multiple_indices),
+    ErrorData(SemaMessages.sema_cfunc_type_cannot_be_generic),
+    ErrorData(DriverMacroMessages.driver_warning_linker_input_unused),
 ] })
 
 public let errorDataZh: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
@@ -2144,6 +2146,8 @@ public let errorDataZh: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(SemaMessagesZh.sema_extern_conversion_in_const),
     ErrorData(SemaMessagesZh.sema_extern_member_type_arguments),
     ErrorData(SemaMessagesZh.sema_extern_subscript_multiple_indices),
+    ErrorData(SemaMessagesZh.sema_cfunc_type_cannot_be_generic),
+    ErrorData(DriverMacroMessagesZh.driver_warning_linker_input_unused),
 ] })
 
 public func getErrorData(index: Int64): ErrorData {
@@ -3223,6 +3227,8 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_WARNING,
 ]
 
 public let rWarnGroups: Array<WarnGroup> = [
@@ -4295,6 +4301,8 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.DRIVER_ARG,
 ]
 
 public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
@@ -5367,8 +5375,10 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "sema_extern_conversion_in_const",
     "sema_extern_member_type_arguments",
     "sema_extern_subscript_multiple_indices",
+    "sema_cfunc_type_cannot_be_generic",
+    "driver_warning_linker_input_unused",
 ] })
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 1069
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 1071
 
 public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
     return match (kind) {
@@ -6441,5 +6451,7 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.sema_extern_conversion_in_const => 1066
         case DiagKindRefactor.sema_extern_member_type_arguments => 1067
         case DiagKindRefactor.sema_extern_subscript_multiple_indices => 1068
+        case DiagKindRefactor.sema_cfunc_type_cannot_be_generic => 1069
+        case DiagKindRefactor.driver_warning_linker_input_unused => 1070
     }
 }

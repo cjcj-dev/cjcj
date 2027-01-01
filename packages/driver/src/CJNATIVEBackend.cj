@@ -175,6 +175,7 @@ public class CJNATIVEBackend <: Backend {
             // Default LTO staticlib stops after opt, except iOS --lto-staticlib-format=native.
             if (driverOptions.outputMode == OutputMode.STATIC_LIB &&
                 !(driverOptions.ShouldEmitStaticLibInLTO() && driverOptions.target.os == OSType.IOS)) {
+                TC?.WarnUnusedLinkerInputs()
                 return true
             }
             if (let Some(toolChain) <- TC) {
@@ -337,6 +338,7 @@ public class CJNATIVEBackend <: Backend {
             // C++: src/Driver/Backend/CJNATIVEBackend.cpp:228-231
             if (driverOptions.outputMode == OutputMode.STATIC_LIB &&
                 !(driverOptions.ShouldEmitStaticLibInLTO() && driverOptions.target.os == OSType.IOS)) {
+                TC?.WarnUnusedLinkerInputs()
                 return true
             }
             if (let Some(toolChain) <- TC) {

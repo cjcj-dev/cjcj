@@ -34,6 +34,7 @@ struct DriverMacroMessagesZh {
     static const driver_warning_invalid_path = "无效路径：'%s'.%s"
     static const driver_warning_unexpected_file_extension = "不是 .%s 文件：'%s' ('%s').%s"
     static const driver_warning_argument_unused = "arg '%s' 可能未使用"
+    static const driver_warning_linker_input_unused = "未执行链接，未使用链接器输入文件 '%s'"
     static const driver_warning_path_close_to_length_limit = "%s 的路径长度接近系统限制（%s 字符）。编译有可能失败。"
     static const driver_invalid_compile_target = "--compile-target 仅在 --output-type=obj 时生效，其他场景下将忽略此选项"
     static const driver_warning_unusable_static = "'--static' 选项仅在编译可执行文件时有效。"
