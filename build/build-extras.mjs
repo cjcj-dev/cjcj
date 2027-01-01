@@ -45,7 +45,6 @@ import {
   installCjdb,
   installEnvsetup,
   installToolLibraries,
-  requireCompilerInclude,
 } from './lib/sdk-install.mjs';
 import { CANGJIE_PASSES_ARCHIVE, WASM_STDX_LIBRARIES, assertStdxInstall, assertWasmStdxInstall } from './package/layout.mjs';
 
@@ -570,7 +569,6 @@ async function buildExtras(options, darwinToolsSdk) {
       platform.os === 'win32'
         ? stageWindowsOpenSslPrefix(opensslRaw, work + '/openssl-win')
         : opensslRaw;
-    const compilerInclude = cjpmStdx ? undefined : requireCompilerInclude(options.include);
     const cross = crossHost;
     const buildStdX = async (stage2) => {
       // The private stage2 copy must contain both tuples for host macros and target imports.
@@ -621,7 +619,6 @@ async function buildExtras(options, darwinToolsSdk) {
           'release',
           ...stdxTargetArgs,
           ...(minimalStdx ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers'] : []),
-          '--include=' + compilerInclude,
           '--target-lib=' + openssl,
           ...STDX_COMPILE_ARGS,
           '--jobs',

@@ -25,10 +25,9 @@ function sha256(value) {
  * Returns the content identity used by a cross-stdlib cache entry.
  *
  * `refs` comes from the unpacked stage2 SDK and therefore carries the exact
- * native base provenance. The pin slice covers the source compiler, std,
- * cjcj-runtime, LLVM and every downloaded cross SDK. The compiler package
- * tree and target are included separately because they are not represented by
- * build/pins.json.
+ * native base provenance. The pin slice covers std, cjcj-runtime, LLVM and
+ * every downloaded cross SDK. The compiler package tree and target are included
+ * separately because they are not represented by build/pins.json.
  */
 export function crossStdCacheInputs({
   platform,
@@ -59,7 +58,6 @@ export function crossStdCacheInputs({
     recipeHash,
     runtimeVersion: pins.runtimeVersion ?? '',
     repos: {
-      compiler: repos.compiler?.sha ?? '',
       llvm: repos.llvm?.sha ?? '',
       std: repos.std?.sha ?? '',
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',

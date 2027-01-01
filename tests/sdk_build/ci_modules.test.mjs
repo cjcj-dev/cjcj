@@ -210,7 +210,7 @@ test('dispatch parsers fail closed with actionable messages', () => {
 });
 
 test('planPrepare gates the CI SDK and forwards source refs', () => {
-  const plan = planPrepare({ platforms: 'darwin-x64', sourceRefs: `runtime=${SHA_B}` });
+  const plan = planPrepare({ platforms: 'darwin-x64', sourceRefs: `llvm=${SHA_A}` });
   assert.deepEqual(plan, {
     bootstrap_mode: 'auto',
     linux_runner: 'ubuntu-22.04',
@@ -228,11 +228,11 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     darwin_x64_runner: 'ubuntu-24.04',
     build_windows_x64: false,
     windows_x64_runner: 'ubuntu-24.04',
-    llvm_commit: loadPins().repos.llvm.sha,
-    llvm_ref: '',
-    runtime_ref: SHA_B,
+    llvm_commit: SHA_A,
+    llvm_ref: SHA_A,
   });
-  assert.equal(planPrepare({ sourceRefs: `llvm=${SHA_A}` }).llvm_commit, SHA_A);
+  assert.equal(planPrepare({ platforms: 'darwin-x64' }).llvm_commit, loadPins().repos.llvm.sha);
+  assert.throws(() => planPrepare({ sourceRefs: `runtime=${SHA_B}` }), /unknown source_refs key 'runtime'/);
   assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk, true);
   assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk_arm64, false);
   assert.equal(planPrepare({ platforms: 'linux-aarch64' }).build_ci_sdk_arm64, true);
@@ -557,9 +557,9 @@ test('CI resolve-prepare requires every CI artifact and prefers pins-matching ru
       [200, SHA_A, 'success', 'workflow_dispatch', PREPARE_PATH, 'Prepare'],
     ],
   };
-  // SHA_B's Prepare predates a runtime-only (non-ABI) pin bump: same LLVM pin, different runtime pin.
+  // SHA_B's Prepare predates a non-LLVM pin bump: same LLVM pin, different cjcjRuntime pin.
   const withPins = (mutate) => { const p = JSON.parse(pinsText); mutate(p); return JSON.stringify(p); };
-  const olderRuntime = withPins((p) => { p.repos.runtime.sha = '0'.repeat(40); });
+  const olderRuntime = withPins((p) => { p.repos.cjcjRuntime.sha = '0'.repeat(40); });
   const olderLlvm = withPins((p) => { p.repos.llvm.sha = 'f'.repeat(40); });
   const pinsBySha = { [SHA_A]: pinsText, [SHA_B]: olderRuntime, [SHA_C]: pinsText };
   let gh = fakeGh({ lists, pins: pinsBySha, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
@@ -788,22 +788,22 @@ function makeTar(dir, name, files) {
   assert.equal(result.status, 0, result.stderr);
   return archive;
 }
-const pins = { repos: { llvm: { sha: SHA_A }, runtime: { sha: SHA_B } } };
-const goodRefs = { 'llvm.ref': `${SHA_A}\n`, 'runtime.ref': `${SHA_B}\n` };
-const badRefs = { 'llvm.ref': `${SHA_A}\n`, 'runtime.ref': `${SHA_C}\n` };
+const pins = { repos: { llvm: { sha: SHA_A } } };
+const goodRefs = { 'llvm.ref': `${SHA_A}\n` };
+const badRefs = { 'llvm.ref': `${SHA_C}\n` };
 
 test('unpackBase extracts, removes the archive and verifies refs against pins', () => {
   const dir = tmp('ci-unpack-base-');
   try {
     let archive = makeTar(dir, 'native-base.tar', { ...goodRefs, 'bin/x': '' });
-    assert.deepEqual(unpackBase({ archive, dir: path.join(dir, 'ok'), verify: true, pins }), { refs: `${SHA_A}.${SHA_B}` });
+    assert.deepEqual(unpackBase({ archive, dir: path.join(dir, 'ok'), verify: true, pins }), { refs: SHA_A });
     assert.ok(!fs.existsSync(archive));
     assert.ok(fs.existsSync(path.join(dir, 'ok/bin/x')));
 
     archive = makeTar(dir, 'native-base.tar', badRefs);
-    assert.throws(() => unpackBase({ archive, dir: path.join(dir, 'bad'), verify: true, pins }), /runtime.ref \(c{40}\) does not match build\/pins.json/);
+    assert.throws(() => unpackBase({ archive, dir: path.join(dir, 'bad'), verify: true, pins }), /llvm.ref \(c{40}\) does not match build\/pins.json/);
     archive = makeTar(dir, 'native-base.tar', badRefs);
-    assert.deepEqual(unpackBase({ archive, dir: path.join(dir, 'override'), pins }), { refs: `${SHA_A}.${SHA_C}` });
+    assert.deepEqual(unpackBase({ archive, dir: path.join(dir, 'override'), pins }), { refs: SHA_C });
     assert.throws(() => unpackBase({ archive, pins }), /requires --dir/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -819,17 +819,17 @@ test('unpackSdk finds refs at the root or in .host and applies the verify policy
   };
   try {
     let { out, result } = run('stage2.tar', { ...goodRefs, 'bin/cjc': '' }, { verify: 'required' });
-    assert.deepEqual(result(), { archive: path.join(dir, 'stage2.tar'), refDir: out, refs: `${SHA_A}.${SHA_B}`, seeded: false });
+    assert.deepEqual(result(), { archive: path.join(dir, 'stage2.tar'), refDir: out, refs: SHA_A, seeded: false });
 
-    ({ out, result } = run('host-sdk.tar', { '.host/llvm.ref': goodRefs['llvm.ref'], '.host/runtime.ref': goodRefs['runtime.ref'] }, { verify: 'required' }));
+    ({ out, result } = run('host-sdk.tar', { '.host/llvm.ref': goodRefs['llvm.ref'] }, { verify: 'required' }));
     assert.equal(result().refDir, path.join(out, '.host'));
 
     const coreMetadata = {
-      '.host/llvm.ref': goodRefs['llvm.ref'], '.host/runtime.ref': goodRefs['runtime.ref'],
+      '.host/llvm.ref': goodRefs['llvm.ref'],
       '.host/compiler.ref': SHA_C + '\n', '.host/version': '0.0.2\n',
     };
     ({ result } = run('host-sdk-core.tar', coreMetadata, { compilerSha: SHA_C, version: '0.0.2' }));
-    assert.equal(result().refs, `${SHA_A}.${SHA_B}`);
+    assert.equal(result().refs, SHA_A);
     ({ result } = run('host-sdk-core.tar', coreMetadata, { compilerSha: SHA_B }));
     assert.throws(result, /mismatched SDK metadata in .host\/compiler\.ref/);
     ({ result } = run('host-sdk-core.tar', coreMetadata, { version: '0.0.3' }));
@@ -838,19 +838,19 @@ test('unpackSdk finds refs at the root or in .host and applies the verify policy
     ({ result } = run('host-sdk.tar', { 'bin/cjc': '' }, { verify: 'if-present' }));
     assert.deepEqual({ ...result(), archive: '' }, { archive: '', refDir: '', refs: '', seeded: false });
     ({ result } = run('host-sdk.tar', { 'bin/cjc': '' }, { verify: 'required' }));
-    assert.throws(result, /carries no llvm.ref\/runtime.ref/);
+    assert.throws(result, /carries no llvm.ref/);
 
-    ({ result } = run('host-sdk.tar', { '.host/llvm.ref': badRefs['llvm.ref'], '.host/runtime.ref': badRefs['runtime.ref'] }, { verify: 'if-present' }));
+    ({ result } = run('host-sdk.tar', { '.host/llvm.ref': badRefs['llvm.ref'] }, { verify: 'if-present' }));
     assert.throws(result, /does not match build\/pins.json/);
     ({ result } = run('host-sdk.tar', badRefs, { verify: 'none' }));
-    assert.equal(result().refs, `${SHA_A}.${SHA_C}`);
+    assert.equal(result().refs, SHA_C);
 
     const base = path.join(dir, 'base');
     fs.mkdirSync(base);
     for (const [name, text] of Object.entries(badRefs)) fs.writeFileSync(path.join(base, name), text);
     ({ result } = run('host-sdk.tar', goodRefs, { verify: 'if-present', matchBase: base }));
     assert.throws(result, /do not match native base/);
-    assert.equal(readRefs(base), `${SHA_A}.${SHA_C}`);
+    assert.equal(readRefs(base), SHA_C);
 
     assert.throws(() => unpackSdk({ archives: [path.join(dir, 'absent.tar')], dir: base }), /none of the SDK archives are present/);
     assert.throws(() => unpackSdk({ dir: base, verify: 'maybe' }), /invalid --verify 'maybe'/);
@@ -864,8 +864,8 @@ test('unpackSdk skips ref checks only for a mode=fast seed host-sdk.tar', () => 
   const base = path.join(dir, 'base');
   fs.mkdirSync(base);
   for (const [name, text] of Object.entries(goodRefs)) fs.writeFileSync(path.join(base, name), text);
-  // A prior Release's seed records that release's (now stale) llvm/runtime refs.
-  const staleHost = { '.host/llvm.ref': `${SHA_C}\n`, '.host/runtime.ref': `${SHA_C}\n`, 'bin/cjc': '' };
+  // A prior Release's seed records that release's (now stale) llvm ref.
+  const staleHost = { '.host/llvm.ref': `${SHA_C}\n`, 'bin/cjc': '' };
   const unpack = (name, files, options) => {
     const archive = makeTar(dir, name, files);
     const out = path.join(dir, `out-${Math.random().toString(16).slice(2)}`);
@@ -883,7 +883,7 @@ test('unpackSdk skips ref checks only for a mode=fast seed host-sdk.tar', () => 
     assert.throws(() => unpack('host-sdk.tar', staleHost, {}), /does not match build\/pins.json/);
     assert.throws(() => unpack('host-sdk.tar', staleHost, { fastSeed: false, verify: 'if-present' }), /does not match build\/pins.json/);
     // fastSeed never relaxes stage2.tar / host-sdk-core.tar.
-    const staleRoot = { 'llvm.ref': `${SHA_C}\n`, 'runtime.ref': `${SHA_C}\n` };
+    const staleRoot = { 'llvm.ref': `${SHA_C}\n` };
     let archive = makeTar(dir, 'stage2.tar', staleRoot);
     assert.throws(() => unpackSdk({ archives: [archive], dir: path.join(dir, 's2'), pins, verify: 'required', fastSeed: true }), /does not match build\/pins.json/);
     archive = makeTar(dir, 'host-sdk-core.tar', staleHost);
@@ -900,7 +900,7 @@ test('unpackSdk skips ref checks only for a mode=fast seed host-sdk.tar', () => 
   }
 });
 
-test('sdkRefDir fails closed on symlinked .host, symlinked refs and partial ref sets', () => {
+test('sdkRefDir fails closed on symlinked .host and symlinked llvm.ref', () => {
   const dir = tmp('ci-sdk-refdir-');
   const mk = (name) => {
     const root = path.join(dir, name);
@@ -917,29 +917,28 @@ test('sdkRefDir fails closed on symlinked .host, symlinked refs and partial ref 
     assert.throws(() => unpackSdk({ archives: [makeTarWithLinks(dir, 'host-sdk.tar', root)], dir: path.join(dir, 'o1'), pins, verify: 'if-present' }), /\.host must not be a symlink/);
     assert.throws(() => unpackSdk({ archives: [makeTarWithLinks(dir, 'host-sdk.tar', root)], dir: path.join(dir, 'o1b'), pins, fastSeed: true }), /\.host must not be a symlink/);
 
-    // Symlinked runtime.ref: selected, then rejected by verification under if-present.
+    // Symlinked llvm.ref: selected, then rejected by verification under if-present.
     root = mk('ref-link');
     fs.mkdirSync(path.join(root, '.host'));
-    fs.writeFileSync(path.join(root, '.host/llvm.ref'), goodRefs['llvm.ref']);
-    fs.symlinkSync(path.join(real, 'runtime.ref'), path.join(root, '.host/runtime.ref'));
+    fs.symlinkSync(path.join(real, 'llvm.ref'), path.join(root, '.host/llvm.ref'));
     assert.equal(sdkRefDir(root), path.join(root, '.host'));
     assert.throws(
       () => unpackSdk({ archives: [makeTarWithLinks(dir, 'host-sdk.tar', root)], dir: path.join(dir, 'o2'), pins, verify: 'if-present' }),
-      /missing or invalid runtime.ref/,
+      /missing or invalid llvm.ref/,
     );
     // Even a dangling symlinked ref counts as present.
     root = mk('dangling');
-    fs.symlinkSync(path.join(dir, 'nowhere'), path.join(root, 'runtime.ref'));
+    fs.symlinkSync(path.join(dir, 'nowhere'), path.join(root, 'llvm.ref'));
     assert.equal(sdkRefDir(root), root);
 
-    // llvm.ref-only archive: verification runs and fails on the missing partner ref.
+    // Valid llvm.ref passes verification on its own (no runtime.ref needed).
     root = mk('llvm-only');
     fs.mkdirSync(path.join(root, '.host'));
     fs.writeFileSync(path.join(root, '.host/llvm.ref'), goodRefs['llvm.ref']);
     assert.equal(sdkRefDir(root), path.join(root, '.host'));
-    assert.throws(
-      () => unpackSdk({ archives: [makeTarWithLinks(dir, 'host-sdk.tar', root)], dir: path.join(dir, 'o3'), pins, verify: 'if-present' }),
-      /missing or invalid runtime.ref/,
+    assert.equal(
+      unpackSdk({ archives: [makeTarWithLinks(dir, 'host-sdk.tar', root)], dir: path.join(dir, 'o3'), pins, verify: 'if-present' }).refs,
+      SHA_A,
     );
     assert.equal(sdkRefDir(mk('none')), null);
   } finally {
@@ -1097,7 +1096,6 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'windows_x64_runner=ubuntu-24.04',
       `llvm_commit=${loadPins().repos.llvm.sha}`,
       'llvm_ref=',
-      'runtime_ref=',
       'seed=null',
       'bootstrap_mode_arm64=full',
       'seed_arm64=null',
@@ -1144,7 +1142,7 @@ test('a stage 2 cache hit unpacks stage2.tar and keeps it for the artifact uploa
   assert.equal(steps[upload].with['if-no-files-found'], 'error');
 
   const { repos } = loadPins();
-  const files = { 'llvm.ref': `${repos.llvm.sha}\n`, 'runtime.ref': `${repos.runtime.sha}\n`, 'bin/cjc': 'cjc' };
+  const files = { 'llvm.ref': `${repos.llvm.sha}\n`, 'bin/cjc': 'cjc' };
   const unpack = (command) => {
     const dir = tmp('ci-stage2-hit-');
     try {
@@ -1372,7 +1370,7 @@ test('Prepare restores a packed native base before any native work on a full war
   assert.equal(key.env.CJBIND_KEY, byId('cjbind').with.key);
   assert.equal(workflow('prepare').jobs['llvm-probe-linux-x64'].steps.find(s => s.id === 'llvm_cache').with.key, key.env.LLVM_KEY);
   // ...plus what the component keys ignore but the archive records.
-  assert.equal(key.env.EXACT_REFS, '${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}');
+  assert.equal(key.env.EXACT_REFS, '${{ steps.refs.outputs.llvm }}');
   assert.match(key.env.RECIPE, /hashFiles\('build\/pins\.json'/);
   const output = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'native-base-key-')), 'out');
   const digest = spawnSync('bash', ['-c', key.run], {
@@ -1419,7 +1417,7 @@ test('Prepare fans the final stdlib out with the Release package-shard mechanism
     assert.ok(names.includes('native-base-${{ env.PLATFORM }}'));
     assert.ok(names.includes('prepare-stage2-${{ env.PLATFORM }}'));
     const compile = shard.steps.find(s => /--package-shard "\$SHARD"/.test(s.run ?? ''));
-    assert.match(compile.run, /--stage final-stdlib --sources \.\.\/src --runtime \.\.\/base\/runtime --sdk \.\.\/stage2 --include \.\.\/base\/native\/include "\$\{extra\[@\]\}" --package-shard "\$SHARD" --out "\$RUNNER_TEMP\/stdlib-shard"$/m);
+    assert.match(compile.run, /--stage final-stdlib --sources \.\.\/src --runtime \.\.\/base\/runtime --sdk \.\.\/stage2 "\$\{extra\[@\]\}" --package-shard "\$SHARD" --out "\$RUNNER_TEMP\/stdlib-shard"$/m);
     assert.match(compile.run, /extra=\(--local-mode-api\)/);
     assert.match(shard.steps.find(s => s.name === 'Fetch stdlib sources').run, /--repos std,pcre2 --parallel$/);
     const upload = shard.steps.find(s => s.uses?.startsWith('actions/upload-artifact'));
@@ -1495,8 +1493,8 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   assert.equal(native.find(s => s.name === 'Stage built LLVM for caching'), undefined);
   assert.equal(native.find(s => s.name === 'Stage built runtime for caching'), undefined);
   const refs = native.find(s => s.id === 'refs');
-  assert.match(refs.run, /node build\/ci\.mjs source-keys --llvm-ref "\$LLVM_COMMIT" --runtime-ref "\$RUNTIME_REF"/);
-  assert.doesNotMatch(refs.run, /--repos/);
+  assert.match(refs.run, /node build\/ci\.mjs source-keys --llvm-ref "\$LLVM_COMMIT"/);
+  assert.doesNotMatch(refs.run, /--runtime-ref|--repos/);
   const packedCacheIdx = native.findIndex(s => s.id === 'native_base_cache');
   const llvmCacheIdx = native.findIndex(s => s.id === 'llvm_cache');
   const provenanceStep = native.find(s => s.name === 'Record source provenance refs');
@@ -1505,8 +1503,9 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   assert.ok(native.indexOf(refs) < packedCacheIdx && packedCacheIdx < native.indexOf(provenanceStep));
   assert.ok(llvmCacheIdx < native.indexOf(fetchLlvmStep));
   assert.equal(provenanceStep.if, "steps.native_base_cache.outputs.cache-hit != 'true'");
-  assert.equal(provenanceStep.env.RUNTIME_COMMIT, '${{ steps.refs.outputs.runtime }}');
-  assert.match(provenanceStep.run, /"\$RUNTIME_COMMIT" > \.\.\/base\/runtime\.ref/);
+  assert.equal(provenanceStep.env.RUNTIME_COMMIT, undefined);
+  assert.doesNotMatch(provenanceStep.run, /runtime\.ref/);
+  assert.match(provenanceStep.run, /"\$LLVM_COMMIT" > \.\.\/base\/llvm\.ref/);
   assert.equal(fetchLlvmStep.if, "steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'");
   assert.match(fetchLlvmStep.run, /--repos llvm\b/);
   assert.doesNotMatch(fetchLlvmStep.run, /\b(compiler|bounds|flatbuffers)\b/);
@@ -1518,12 +1517,13 @@ test('Prepare fingerprints the compiler bytes and ABI files and fails on a missi
   { skip: process.platform !== 'linux' }, t => {
     const root = tmp('prepare-final-std-');
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    for (const dir of ['checkout', 'stage2/bin', 'stage2/lib', 'stage2/runtime/lib', 'stage2/modules', 'stage2/include', 'stage2/schema', 'stage2/third_party/flatbuffers', 'base/runtime', 'base/native/include'])
+    for (const dir of ['checkout', 'stage2/bin', 'stage2/lib', 'stage2/runtime/lib', 'stage2/modules', 'stage2/schema', 'base/runtime'])
       fs.mkdirSync(path.join(root, dir), { recursive: true });
     const compiler = path.join(root, 'stage2/bin/cjc');
     const runtime = path.join(root, 'base/runtime/runtime.so');
     const output = path.join(root, 'output');
     const script = workflow('prepare').jobs['bootstrap-x64'].steps.find(s => s.id === 'final_std_key').run;
+    assert.doesNotMatch(script, /stage2\/include|stage2\/third_party\/flatbuffers|base\/native\/include/);
     const run = () => spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
       cwd: path.join(root, 'checkout'), env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8',
     });
@@ -1552,7 +1552,7 @@ test('Prepare reuses runnable seed cjpm only with matching build inputs and roll
   const seed = steps.find(s => s.id === 'seed_cjpm');
   const fallback = steps.find(s => s.run?.includes('build-extras.mjs --only cjpm'));
   assert.ok(steps.indexOf(seed) < steps.indexOf(fallback));
-  assert.equal(seed.if, "env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''");
+  assert.equal(seed.if, "env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.llvm_ref == ''");
   assert.equal(workflow('prepare').jobs['ci-sdk-x64'].env.SEED_SHA, '${{ fromJSON(needs.plan.outputs.seed).sha }}');
   assert.equal(fallback.if, "steps.seed_cjpm.outputs.reused != 'true'");
   assert.match(fallback.run, /--repos tools,stdx/);
@@ -1724,28 +1724,28 @@ test('Prepare stages the published seed runtime beside the LLVM shards', () => {
   }
 });
 
-test('workflows preserve runtime.ref metadata without fetching the legacy runtime', () => {
+test('workflows track only llvm.ref and never fetch legacy C++ repos', () => {
   const { jobs } = workflow('prepare');
   const refs = jobs['llvm-probe-linux-x64'].steps.find(s => s.id === 'refs');
-  assert.doesNotMatch(refs.run, /--repos/);
+  assert.doesNotMatch(refs.run, /--repos|--runtime-ref/);
   assert.equal(refs.env.LLVM_COMMIT, '${{ needs.plan.outputs.llvm_commit }}');
-  assert.equal(refs.env.RUNTIME_REF, '${{ needs.plan.outputs.runtime_ref }}');
+  assert.equal(refs.env.RUNTIME_REF, undefined);
   for (const platform of ALL_PLATFORMS) {
     for (const lane of ['llvm-probe', 'native-runtime', 'native-base'])
       assert.deepEqual(jobs[lane + '-' + platform].steps.find(s => s.id === 'refs'), refs);
   }
   for (const { file, job, step } of allSteps())
-    assert.doesNotMatch(step.run ?? '', /--repos(?:\s+|=)["']?(?:\w+,)*runtime\b/, `${file}: ${job}`);
+    assert.doesNotMatch(step.run ?? '', /--repos(?:\s+|=)["']?(?:\w+,)*(?:runtime|compiler|bounds|flatbuffers)\b/, `${file}: ${job}`);
 });
 
-test('native source keys resolve exact pins and overrides without a checkout', () => {
+test('native source keys resolve exact llvm pin and override without a checkout', () => {
   const { repos } = loadPins();
-  for (const runtime of ['', SHA_C]) {
-    const result = cli(['source-keys', '--llvm-ref', SHA_A, '--runtime-ref', runtime]);
+  for (const llvm of ['', SHA_A]) {
+    const result = cli(['source-keys', ...(llvm ? ['--llvm-ref', llvm] : [])]);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, `llvm=${SHA_A}\nruntime=${runtime || repos.runtime.sha}\n`);
+    assert.equal(result.stdout, `llvm=${llvm || repos.llvm.sha}\n`);
   }
-  assert.notEqual(cli(['source-keys', '--runtime-ref', 'master']).status, 0);
+  assert.notEqual(cli(['source-keys', '--llvm-ref', 'master']).status, 0);
 });
 
 test('Prepare budgets LLVM shards to the 20-runner cap and uses eight stdlib shards per Linux SDK', () => {
@@ -1964,19 +1964,25 @@ test "$5" = -o
 pwd > "$CANGJIE_HOME/probe-dir"
 echo object > "$6"
 `);
-  const files = ['schema/StdAstFormat.fbs', 'include/flatbuffers/ast.h',
-    'third_party/flatbuffers/bin/flatc', 'third_party/llvm/bin/opt', 'runtime/lib/tuple/libboundscheck.so'];
-  for (const file of files) put(path.join(native, file), 'current');
-  put(path.join(native, 'libcangjie-ast-support.a'), 'current');
+  // Lean native base: ONLY third_party/llvm + lib/<tuple>/libclang_rt* + tools/bin/cjdb + third_party/python
+  // (no include/, no schema/, no third_party/flatbuffers/, no libcangjie-ast-support.a, no libboundscheck).
+  const files = ['third_party/llvm/bin/opt'];
+  for (const file of [
+    ...files,
+    'lib/tuple/libclang_rt-builtins.a',
+    'tools/bin/cjdb',
+    'third_party/python/bin/python3',
+  ]) put(path.join(native, file), 'current');
   put(path.join(sdk, 'third_party/llvm/bin/obsolete'), 'seed');
-  put(path.join(sdk, 'runtime/lib/tuple/libboundscheck.so'), 'seed');
   const host = { tuple: 'tuple', key: 'linux-x64', shared: '.so' };
   prepareNativeSeed(sdk, native, host);
   const probeDir = () => fs.readFileSync(path.join(sdk, 'probe-dir'), 'utf8').trim();
   assert.equal(fs.existsSync(probeDir()), false);
-  for (const file of [...files, 'lib/tuple/libcangjie-ast-support.a'])
+  for (const file of files)
     assert.equal(fs.readFileSync(path.join(sdk, file), 'utf8'), 'current');
   assert.equal(fs.existsSync(path.join(sdk, 'third_party/llvm/bin/obsolete')), false);
+  assert.equal(fs.existsSync(path.join(sdk, 'lib/tuple/libcangjie-ast-support.a')), false);
+  assert.equal(fs.existsSync(path.join(sdk, 'third_party/flatbuffers')), false);
   for (const [code, error] of [[17, /exited 17/], [0, /produced no object/]]) {
     put(compiler, `#!/bin/sh
 [ "$1" = --version ] && exit 0
@@ -1988,9 +1994,9 @@ exit ${code}
   }
 });
 
-// Release Verify #51553637260: the native base ships the pinned compiler's schema,
-// which lacks the fields stdx.chir reads from this compiler's CHIR.
-test("native seed installs the checkout's StdxChirFormat.fbs over the native base's older copy", t => {
+// Release Verify #51553637260: the seed SDK carries an older schema that lacks
+// the fields stdx.chir reads from this compiler's CHIR.
+test("native seed installs the checkout's StdxChirFormat.fbs and chir-attributes.txt from a lean native base", t => {
   const root = tmp('native-seed-schema-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const sdk = path.join(root, 'seed');
@@ -2002,9 +2008,8 @@ test("native seed installs the checkout's StdxChirFormat.fbs over the native bas
   const chir = 'schema/StdxChirFormat.fbs';
   const older = 'enum FuncKind: uint8 { DEFAULT }\n';
   put(path.join(sdk, 'bin/cjc'), '#!/bin/sh\n[ "$1" = --version ] || echo object > "$6"\n');
-  for (const file of ['libcangjie-ast-support.a', 'schema/StdAstFormat.fbs', 'include/flatbuffers/ast.h',
-    'third_party/flatbuffers/bin/flatc', 'third_party/llvm/bin/opt']) put(path.join(native, file), 'native');
-  for (const dir of [sdk, native]) put(path.join(dir, chir), older);
+  put(path.join(native, 'third_party/llvm/bin/opt'), 'native');
+  put(path.join(sdk, chir), older);
 
   prepareNativeSeed(sdk, native, { tuple: 'tuple', key: 'linux-x64' });
 
@@ -2013,9 +2018,7 @@ test("native seed installs the checkout's StdxChirFormat.fbs over the native bas
   assert.equal(installed, fs.readFileSync(path.join(repo, chir), 'utf8'));
   const attributes = 'schema/chir-attributes.txt';
   assert.equal(fs.readFileSync(path.join(sdk, attributes), 'utf8'), fs.readFileSync(path.join(repo, attributes), 'utf8'));
-  // The AST schema still pairs with the native base's AST library.
-  assert.equal(fs.readFileSync(path.join(sdk, 'schema/StdAstFormat.fbs'), 'utf8'), 'native');
-  assert.equal(fs.readFileSync(path.join(native, chir), 'utf8'), older);
+  assert.equal(fs.existsSync(path.join(native, 'schema')), false);
 });
 
 // Release Verify #51553637260: the Windows runner's C:\mingw64 is on PATH, so its
@@ -2114,17 +2117,16 @@ test('Release guards every native base and SDK handoff', () => {
     for (const step of job.steps ?? []) assert.equal(step.with?.architecture, undefined, name);
 });
 
-test('verifyNativeBaseRefs accepts matching refs and rejects either stale pin', t => {
+test('verifyNativeBaseRefs accepts matching llvm.ref and rejects stale pin', t => {
   const baseDir = tmp('native-refs-');
   t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
   for (const [file, value] of Object.entries(goodRefs)) fs.writeFileSync(path.join(baseDir, file), value);
-  assert.deepEqual(verifyNativeBaseRefs({ baseDir, pins }), { llvm: SHA_A, runtime: SHA_B });
-  for (const key of ['llvm', 'runtime']) {
-    const file = path.join(baseDir, key + '.ref');
-    fs.writeFileSync(file, SHA_C);
-    assert.throws(() => verifyNativeBaseRefs({ baseDir, pins }), /does not match build\/pins\.json/);
-    fs.writeFileSync(file, pins.repos[key].sha);
-  }
+  assert.deepEqual(verifyNativeBaseRefs({ baseDir, pins }), { llvm: SHA_A });
+  const file = path.join(baseDir, 'llvm.ref');
+  fs.writeFileSync(file, SHA_C);
+  assert.throws(() => verifyNativeBaseRefs({ baseDir, pins }), /does not match build\/pins\.json/);
+  fs.writeFileSync(file, pins.repos.llvm.sha);
+  assert.deepEqual(verifyNativeBaseRefs({ baseDir, pins }), { llvm: SHA_A });
 });
 
 test('verifyNativeBaseRefs rejects symlinked ref files', { skip: process.platform === 'win32' }, t => {
@@ -2147,14 +2149,13 @@ test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache ke
   hostPythonBump.toolchains.python['linux-x64'].sha256 = '0'.repeat(64);
   assert.notEqual(componentPinHash('llvm', 'darwin-x64', hostPythonBump), initial.llvm);
 
-  // The legacy pin is artifact metadata, not a std or cross SDK source.
+  // Mutating cjcjRuntime invalidates runtime, runtime_core, stdlib, and cross, but not llvm or extras.
   const rtBump = structuredClone(base);
-  rtBump.repos.runtime.sha = SHA_B;
-  assert.equal(componentPinHash('llvm', 'darwin-x64', rtBump), initial.llvm, 'runtime bump must not invalidate llvm');
-  assert.equal(componentPinHash('extras', 'darwin-x64', rtBump), initial.extras, 'runtime bump must not invalidate extras');
-  assert.notEqual(componentPinHash('runtime', 'darwin-x64', rtBump), initial.runtime, 'runtime bump must invalidate runtime');
-  for (const component of ['stdlib', 'cross'])
-    assert.equal(componentPinHash(component, 'darwin-x64', rtBump), initial[component]);
+  rtBump.repos.cjcjRuntime.sha = SHA_B;
+  assert.equal(componentPinHash('llvm', 'darwin-x64', rtBump), initial.llvm, 'cjcjRuntime bump must not invalidate llvm');
+  assert.equal(componentPinHash('extras', 'darwin-x64', rtBump), initial.extras, 'cjcjRuntime bump must not invalidate extras');
+  for (const component of ['runtime', 'runtime_core', 'stdlib', 'cross'])
+    assert.notEqual(componentPinHash(component, 'darwin-x64', rtBump), initial[component], component);
 
   const stdBump = structuredClone(base);
   stdBump.repos.std.sha = SHA_B;
@@ -2162,12 +2163,13 @@ test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache ke
     assert.equal(componentPinHash(component, 'darwin-x64', stdBump) !== initial[component],
       ['stdlib', 'cross'].includes(component), component);
 
-  // The final std overlays compiler AST support and the FlatBuffers schema.
-  for (const repo of ['compiler', 'flatbuffers']) {
-    const bump = structuredClone(base);
-    bump.repos[repo].sha = SHA_B;
-    assert.notEqual(componentPinHash('stdlib', 'darwin-x64', bump), initial.stdlib, `${repo} bump must invalidate stdlib`);
-    assert.equal(componentPinHash('runtime', 'darwin-x64', bump), initial.runtime);
+  // Legacy C++ repos are absent from build/pins.json and never affect any component hash.
+  for (const legacy of ['compiler', 'flatbuffers', 'bounds', 'runtime']) {
+    assert.equal(base.repos[legacy], undefined, `build/pins.json must not carry legacy repos.${legacy}`);
+    const extra = structuredClone(base);
+    extra.repos[legacy] = { sha: SHA_B };
+    for (const component of PIN_HASH_COMPONENTS)
+      assert.equal(componentPinHash(component, 'darwin-x64', extra), initial[component], `${legacy} must not affect ${component}`);
   }
 
   // Mutating tools.sha or stdx.sha MUST NOT invalidate llvm, runtime, stdlib, or cross.
@@ -2722,16 +2724,18 @@ test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
   assert.ok(workflow('release').jobs.publish['timeout-minutes'] <= 30);
 });
 
-test('native cache keys isolate legacy runtime metadata and compiler bounds inputs', () => {
-  // runtime_core drops only repos.runtime.sha from the runtime pin slice.
+test('native cache keys ignore removed legacy repos and separate runtime_core from runtime', () => {
   const pins = JSON.parse(fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8'));
-  const bumped = structuredClone(pins); bumped.repos.runtime.sha = '1'.repeat(40);
-  assert.equal(componentPinHash('runtime_core', 'linux-x64', bumped), componentPinHash('runtime_core', 'linux-x64', pins));
-  assert.notEqual(componentPinHash('runtime', 'linux-x64', bumped), componentPinHash('runtime', 'linux-x64', pins));
-  const bounds = structuredClone(pins); bounds.repos.bounds.sha = '2'.repeat(40);
-  assert.notEqual(componentPinHash('llvm', 'linux-x64', bounds), componentPinHash('llvm', 'linux-x64', pins));
-  for (const component of ['runtime', 'runtime_core', 'stdlib', 'cross'])
-    assert.equal(componentPinHash(component, 'linux-x64', bounds), componentPinHash(component, 'linux-x64', pins), component);
+  for (const legacy of ['runtime', 'compiler', 'bounds', 'flatbuffers'])
+    assert.equal(pins.repos[legacy], undefined, `build/pins.json must omit legacy repos.${legacy}`);
+  assert.notEqual(componentPinHash('runtime_core', 'linux-x64', pins), componentPinHash('runtime', 'linux-x64', pins));
+  const withLegacy = structuredClone(pins);
+  withLegacy.repos.runtime = { sha: '1'.repeat(40) };
+  withLegacy.repos.bounds = { sha: '2'.repeat(40) };
+  withLegacy.repos.compiler = { sha: '3'.repeat(40) };
+  withLegacy.repos.flatbuffers = { sha: '4'.repeat(40) };
+  for (const component of ['llvm', 'runtime', 'runtime_core', 'stdlib', 'extras', 'cross'])
+    assert.equal(componentPinHash(component, 'linux-x64', withLegacy), componentPinHash(component, 'linux-x64', pins), component);
 });
 
 test('Release stage2 reuse gate: same-SHA seed-built Prepare ci-sdk only on the seed->full fallback', async () => {
@@ -2988,7 +2992,7 @@ test('Prepare uploads stage 2 once with Release refs and fingerprint metadata fo
     assert.equal(uploads.length, 1);
     assert.equal(uploads[0].name, 'Stage 2 source_fingerprint=${{ needs.plan.outputs.source_fingerprint }}');
     assert.equal(uploads[0].with.name, 'prepare-stage2-${{ env.PLATFORM }}');
-    assert.match(steps.find(s => s.name === 'Archive the stage 2 SDK').run, /cp .*\{llvm,runtime\}\.ref .*stage2/);
+    assert.match(steps.find(s => s.name === 'Archive the stage 2 SDK').run, /cp \.\.\/base\/llvm\.ref \.\.\/stage2\//);
     assert.match(steps.find(s => s.id === 'stage2_cache').with.key, /^stage2-v2-/);
   }
   const jobs = workflow('release').jobs;

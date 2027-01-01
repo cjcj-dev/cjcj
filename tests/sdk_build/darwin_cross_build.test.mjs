@@ -83,12 +83,9 @@ const signedFiles = (calls) => calls.filter((c) => c.cmd === 'rcodesign').map((c
 function sdkInputs(dir, tuple) {
   const input = (name) => dir + '/' + name;
   const [parent, native, rt, src, out] = ['stage2', 'native', 'runtime', 'src', 'out'].map(input);
-  for (const rel of ['bin/cjc', 'third_party/flatbuffers/bin/flatc', 'schema/StdAstFormat.fbs',
-    'include/flatbuffers/StdAstFormat_generated.h', 'LICENSE', 'Open_Source_Software_Notice.docx',
+  for (const rel of ['bin/cjc', 'LICENSE', 'Open_Source_Software_Notice.docx',
     'third_party/llvm/bin/llvm-ar']) put(parent + '/' + rel, 'linux');
   put(native + '/lib/' + tuple + '/builtins');
-  put(native + '/libcangjie-ast-support.a');
-  put(native + '/include/cangjie/CHIR/IR/AttributeInfo.h', 'class AttributeInfo {};');
   put(rt + '/lib/' + tuple + '/thread');
   put(rt + '/runtime/lib/' + tuple + '/runtime');
   return { parent, native, rt, src, out };
@@ -148,7 +145,7 @@ for (const { key, arch, python, triple } of targets) {
     const files = [...dylibs, `lib/${tuple}/libcangjie-std-core.a`, ...['core', 'ast', 'unittest.testmacro',
       'unittest.mock.mockmacro', 'deriving'].map((n) => `modules/${tuple}/std/std.${n}.cjo`)];
     const { child, calls } = onLinux(dir, 'build/build-stdlib.mjs', ['--platform', key, '--stage', 'final-stdlib',
-      '--sdk', parent, '--out', out, '--runtime', rt, '--native', native, '--include', native + '/include',
+      '--sdk', parent, '--out', out, '--runtime', rt, '--native', native,
       '--sources', src], { arch, respond: `
   if (args.includes('install')) for (const rel of ${JSON.stringify(files)}) put(args.at(-1) + '/' + rel, 'std');` });
     assert.equal(child.status, 0, child.stderr);
@@ -182,7 +179,7 @@ for (const { key, arch, python, triple } of targets) {
       put(host + '/tools/bin/cjpm', '#!/bin/sh\necho "--opt-level --override-compile-option --override-link-option"\n', 0o755);
       put(native + '/third_party/llvm/lib/libLLVM.dylib');
       put(native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');
-      for (const rel of ['lib/' + tuple, 'runtime/lib/' + tuple, 'modules/' + tuple, 'third_party/flatbuffers/modules'])
+      for (const rel of ['lib/' + tuple, 'runtime/lib/' + tuple, 'modules/' + tuple])
         put(`${std}/${rel}/current`);
       const { child, calls } = onLinux(dir, 'build/build-compiler.mjs', ['--platform', key, '--stage', 'stage3',
         '--sdk', parent, '--native', native, '--std', std, '--source', source, '--out', out, '--host-sdk', host],
@@ -241,7 +238,7 @@ for (const { key, arch, python, triple } of targets) {
     put(dir + '/cjbind');
     put(dir + '/node', 'official node');
     const args = ['--platform', key, '--only', 'stdx,tools', '--sdk', out, '--host-sdk', parent, '--sources', src,
-      '--include', native + '/include', '--cjbind', dir + '/cjbind', '--target-node', dir + '/node', '--jobs', '1'];
+      '--cjbind', dir + '/cjbind', '--target-node', dir + '/node', '--jobs', '1'];
     const respond = `
   if (args.includes('build.py') && args.includes('install'))
     for (const name of ['libstdx.syntax', 'libstdx.chir', 'libstdx.plugin.manager', 'lib-macro_stdx.chir.to_string_macro', 'lib-macro_stdx.plugin'])
@@ -339,15 +336,14 @@ for (const [cross, sdkName, rtName, triple] of iosTargets) {
   test('Linux builds the ' + cross + ' std from the unpacked SDKs', linux, (t) => {
     const dir = fixture(t);
     const tuple = cross.replaceAll('-', '_') + '_cjnative';
-    const { parent, rt, src, out, native } = sdkInputs(dir, tuple);
-    for (const rel of ['compiler/CMakeLists.txt', 'pcre2/p', 'flatbuffers/f', 'std/build.py']) put(src + '/' + rel);
+    const { parent, rt, src, out } = sdkInputs(dir, tuple);
+    for (const rel of ['pcre2/p', 'std/build.py']) put(src + '/' + rel);
     put(`${dir}/${sdkName}/SDKSettings.json`, '{}');
     const files = [`modules/${tuple}/std/std.core.cjo`, `modules/${tuple}/std/std.ast.cjo`,
       `lib/${tuple}/libcangjie-std-core.a`, `runtime/lib/${tuple}/libcangjie-std-core.dylib`];
     const args = ['--platform', 'linux-x64', '--cross', cross, '--sdk', parent, '--runtime', rt, '--sources', src,
-      '--include', native + '/include', '--out', out];
+      '--out', out];
     const respond = `
-  if (cmd === 'cmake' && args[0] === '--install') put(${JSON.stringify(out)} + '.work/ast/lib/${tuple}/libcangjie-ast-support.a', 'ast');
   if (args.includes('install')) for (const rel of ${JSON.stringify(files)}) put(args.at(-1) + '/' + rel, 'std');`;
     const missing = onLinux(dir, 'build/build-stdlib.mjs', args, { respond });
     assert.match(missing.child.stderr, /Missing iOS compiler-rt/);
@@ -359,6 +355,7 @@ for (const [cross, sdkName, rtName, triple] of iosTargets) {
       const { child, calls } = onLinux(dir, 'build/build-stdlib.mjs', args, { respond, env });
       assert.equal(child.status, 0, child.stderr);
       assert.ok(!calls.some((c) => appleTools.includes(c.cmd)));
+      assert.ok(!calls.some((c) => c.cmd === 'cmake'), 'cross stdlib no longer builds C++ cangjie-ast-support via CMake');
       const build = calls.find((c) => c.args.includes('build.py') && c.args.includes('build'));
       assert.deepEqual(option(build.args, '--target'), [cross]);
       assert.deepEqual(option(build.args, '--target-toolchain'), ['/usr/lib/llvm-19/bin']);
@@ -366,11 +363,6 @@ for (const [cross, sdkName, rtName, triple] of iosTargets) {
       assert.ok(build.args.includes('--target-lib=' + dir + '/compiler-rt'));
       assert.equal(build.env.SDKROOT, dir + '/' + sdkName);
       assert.equal(build.env.MACOSX_DEPLOYMENT_TARGET, undefined, 'conflicts with an iOS target');
-      const configure = calls.find((c) => c.cmd === 'cmake' && c.args[0] === '-S').args;
-      for (const define of ['CMAKE_AR=/usr/bin/llvm-ar-19', 'CMAKE_C_COMPILER_TARGET=' + triple,
-        'CMAKE_OSX_ARCHITECTURES=' + triple.split('-')[0]]) assert.ok(configure.includes('-D' + define), define);
-      const wrapper = fs.readFileSync(out + '.work/ast-toolchain.cmake', 'utf8');
-      assert.match(wrapper, /CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld"[\s\S]*include\([\s\S]*set\(CMAKE_SYSTEM_NAME iOS\)/);
     }
   });
 

@@ -29,7 +29,7 @@ test('cross-std cache keys are deterministic and scoped to exact cross inputs', 
   const input = {
     platform: 'darwin-arm64',
     target: 'ios-aarch64',
-    refs: `${pins.repos.llvm.sha}.${pins.repos.runtime.sha}`,
+    refs: pins.repos.llvm.sha,
     crossPinHash: 'c'.repeat(32),
     compilerTreeHash: 'a'.repeat(40),
     recipeHash: 'b'.repeat(40),
@@ -40,7 +40,7 @@ test('cross-std cache keys are deterministic and scoped to exact cross inputs', 
   assert.match(key, /^cross-std-v3-darwin-arm64-ios-aarch64-[0-9a-f]{64}$/);
   assert.notEqual(key, crossStdCacheKey({ ...input, target: 'ios-simulator-aarch64' }));
   assert.notEqual(key, crossStdCacheKey({ ...input, crossPinHash: 'd'.repeat(32) }));
-  assert.notEqual(key, crossStdCacheKey({ ...input, refs: 'f'.repeat(40) + '.' + pins.repos.runtime.sha }));
+  assert.notEqual(key, crossStdCacheKey({ ...input, refs: 'f'.repeat(40) }));
   const stdBump = structuredClone(pins);
   stdBump.repos.std.sha = 'c'.repeat(40);
   assert.notEqual(key, crossStdCacheKey({ ...input, pins: stdBump }));
@@ -48,7 +48,6 @@ test('cross-std cache keys are deterministic and scoped to exact cross inputs', 
   sdkBump.crossSdks.wasiSysroot.sha256 = 'd'.repeat(64);
   assert.notEqual(key, crossStdCacheKey({ ...input, pins: sdkBump }));
   const unrelated = structuredClone(pins);
-  unrelated.repos.runtime.sha = 'b'.repeat(40);
   unrelated.repos.tools.sha = 'e'.repeat(40);
   unrelated.repos.stdx.sha = 'f'.repeat(40);
   assert.equal(key, crossStdCacheKey({ ...input, pins: unrelated }));

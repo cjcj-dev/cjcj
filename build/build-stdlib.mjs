@@ -50,8 +50,7 @@ import {
   sdkPlatform,
   winX64OnLinux,
 } from './lib/platforms.mjs';
-import { installPluginSdk, requireCompilerInclude } from './lib/sdk-install.mjs';
-import { stageCrossAstSource } from './compiler/cross-ast.mjs';
+import { installPluginSdk } from './lib/sdk-install.mjs';
 import { stageWindowsMingwLib } from './compiler/windows.mjs';
 import { wasip2Directories, wasip2LinkInputs } from './wasip2/layout.mjs';
 import { wasip3Directories, wasip3LinkInputs } from './wasip3/layout.mjs';
@@ -659,15 +658,15 @@ export const wasiRunner =
     "  worker.on('exit', code => { process.exitCode = rc ?? (code || 139); });",
     '}',
   ].join('\n') + '\n';
-// Compiler toolchain basename and cjcj-std/build.py TARGET_DICTIONARY value.
-const crossAstTargets = {
-  'android-aarch64': 'android_aarch64',
-  'ohos-aarch64': 'ohos_aarch64_clang',
-  'ohos-x86_64': 'ohos_x86_64_clang',
-  'ios-aarch64': 'ios_arm64',
-  'ios-simulator-aarch64': 'ios_simulator_arm64',
-  'ios-simulator-x86_64': 'ios_simulator_x86_64',
-};
+// Supported non-Wasm cross-stdlib targets for cjcj-std/build.py.
+const CROSS_STD_TARGETS = new Set([
+  'android-aarch64',
+  'ohos-aarch64',
+  'ohos-x86_64',
+  'ios-aarch64',
+  'ios-simulator-aarch64',
+  'ios-simulator-x86_64',
+]);
 // iOS links compiler-rt from Xcode's clang, which no Linux clang package ships.
 // setup.mjs packs those archives beside the SDKs.
 function iosToolchainOnLinux(cross, env, work) {
@@ -680,137 +679,45 @@ function iosToolchainOnLinux(cross, env, work) {
   return { config, sysroot, tool: config.prefix + '/bin', libs: [rt] };
 }
 function crossToolchain(cross, env, work) {
-  const name = crossAstTargets[cross];
   const triple = targetTriple(cross);
   let tool;
   let sysroot;
-  let ar;
-  let ranlib;
-  const defs = {};
   const libs = [];
   let config;
   // setup.mjs unpack-apple-sdks exports MACOS_SDK_ROOT; an iOS SDK can also be set on its own.
   if (iosOnLinux(cross, env)) {
     const linux = iosToolchainOnLinux(cross, env, work);
     ({ config, sysroot, tool } = linux);
-    ({ ar, ranlib } = config);
     libs.push(...linux.libs);
-    defs.CMAKE_OSX_ARCHITECTURES = triple.split('-')[0];
   } else if (cross.startsWith('ios-')) {
     const id = cross.includes('simulator') ? 'iphonesimulator' : 'iphoneos';
     const xcrun = (...args) => runCapture('xcrun', ['--sdk', id, ...args]).trim();
     sysroot = xcrun('--show-sdk-path');
     tool = path.dirname(xcrun('--find', 'clang'));
-    ar = xcrun('--find', 'ar');
-    ranlib = xcrun('--find', 'ranlib');
-    defs.CMAKE_OSX_ARCHITECTURES = triple.split('-')[0];
     env.SDKROOT = sysroot;
   } else if (cross === 'android-aarch64') {
     const ndk = env.ANDROID_NDK_ROOT;
     const pre = ndk + '/toolchains/llvm/prebuilt/linux-x86_64';
     tool = pre + '/bin';
     sysroot = pre + '/sysroot';
-    defs.CMAKE_ANDROID_NDK = ndk;
-    defs.CMAKE_ANDROID_API = '23';
   } else {
     const native = env.OHOS_SDK_HOME + '/native';
     tool = native + '/llvm/bin';
     sysroot = native + '/sysroot';
   }
   if (cross !== 'android-aarch64') {
-    defs.CMAKE_C_COMPILER_TARGET = triple;
-    defs.CMAKE_CXX_COMPILER_TARGET = triple;
     const resource = runCapture(tool + '/clang', ['-print-resource-dir']).trim();
     if (cross.startsWith('ios-')) {
       if (!config) libs.push(resource + '/lib/darwin');
     } else libs.push(resource + '/lib/' + triple, path.dirname(tool) + '/lib/' + triple);
   }
-  Object.assign(defs, {
-    CANGJIE_TARGET_TOOLCHAIN: tool,
-    CANGJIE_TARGET_SYSROOT: sysroot,
-    CMAKE_C_COMPILER: tool + '/clang',
-    CMAKE_CXX_COMPILER: tool + '/clang++',
-    CMAKE_AR: ar ?? tool + '/llvm-ar',
-    CMAKE_RANLIB: ranlib ?? tool + '/llvm-ranlib',
-  });
-  return { name, triple, tool, sysroot, defs, libs, config };
+  return { triple, tool, sysroot, libs };
 }
-function crossAst(src, { name, sysroot, defs, config }, out, jobCount) {
-  const env = pathEnvironment();
-  if (config) env.PATH = darwinCrossEnvironment(config, env).PATH;
-  // The ExternalProject also builds a flatc that must run on the host.
-  delete env.CMAKE_TOOLCHAIN_FILE;
-  delete env.SDKROOT;
-  const source = out + '.source';
-  stageCrossAstSource(src + '/compiler', source);
-  const build = out + '.build';
-  const flat = source + '/third_party/flatbuffers';
-  copySource(src + '/flatbuffers', flat);
-  let toolchain = source + '/cmake/' + name + '_toolchain.cmake';
-  if (name.startsWith('ios_')) {
-    // The pinned toolchains set both paths to SDK 17.5, overriding cache arguments.
-    const wrapper = out + '-toolchain.cmake';
-    // CMake's platform file is iOS.cmake, which "ios" finds only on a case-insensitive disk.
-    const linux = config
-      ? ['EXE', 'SHARED', 'MODULE'].map((kind) => `set(CMAKE_${kind}_LINKER_FLAGS_INIT "-fuse-ld=lld")\n`).join('')
-      : '';
-    fs.writeFileSync(
-      wrapper,
-      `${linux}include([[${toolchain}]])\nset(CMAKE_IOS_SDK_ROOT [[${sysroot}]])\nset(CMAKE_OSX_SYSROOT [[${sysroot}]])\n` +
-        (config ? 'set(CMAKE_SYSTEM_NAME iOS)\n' : ''),
-    );
-    toolchain = wrapper;
-  }
-  const cmake = (...args) => run('cmake', args, { env });
-  const options = [
-    '-G',
-    'Ninja',
-    '-DCMAKE_BUILD_TYPE=Release',
-    '-DCMAKE_TOOLCHAIN_FILE=' + toolchain,
-    ...Object.entries(defs).map(([key, value]) => '-D' + key + '=' + value),
-    '-DCMAKE_TRY_COMPILE_PLATFORM_VARIABLES=' + Object.keys(defs).join(';'),
-  ];
-  cmake(
-    '-S',
-    source,
-    '-B',
-    build,
-    ...options,
-    '-DCANGJIE_BUILD_CJC=OFF',
-    '-DCANGJIE_BUILD_STD_SUPPORT=ON',
-    '-DCANGJIE_SKIP_BUILD_CLANG_RT=ON',
-    '-DCANGJIE_BUILD_TESTS=OFF',
-    '-DCANGJIE_BUILD_CJDB=OFF',
-    '-DCANGJIE_CJNATIVE_SOURCE_DIR=' + src + '/llvm',
-    '-DCMAKE_INSTALL_PREFIX=' + out,
-  );
-  cmake(
-    '-S',
-    flat,
-    '-B',
-    build + '/third_party/flatbuffers-prefix/src/flatbuffers-build',
-    ...options,
-    '-DFLATBUFFERS_BUILD_FLATC=OFF',
-    '-DFLATBUFFERS_BUILD_TESTS=OFF',
-    '-DFLATBUFFERS_BUILD_FLATHASH=OFF',
-    '-DCMAKE_INSTALL_PREFIX=' + build,
-  );
-  cmake('--build', build, '--target', 'cangjie-ast-support', '--parallel', jobCount);
-  // Only src installs the AST archive. The OHOS top-level install also requires external-deps-ohos.
-  cmake('--install', build + '/src');
-}
-function installStd(install, out, tuple) {
-  const lib = 'lib/' + tuple;
-  const modules = 'third_party/flatbuffers/modules';
+function installStd(install, out) {
   copyTree(install, out, {
     filter: (file) => {
       const rel = path.relative(install, file).split(path.sep).join('/');
-      if (rel === 'include' || rel === 'schema' || rel === lib + '/libcangjie-ast-support.a')
-        return false;
-      if (rel.startsWith('third_party/'))
-        return (
-          rel === 'third_party/flatbuffers' || rel === modules || rel.startsWith(modules + '/')
-        );
+      if (rel === 'include' || rel === 'schema' || rel.startsWith('third_party/')) return false;
       return true;
     },
   });
@@ -888,7 +795,7 @@ export function overlaySelfhostRuntime(sdk, dest, tuple, { includeModules = fals
 export function stdlibDisposableOptimization(stage, cross) {
   return !cross && (stage === 'bootstrap-stdlib' || stage === 'bootstrap-stdlib-rebuild') ? '-O1' : null;
 }
-export function requiredStdOutputs({ stage, cross, tuple, shared, os, include }) {
+export function requiredStdOutputs({ stage, cross, tuple, shared, os }) {
   let suffix = shared;
   if (cross) suffix = cross.startsWith('ios') ? '.dylib' : '.so';
   const modules = 'modules/' + tuple + '/std/';
@@ -901,7 +808,7 @@ export function requiredStdOutputs({ stage, cross, tuple, shared, os, include })
     ...(cross?.startsWith('ohos-')
       ? [modules + 'std.interop.arkts.cjo', 'lib/' + tuple + '/libcangjie-std-interop.arkts.a']
       : []),
-    ...(include ? [modules + 'std.ast.cjo'] : []),
+    modules + 'std.ast.cjo',
   ];
 }
 export function stdlibCmakePath(value, os) {
@@ -978,7 +885,7 @@ async function buildStdPass(options, crossSdk) {
   const wasm = WASM_TARGETS.includes(cross);
   if (
     !tuple ||
-    (cross && !wasm && !Object.hasOwn(crossAstTargets, cross)) ||
+    (cross && !wasm && !CROSS_STD_TARGETS.has(cross)) ||
     (!cross && !['bootstrap-stdlib', 'bootstrap-stdlib-rebuild', 'final-stdlib'].includes(options.stage))
   )
     throw Error('unknown std stage or target');
@@ -999,10 +906,6 @@ async function buildStdPass(options, crossSdk) {
   if (shardOptions.length && (shardOptions.length > 1 || cross || options.stage !== 'final-stdlib'))
     throw Error('choose one stdlib shard option for a host final-stdlib build');
   const runtime = path.resolve(options.runtime || options.native);
-  const include =
-    crossSdk || (cross ? !wasm : options.include !== undefined)
-      ? requireCompilerInclude(options.include)
-      : undefined;
   const cjpmBuild = useCjpmStdlib(options, stdlib, shardOptions.length > 0);
   if (!fs.statSync(stdlib, { throwIfNoEntry: false })?.isDirectory())
     throw Error(`missing cjcj-std checkout at ${stdlib}; fetch --repos std,pcre2`);
@@ -1026,12 +929,6 @@ async function buildStdPass(options, crossSdk) {
     const native = path.resolve(options.native || runtime);
     copyTree(native + '/' + roots[0], sdk + '/' + roots[0]);
     for (const rel of roots) copyTree(runtime + '/' + rel, sdk + '/' + rel);
-    // The native install can place the AST archive at the prefix root.
-    if (fs.existsSync(native + '/libcangjie-ast-support.a'))
-      copyTree(
-        native + '/libcangjie-ast-support.a',
-        sdk + '/' + roots[0] + '/libcangjie-ast-support.a',
-      );
     if (winCrossSdk) {
       requireWindowsToolchain('Linux->Windows final-stdlib cross-build');
       stageWindowsMingwLib(path.join(sdk, 'third_party/mingw/lib'), mingw);
@@ -1159,25 +1056,11 @@ async function buildStdPass(options, crossSdk) {
     return;
   }
   let target;
-  if (!cross) {
-    const hostExe = crossSdk ? '' : platform.exe;
-    for (const rel of [
-      'lib/' + tuple + '/libcangjie-ast-support.a',
-      'schema/StdAstFormat.fbs',
-      'include/flatbuffers/StdAstFormat_generated.h',
-      'third_party/flatbuffers/bin/flatc' + hostExe,
-    ])
-      if (!fs.statSync(path.join(sdk, rel)).isFile())
-        throw Error('missing standard-library input: ' + rel);
-  } else {
+  if (cross) {
     delete env.CMAKE_TOOLCHAIN_FILE;
     target = crossToolchain(cross, env, work);
-    const ast = work + '/ast';
-    crossAst(src, target, ast, jobCount);
-    const rel = roots[0] + '/libcangjie-ast-support.a';
-    copyTree(ast + '/' + rel, sdk + '/' + rel);
   }
-  const finish = { options, platform, tuple, out, parent, runtime, include, sdk, darwinSdk, darwinCross, winCrossSdk };
+  const finish = { options, platform, tuple, out, parent, runtime, sdk, darwinSdk, darwinCross, winCrossSdk };
   if (cjpmBuild) {
     if (!hasSelfhostRuntime(sdk, tuple) || !['rt_api', 'rt_net'].every(name =>
       fs.existsSync(path.join(sdk, 'modules', tuple, name + '.cjo'))))
@@ -1278,7 +1161,6 @@ async function buildStdPass(options, crossSdk) {
       ),
     );
   }
-  if (include) buildArgs.push('--include=' + stdlibCmakePath(include, platform.os));
   buildArgs.push(...stdlibBuildFlags(options.stage, cross));
   if (packageShard !== undefined)
     return runStdlibPackageShard({
@@ -1295,7 +1177,7 @@ async function buildStdPass(options, crossSdk) {
     exportStdlibPackages({ build: stdlibBuildDir, tuple, out: packageShardOut });
 }
 
-function finishStd({ options, platform, tuple, out, parent, runtime, include, install, sdk, darwinSdk, darwinCross, winCrossSdk, cjpmBuild = false }) {
+function finishStd({ options, platform, tuple, out, parent, runtime, install, sdk, darwinSdk, darwinCross, winCrossSdk, cjpmBuild = false }) {
   const cross = options.cross;
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   let required = requiredStdOutputs({
@@ -1304,7 +1186,6 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, in
     tuple,
     shared: platform.shared,
     os: platform.os,
-    include,
   });
   if (darwinSdk) {
     const dylibs = ['lib/libstdFFI.dylib', 'runtime/lib/' + tuple + '/libcangjie-std-core.dylib'];
@@ -1340,11 +1221,7 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, in
     copyTree(runtime + '/include', out + '/runtime/include');
   for (const rel of cross ? roots : ['lib', 'runtime'])
     if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
-  if (cross) {
-    const rel = roots[0] + '/libcangjie-ast-support.a';
-    copyTree(sdk + '/' + rel, out + '/' + rel);
-  }
-  installStd(install, out, tuple);
+  installStd(install, out);
   if (cross || options.stage === 'final-stdlib') {
     // A cross compiler runs on the host. Its target modules come from --runtime.
     overlaySelfhostRuntime(cross || darwinSdk || winCrossSdk ? runtime : sdk, out, tuple, { includeModules: true });

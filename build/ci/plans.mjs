@@ -100,7 +100,7 @@ export function parseBootstrap(raw, workflow) {
   return mode;
 }
 
-/** Prepare `source_refs` CSV: llvm|runtime=<40-hex sha>. */
+/** Prepare `source_refs` CSV: llvm=<40-hex sha>. */
 export function parseSourceRefs(raw) {
   return parseKeyValueCsv(raw, {
     label: 'source_refs',
@@ -144,7 +144,6 @@ export function planPrepare(inputs = {}) {
     // Resolve the LLVM cache key before cloning LLVM.
     llvm_commit: refs.llvm ?? repos.llvm.sha,
     llvm_ref: refs.llvm ?? '',
-    runtime_ref: refs.runtime ?? '',
   };
 }
 

@@ -282,7 +282,7 @@ export const RELEASE_MODES = Object.freeze({
 export const RESUME_KEYS = Object.freeze(['seed', 'stage2', 'core', 'host', 'cross', 'ci']);
 
 /** Prepare `source_refs` CSV keys (`key=<40-hex sha>`). */
-export const SOURCE_REF_KEYS = Object.freeze(['llvm', 'runtime']);
+export const SOURCE_REF_KEYS = Object.freeze(['llvm']);
 
 export const PREPARE_BOOTSTRAPS = Object.freeze(['auto', 'seed', 'full']);
 export const RELEASE_BOOTSTRAPS = Object.freeze(['seed', 'incremental', 'full']);

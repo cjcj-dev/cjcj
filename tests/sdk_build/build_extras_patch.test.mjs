@@ -35,7 +35,7 @@ test('the cjpm-only fallback builds reduced stdx and invokes only the pinned cjp
   const dir = fixture(t);
   const sdk = dir + '/sdk';
   const src = dir + '/src';
-  put(sdk + '/include/cangjie/CHIR/IR/AttributeInfo.h', 'class AttributeInfo {};');
+  put(sdk + '/bin/cjc', 'cjc');
   put(dir + '/preload.mjs', `
     import fs from 'node:fs';
     import cp from 'node:child_process';
@@ -53,7 +53,7 @@ test('the cjpm-only fallback builds reduced stdx and invokes only the pinned cjp
   `);
   const result = spawnSync(process.execPath, [
     '--import', dir + '/preload.mjs', repo + '/build/build-extras.mjs', '--only', 'cjpm',
-    '--platform', 'linux-x64', '--sdk', sdk, '--sources', src, '--include', sdk + '/include',
+    '--platform', 'linux-x64', '--sdk', sdk, '--sources', src,
   ], { cwd: dir, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const calls = fs.readFileSync(dir + '/calls', 'utf8').trim().split('\n').map(JSON.parse);

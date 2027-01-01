@@ -29,8 +29,8 @@ export function windowsCrossConfig(mingwDir) {
 }
 
 // llvm-mingw also ships plain `clang`. Setup puts its bin directory first on PATH, but host
-// tools (flatc, tablegen) need the host clang, so move that directory to the end. The compiler's
-// CMake files also run bare x86_64-w64-mingw32-gcc: put those names alone in front, or a
+// tools (tablegen) need the host clang, so move that directory to the end. CMake files also
+// run bare x86_64-w64-mingw32-gcc: put those names alone in front, or a distribution's GNU
 // distribution's GNU MinGW would answer. They are scripts because llvm-mingw's own wrappers
 // look for clang beside the path they were called by.
 export function windowsCrossPath({ bin }, work, searchPath = '') {

@@ -107,7 +107,7 @@ jobs:
         RUNTIME_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/lib/**') }}
         STDLIB_SHA: ${{ steps.std_pins.outputs.stdlib }}
         # Exactly build-stdlib.mjs and its transitive local imports (guarded by release_plan.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/cross-ast.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |
         echo "key=final-std-v6-$PLATFORM-$COMPILER_TREE-$STDLIB_SHA-$RECIPE-$RUNTIME_RECIPE" >> "$GITHUB_OUTPUT"
     - name: Check for cached final std
@@ -242,7 +242,7 @@ jobs:
         rm -rf ../pure-runtime ../pure-runtime.work
     - name: Build final stdlib shard
       run: &build_final_std |-
-        args=(--stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include)
+        args=(--stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2)
         args+=(--local-mode-api)
         case "$PLATFORM" in
           windows-x64|darwin-*) args+=(--platform "$PLATFORM" --native ../base/native) ;;
@@ -378,7 +378,7 @@ jobs:
           find "${trees[@]}" -type l -printf '%p -> %l\n' | LC_ALL=C sort
         } > ../stage3-inputs.sha256
         node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm --github-output ../stage3-inputs.sha256
-        node build/ci.mjs stage3-cache-key --refs ../base/llvm.ref,../base/runtime.ref,../stage3-inputs.sha256 --repo-inputs "$REPO_INPUTS" --github-output "$GITHUB_OUTPUT"
+        node build/ci.mjs stage3-cache-key --refs ../base/llvm.ref,../stage3-inputs.sha256 --repo-inputs "$REPO_INPUTS" --github-output "$GITHUB_OUTPUT"
     - name: Restore incremental stage 3 target cache
       id: target_cache
       uses: actions/cache/restore@v6.1.0

@@ -1,25 +1,12 @@
 /**
- * Installation steps shared by stage and extras builds: compiler include
- * validation, tool libraries, cjdb and envsetup scripts.
+ * Installation steps shared by stage and extras builds: tool libraries,
+ * cjdb and envsetup scripts.
  */
 
 import crypto from 'node:crypto';
 import sync from 'node:fs';
 import path from 'node:path';
 import { copyTree, ensureDir, rmrf, run, runCapture } from '../common.mjs';
-
-export function requireCompilerInclude(includeDir) {
-  if (typeof includeDir !== 'string' || !includeDir)
-    throw Error('--include requires a compiler include directory');
-  const include = path.resolve(includeDir);
-  const header = path.join(include, 'cangjie/CHIR/IR/AttributeInfo.h');
-  const source = sync.readFileSync(header, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
-  if (!/\bclass\s+AttributeInfo\s*\{/.test(source))
-    throw Error(
-      `--include requires the C++ compiler header defining class AttributeInfo: ${header}; use the native compiler include directory`,
-    );
-  return include;
-}
 
 function setLlvmRpath(file, rpath, readelfCapture, patchelfRun) {
   const fd = sync.openSync(file, 'r');
@@ -392,13 +379,6 @@ const WINDOWS_DUPLICATE_LLVM_AUX_DLLS = Object.freeze([
   'libLTO.dll',
   'liblldb.dll',
 ]);
-
-// The debugger and its shared dependency must come from the same compiler
-// install. Neither the seed runtime nor stdlib supplies this library.
-export function installCjdbRuntime(native, sdk, platform) {
-  const rel = path.join('runtime/lib', platform.tuple, 'libboundscheck' + platform.shared);
-  if (sync.existsSync(path.join(native, rel))) copyTree(path.join(native, rel), path.join(sdk, rel));
-}
 
 export function installCjdb(
   sdk,

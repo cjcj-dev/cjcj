@@ -99,13 +99,11 @@ export const PACKAGED_SDK_MANIFEST = Object.freeze({
   ]),
   directories: Object.freeze([
     'bin',
-    'include',
     'lib',
     'modules',
     'runtime/include',
     'runtime/lib',
     'schema',
-    'third_party/flatbuffers',
     'third_party/mingw',
     'third_party/llvm/bin',
     'third_party/llvm/lib',
@@ -578,7 +576,9 @@ function wasmOverlayFiles(key, tuple, exe) {
   const component = { 'wasm32-wasip2': wasip2Files, 'wasm32-wasip3': wasip3Files }[key];
   const files = (component ? [''] : ['', 'install-ON/']).flatMap((prefix) => [
     ...(prefix ? [prefix + 'modules/' + tuple + '/std/std.core.cjo'] : []),
+    prefix + 'modules/' + tuple + '/std/std.ast.cjo',
     prefix + 'lib/' + tuple + '/libcangjie-std-core.a',
+    prefix + 'lib/' + tuple + '/libcangjie-std-ast.a',
     prefix + 'runtime/lib/' + tuple + '/libcangjie-runtime.a',
   ]);
   // wasm32-js links libc from its own directories, wasm32-wasi from the shipped sysroot.

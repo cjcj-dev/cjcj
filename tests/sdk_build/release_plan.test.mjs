@@ -485,25 +485,22 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.equal(fs.existsSync(path.join(out, 'bin/cjc.exe.entry')), false);
 });
 
-test('Linux->Windows final-stdlib cross-build stages MinGW libs, skips flatc .exe, and checks Windows macro DLLs', t => {
+test('Linux->Windows final-stdlib cross-build stages MinGW libs from a lean native base and checks Windows macro DLLs', t => {
   if (process.platform !== 'linux' || process.arch !== 'x64') return;
   const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'linux-stage2');
   const rt = path.join(dir, 'win-runtime'), nat = path.join(dir, 'win-native');
-  const mingw = path.join(dir, 'win-mingw'), inc = path.join(dir, 'win-include'), out = path.join(dir, 'out');
+  const mingw = path.join(dir, 'win-mingw'), out = path.join(dir, 'out');
   const log = path.join(dir, 'win-std-log.json'), preload = path.join(dir, 'preload.mjs');
   const tuple = 'windows_x86_64_cjnative';
   put(path.join(src, 'std/CMakeLists.txt'), 'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package" OFF)\n');
   put(path.join(src, 'std/libs/std/ast/native/CMakeLists.txt'), 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
   put(path.join(src, 'std/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
   put(path.join(src, 'pcre2/CMakeLists.txt'), 'pcre2');
-  put(path.join(sdk, 'schema/StdAstFormat.fbs'), 'fbs');
-  put(path.join(sdk, 'include/flatbuffers/StdAstFormat_generated.h'), 'hdr');
-  put(path.join(sdk, 'third_party/flatbuffers/bin/flatc'), 'linux-flatc');
+  put(path.join(sdk, 'bin/cjc'), 'linux-cjc');
   put(path.join(rt, 'lib/' + tuple + '/libcangjie-runtime.a'), 'rt-a');
   put(path.join(rt, 'runtime/lib/' + tuple + '/libcangjie-runtime.dll'), 'rt-dll');
   put(path.join(rt, 'include/Cangjie.h'), 'h');
-  put(path.join(nat, 'lib/' + tuple + '/libcangjie-ast-support.a'), 'ast');
-  put(path.join(inc, 'cangjie/CHIR/IR/AttributeInfo.h'), 'class AttributeInfo {};\n');
+  put(path.join(nat, 'lib/' + tuple + '/libclang_rt-builtins.a'), 'rt-builtins');
   for (const f of ['crt2.o', 'dllcrt2.o', 'crtbegin.o', 'CRT_glob.o', 'crtend.o', 'libmsvcrt.a', 'libmingw32.a', 'libmingwex.a', 'libmoldname.a', 'libm.a', 'libpthread.a', 'libc++.dll.a', 'libunwind.dll.a']) {
     put(path.join(mingw, 'x86_64-w64-mingw32/lib', f), f);
   }
@@ -545,7 +542,7 @@ cp.spawnSync = (cmd, args, opts) => {
     '--import', preload,
     path.join(repo, 'build/build-stdlib.mjs'),
     '--stage', 'final-stdlib', '--platform', 'windows-x64',
-    '--sources', src, '--runtime', rt, '--native', nat, '--sdk', sdk, '--include', inc, '--out', out,
+    '--sources', src, '--runtime', rt, '--native', nat, '--sdk', sdk, '--out', out,
   ], {cwd: dir, encoding: 'utf8', env: {...process.env, CJCJ_WINDOWS_TOOLCHAIN: mingw}});
   assert.equal(child.status, 0, child.stderr);
   const calls = JSON.parse(fs.readFileSync(log, 'utf8'));
@@ -572,11 +569,11 @@ function loadReleaseWorkflow(name = 'release') {
 }
 
 for (const [workflow, job, fragment] of [
-  ['release', 'host-sdk-extras-tools-darwin-x64', 'tools,stdx,compiler'],
-  ['release', 'host-sdk-extras-stdx-darwin-x64', 'repos stdx,compiler'],
+  ['release', 'host-sdk-extras-tools-darwin-x64', 'tools,stdx'],
+  ['release', 'host-sdk-extras-stdx-darwin-x64', 'repos stdx'],
   ['release-host-sdk', 'stdlib-shard', 'std,cjcjRuntime,pcre2'],
-  ['release', 'host-sdk-extras-tools-darwin', 'tools,stdx,compiler'],
-  ['release', 'host-sdk-extras-stdx-darwin', 'repos stdx,compiler'],
+  ['release', 'host-sdk-extras-tools-darwin', 'tools,stdx'],
+  ['release', 'host-sdk-extras-stdx-darwin', 'repos stdx'],
   ['release', 'cross-std-linux', 'std,cjcjRuntime,pcre2'],
 ]) {
   test(`parallel sources in ${job}`, () => {
@@ -604,7 +601,7 @@ test('parallel sources overlap, preserve overrides and propagate checkout failur
   for (const fail of ['', 'yes']) {
     const out = path.join(dir, fail || 'ok');
     const result = spawnSync(process.execPath, ['build/setup.mjs', 'sources', '--out', out,
-      '--repos', 'std,cjcjRuntime,pcre2,compiler', '--override', `std=${sha}`, '--parallel'],
+      '--repos', 'std,cjcjRuntime,pcre2,stdx', '--override', `std=${sha}`, '--parallel'],
       {cwd: repo, encoding: 'utf8', env: {...process.env, PATH: `${dir}:${process.env.PATH}`, FAIL_CHECKOUT: fail}});
     if (fail) {
       assert.notEqual(result.status, 0);
@@ -612,7 +609,7 @@ test('parallel sources overlap, preserve overrides and propagate checkout failur
     } else {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(fs.readFileSync(path.join(out, 'std/started'), 'utf8'), sha);
-      assert.ok(fs.existsSync(path.join(out, 'compiler/started')));
+      assert.ok(fs.existsSync(path.join(out, 'stdx/started')));
     }
   }
 });

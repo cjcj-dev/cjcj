@@ -8,8 +8,8 @@ import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { CANGJIE_PASSES_ARCHIVE } from '../../build/package/layout.mjs';
 
-const NON_DARWIN_STDX_CMD = ['node build/build-extras.mjs --only "$only" --sdk ../host-sdk --include ../base/native/include --host-sdk ../base/host --sources ../src'];
-const NON_DARWIN_TOOLS_CMD = ['node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --sdk ../host-sdk --include ../base/native/include --host-sdk ../base/host --sources ../src --cjbind "../base/tools/cjbind$suffix" --lombok ../jars/lombok-1.18.36.jar'];
+const NON_DARWIN_STDX_CMD = ['node build/build-extras.mjs --only "$only" --sdk ../host-sdk --host-sdk ../base/host --sources ../src'];
+const NON_DARWIN_TOOLS_CMD = ['node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --sdk ../host-sdk --host-sdk ../base/host --sources ../src --cjbind "../base/tools/cjbind$suffix" --lombok ../jars/lombok-1.18.36.jar'];
 const EXTRAS_JOBS = {
   'host-sdk-extras-stdx-linux-x64': NON_DARWIN_STDX_CMD,
   'host-sdk-extras-tools-linux-x64': NON_DARWIN_TOOLS_CMD,
@@ -17,8 +17,8 @@ const EXTRAS_JOBS = {
   'host-sdk-extras-tools-linux-aarch64': NON_DARWIN_TOOLS_CMD,
   'host-sdk-extras-stdx-windows-x64': NON_DARWIN_STDX_CMD,
   'host-sdk-extras-tools-windows-x64': NON_DARWIN_TOOLS_CMD,
-  'host-sdk-extras-stdx-darwin': ['node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include'],
-  'host-sdk-extras-tools-darwin': ['node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"'],
+  'host-sdk-extras-stdx-darwin': ['node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src'],
+  'host-sdk-extras-tools-darwin': ['node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"'],
 };
 
 function jobs(name) {

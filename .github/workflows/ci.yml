@@ -143,7 +143,7 @@ jobs:
     - name: Unpack native base
       id: base
       if: env.FAST_CI != 'true'
-      # Verify {llvm,runtime}.ref against build/pins.json whenever the selected Prepare matches the pins
+      # Verify llvm.ref against build/pins.json whenever the selected Prepare matches the pins
       # (as release.yml always does); a same-LLVM fallback base legitimately carries other refs.
       run: node build/ci.mjs unpack-base --dir ../base --verify "$VERIFY_BASE" --github-output "$GITHUB_OUTPUT"
       env:

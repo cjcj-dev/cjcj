@@ -53,7 +53,7 @@ const smokeSources = {
   '06_stack_overflow.cj': sync.readFileSync(
     path.join(repo, 'tests/native_programs/stack_overflow_alignment.cj'), 'utf8',
   ),
-  // std.ast.cjo depends on flatbuffers.cjo, so an SDK packaged without it cannot compile this file.
+  // Verify pure-Cangjie std.ast parsing works in the packaged SDK.
   '07_std_ast.cj':
     'import std.ast.*\n\nmain(): Int64 {\n    let decl = parseDecl(quote(func answer(): Int64 { 42 }))\n    println((decl as FuncDecl).getOrThrow().identifier.value)\n    return 0\n}',
   // Runtime Float16 conversions exercise __trunc{d,s}fhf2 and __extendhf{d,s}f2 in libclang_rt-builtins.a

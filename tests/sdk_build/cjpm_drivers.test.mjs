@@ -338,6 +338,7 @@ function stdFixture(t) {
   const f = fixture(t, `
     for (const file of ['cjpm.toml', 'build.cj', 'libs/std/core/core.cj']) fs.accessSync(file);
     emit('modules/' + tuple + '/std/std.core.cjo');
+    emit('modules/' + tuple + '/std/std.ast.cjo');
     emit('lib/' + tuple + '/libcangjie-std-core.a');
     emit('runtime/lib/' + tuple + '/libcangjie-std-core.so');
   `);
@@ -346,8 +347,6 @@ function stdFixture(t) {
   f.put('src/std/libs/std/core/core.cj', 'package std.core');
   f.put('src/std/build.py', 'import sys\nopen("ran", "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(7)\n');
   f.put('src/pcre2/deps/sljit/sljit_src/sljitLir.c');
-  for (const file of ['lib/' + tuple + '/libcangjie-ast-support.a', 'schema/StdAstFormat.fbs',
-    'include/flatbuffers/StdAstFormat_generated.h', 'third_party/flatbuffers/bin/flatc']) f.put('sdk/' + file);
   f.put('runtime/lib/' + tuple + '/input.a');
   f.put('runtime/runtime/lib/' + tuple + '/libcangjie-runtime.so');
   for (const mod of ['rt_obj', 'rt_api', 'rt_net']) {

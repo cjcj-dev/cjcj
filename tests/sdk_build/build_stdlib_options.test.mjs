@@ -6,7 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 import {hasSelfhostRuntime,overlaySelfhostRuntime,requiredStdOutputs,stdlibBuildFlags,stdlibDisposableOptimization} from '../../build/build-stdlib.mjs';
 import { repo } from '../../build/common.mjs';
-import { stageCrossAstSource } from '../../build/compiler/cross-ast.mjs';
 import { crossTuples } from '../../build/lib/platforms.mjs';
 
 const tuple='linux_x86_64_cjnative';
@@ -21,7 +20,7 @@ const deprecatedFlag='--build-args=--warn-off=deprecated';
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
 const launcherNames=['CMAKE_C_COMPILER_LAUNCHER','CMAKE_CXX_COMPILER_LAUNCHER'];
 
-function runStd(t,stage,outputs,{include=false,cross,launchers={},cmakeSource,failBuild=false}={}){
+function runStd(t,stage,outputs,{cross,launchers={},cmakeSource,failBuild=false}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-std-options-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const put=(file,content='fixture',mode)=>{
@@ -29,32 +28,15 @@ function runStd(t,stage,outputs,{include=false,cross,launchers={},cmakeSource,fa
     fs.mkdirSync(path.dirname(dest),{recursive:true});
     fs.writeFileSync(dest,content,{mode});
   };
-  for(const file of ['sources/pcre2/CMakeLists.txt',`sdk/lib/${tuple}/libcangjie-ast-support.a`,
-    'sdk/schema/StdAstFormat.fbs','sdk/include/flatbuffers/StdAstFormat_generated.h',
-    'sdk/third_party/flatbuffers/bin/flatc',`runtime/lib/${tuple}/input.a`,
+  for(const file of ['sources/pcre2/CMakeLists.txt','sdk/bin/cjc',`runtime/lib/${tuple}/input.a`,
     `runtime/runtime/lib/${tuple}/libcangjie-runtime.so`])put(file);
   const args=['--stage',stage,'--platform','linux-x64','--sources','sources','--sdk','sdk','--runtime','runtime','--out','out','--jobs','1'];
   const env={...process.env,CANGJIE_HOME:''};
   for(const name of launcherNames)delete env[name];
   Object.assign(env,launchers);
-  if(include){
-    put('include/cangjie/CHIR/IR/AttributeInfo.h','class AttributeInfo {};');
-    args.push('--include','include');
-  }
   if(cross){
     args.push('--cross',cross);
-    put('sources/compiler/CMakeLists.txt');
-    put('sources/flatbuffers/header');
-    env.PATH=path.join(dir,'bin')+path.delimiter+env.PATH;
     env.ANDROID_NDK_ROOT=path.join(dir,'ndk');
-    env.AST_ARCHIVE=path.join(dir,`out.work/ast/lib/${crossTuples[cross]}/libcangjie-ast-support.a`);
-    put('bin/cmake',`#!/bin/sh
-set -eu
-if [ "$1" = --install ]; then
-  mkdir -p "$(dirname "$AST_ARCHIVE")"
-  printf ast > "$AST_ARCHIVE"
-fi
-`,0o755);
   }
   const stdlib='sources/std';
   if(cmakeSource!==undefined)put(`${stdlib}/cmake/modules/AddCangjieSource.cmake`,cmakeSource);
@@ -99,29 +81,13 @@ function toggleArgs(args){
   });
 }
 
-test('cross AST stages boundscheck placeholders and leaves the compiler sources alone',t=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-ast-'));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  const compiler=path.join(dir,'compiler'),work=path.join(dir,'work');
-  const rules='if(NOT EXISTS ${BOUNDSCHECK})\r\n  execute_process(COMMAND git clone)\r\nendif()\n';
-  fs.mkdirSync(path.join(compiler,'third_party/boundscheck/src'),{recursive:true});
-  fs.writeFileSync(path.join(compiler,'CMakeLists.txt'),rules);
-  fs.writeFileSync(path.join(compiler,'third_party/boundscheck/src/memcpy_s.c'),'real');
-  stageCrossAstSource(compiler,work);
-  for(const root of [compiler,work])assert.equal(fs.readFileSync(path.join(root,'CMakeLists.txt'),'utf8'),rules);
-  const sources=path.join(work,'third_party/boundscheck/src');
-  assert.deepEqual(fs.readdirSync(sources).sort(),['memset_s.c','secureprintoutput_a.c','snprintf_s.c','vsnprintf_s.c']);
-  for(const name of fs.readdirSync(sources))assert.equal(fs.statSync(path.join(sources,name)).size,0,name);
-  assert.deepEqual(fs.readdirSync(path.join(compiler,'third_party/boundscheck/src')),['memcpy_s.c']);
-});
-
 test('stdlib passes both CMake launchers to build.py when configured',{skip:process.platform!=='linux'},t=>{
   const launchers={
     CMAKE_C_COMPILER_LAUNCHER:'/mock cache/c launcher',
     CMAKE_CXX_COMPILER_LAUNCHER:'/mock cache/cxx launcher',
   };
   for(const expected of [launchers,{}]){
-    const {child,buildLaunchers}=runStd(t,'bootstrap-stdlib',[...coreOutputs,bc],{launchers:expected});
+    const {child,buildLaunchers}=runStd(t,'bootstrap-stdlib',[...coreOutputs,bc,ast],{launchers:expected});
     assert.equal(child.status,0,child.stderr);
     assert.deepEqual(buildLaunchers,expected);
   }
@@ -134,7 +100,7 @@ for(const [stage,flags,buildArgsExpected] of [
 ]){
   test(`${stage}: build.py receives the expected stdlib switches`,t=>{
     if(process.platform==='linux'){
-      const {child,buildArgs}=runStd(t,stage,[...coreOutputs,bc,ast],{include:true});
+      const {child,buildArgs}=runStd(t,stage,[...coreOutputs,bc,ast]);
       assert.equal(child.status,0,child.stderr);
       assert.deepEqual(toggleArgs(buildArgs),flags);
       assert.deepEqual(buildArgs.filter(arg=>arg.startsWith('--build-args=')),buildArgsExpected);
@@ -148,22 +114,22 @@ for(const [stage,flags,buildArgsExpected] of [
   test(`${stage}: validates the expected Linux stdlib outputs`,t=>{
     const final=stage==='final-stdlib';
     if(process.platform==='linux'){
-      const {child}=runStd(t,stage,[...coreOutputs,ast],{include:true});
+      const {child}=runStd(t,stage,[...coreOutputs,ast]);
       assert.equal(child.status,final?1:0,child.stderr);
       if(final)assert.match(child.stderr,/ENOENT.*modules\/linux_x86_64_cjnative\/std\/libstd\.core\.bc/);
     }
     const inputs={stage,tuple,shared:'.so',os:'linux'};
-    const expected=final?[...coreOutputs,bc]:coreOutputs;
+    const expected=final?[...coreOutputs,bc,ast]:[...coreOutputs,ast];
     assert.deepEqual(requiredStdOutputs(inputs),expected);
-    assert.deepEqual(requiredStdOutputs({...inputs,include:'/headers'}),[...expected,ast]);
   });
 }
 
-test('final-stdlib: Darwin validation requires dylibs without Linux bitcode',()=>{
+test('final-stdlib: Darwin validation requires dylibs and std.ast without Linux bitcode',()=>{
   const tuple='darwin_aarch64_cjnative';
   assert.deepEqual(requiredStdOutputs({stage:'final-stdlib',tuple,os:'darwin',shared:'.dylib'}),[
     `modules/${tuple}/std/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a`,
     `runtime/lib/${tuple}/libcangjie-std-core.dylib`,'lib/libstdFFI.dylib',
+    `modules/${tuple}/std/std.ast.cjo`,
   ]);
 });
 
@@ -176,7 +142,7 @@ for(const cross of Object.keys(crossTuples)){
       ...(cross.startsWith('ohos-')?[`${modules}/std.interop.arkts.cjo`,`lib/${tuple}/libcangjie-std-interop.arkts.a`]:[]),
       `${modules}/std.ast.cjo`];
     if(cross==='android-aarch64'&&process.platform==='linux'){
-      const {child,buildArgs}=runStd(t,'bootstrap-stdlib-rebuild',outputs,{cross,include:true});
+      const {child,buildArgs}=runStd(t,'bootstrap-stdlib-rebuild',outputs,{cross});
       assert.equal(child.status,0,child.stderr);
       assert.deepEqual(toggleArgs(buildArgs),[]);
       assert.deepEqual(buildArgs.filter(arg=>arg.startsWith('--build-args=')),[deprecatedFlag]);
@@ -187,7 +153,7 @@ for(const cross of Object.keys(crossTuples)){
     }
     // WASI uses its own producer. Windows/Linux release overlays come from prebuilt SDKs.
     if(!['wasm32-wasi','windows-x64','linux-x64'].includes(cross)){
-      assert.deepEqual(requiredStdOutputs({stage:'final-stdlib',cross,tuple,os:'linux',shared:'.so',include:'/headers'}),outputs);
+      assert.deepEqual(requiredStdOutputs({stage:'final-stdlib',cross,tuple,os:'linux',shared:'.so'}),outputs);
     }
   });
 }
@@ -214,20 +180,20 @@ test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddC
 
   if(process.platform!=='linux')return;
   for(const stage of ['bootstrap-stdlib','bootstrap-stdlib-rebuild']){
-    const {child,buildArgs,seenCmake,finalCmake}=runStd(t,stage,[...coreOutputs,bc],{cmakeSource:cmakeOriginal});
+    const {child,buildArgs,seenCmake,finalCmake}=runStd(t,stage,[...coreOutputs,bc,ast],{cmakeSource:cmakeOriginal});
     assert.equal(child.status,0,child.stderr);
     assert.ok(buildArgs.includes('--stdlib-opt-level=-O1'),`${stage} must pass --stdlib-opt-level=-O1: ${JSON.stringify(buildArgs)}`);
     assert.equal(buildArgs.includes('--stdlib-opt-level'),false,`${stage} must not split --stdlib-opt-level and -O1 into two argparse tokens`);
     assert.equal(seenCmake,cmakeOriginal,`${stage} must not mutate AddCangjieSource.cmake`);
     assert.equal(finalCmake,cmakeOriginal,`${stage} must leave AddCangjieSource.cmake untouched`);
   }
-  const failed=runStd(t,'bootstrap-stdlib-rebuild',[...coreOutputs,bc],{cmakeSource:cmakeOriginal,failBuild:true});
+  const failed=runStd(t,'bootstrap-stdlib-rebuild',[...coreOutputs,bc,ast],{cmakeSource:cmakeOriginal,failBuild:true});
   assert.notEqual(failed.child.status,0);
   assert.equal(failed.seenCmake,cmakeOriginal);
   assert.equal(failed.finalCmake,cmakeOriginal);
 
   // Final final-stdlib must stay at default -O2 with no --stdlib-opt-level override.
-  const finalRun=runStd(t,'final-stdlib',[...coreOutputs,bc,ast],{include:true,cmakeSource:cmakeOriginal});
+  const finalRun=runStd(t,'final-stdlib',[...coreOutputs,bc,ast],{cmakeSource:cmakeOriginal});
   assert.equal(finalRun.child.status,0,finalRun.stderr);
   assert.equal(finalRun.buildArgs.includes('--stdlib-opt-level'),false,'final-stdlib must not pass --stdlib-opt-level');
   assert.equal(finalRun.seenCmake,cmakeOriginal,'final-stdlib must keep -O2');
@@ -246,9 +212,7 @@ test('serial and sharded CMake builds use sources/std even with a root cjpm mani
     fs.writeFileSync(dest, content);
   };
   for (const file of [
-    'sources/pcre2/README', `sdk/lib/${tuple}/libcangjie-ast-support.a`,
-    'sdk/schema/StdAstFormat.fbs', 'sdk/include/flatbuffers/StdAstFormat_generated.h',
-    'sdk/third_party/flatbuffers/bin/flatc', `runtime/lib/${tuple}/input.a`,
+    'sources/pcre2/README', 'sdk/bin/cjc', `runtime/lib/${tuple}/input.a`,
     `runtime/runtime/lib/${tuple}/input.so`,
   ]) put(file);
   put('sources/std/build.py', `import shutil, subprocess, sys
@@ -397,9 +361,9 @@ if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo')
 const child = spawnSync(process.execPath, [${JSON.stringify(path.join(repo, 'build/build-stdlib.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit' });
 console.error('stdlib rc=' + child.status);
 process.exit(child.status ?? 1);`);
-  put('base/native/include/cangjie/CHIR/IR/AttributeInfo.h', 'class AttributeInfo {};');
   // CMake canonicalizes the build root. Keep the launcher and generated paths identical.
   fs.renameSync(path.join(dir, 'sources'), path.join(dir, 'src'));
+  fs.mkdirSync(path.join(dir, 'base'), { recursive: true });
   for (const [target, link] of [['src', 'sources'], ['../runtime', 'base/runtime'], ['packages', 'stdlib-shards']])
     fs.symlinkSync(target, path.join(dir, link));
   for (const mode of ['unavailable', 'complete', 'build', 'install', 'check', 'partial']) {

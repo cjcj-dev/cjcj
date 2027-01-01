@@ -5,21 +5,13 @@
       "url": "https://github.com/cjcj-dev/cjcj-llvm.git",
       "sha": "ccb9994bd79d18250b992b9d863d4c12ef5d9932"
     },
-    "runtime": {
-      "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "a1cef01017457d428a16abdd117b016eadd6aa4d"
-    },
     "cjcjRuntime": {
       "url": "https://github.com/cjcj-dev/cjcj-runtime.git",
       "sha": "7e4405080735f591570309a2a7c48e920a155ec8"
     },
-    "compiler": {
-      "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
-      "sha": "29652e3e6fcd498613a4a292d701af5aacde99c6"
-    },
     "std": {
       "url": "https://github.com/cjcj-dev/cjcj-std.git",
-      "sha": "0daf3b431ea1789246adc5288fb0819fb27174d4"
+      "sha": "2af43fa6cf6d9011347d1813a6cc96094850acdf"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cjcj-stdx.git",
@@ -27,23 +19,15 @@
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "3e994da773319894db1e29711d09c517246dcc2c"
+      "sha": "b5a4a9b61d76c66d58b0c9ef30140c580f6d1a65"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",
       "sha": "89dc4b378fabdbf86bc04a50dbdaf4fde51256c7"
     },
-    "bounds": {
-      "url": "https://gitcode.com/openharmony/third_party_bounds_checking_function.git",
-      "sha": "2ae82839ecaaa7d031e66ccbd2076d671acfd615"
-    },
     "pcre2": {
       "url": "https://github.com/PCRE2Project/pcre2.git",
       "sha": "b2bd4254b379b9d7dc9a3dda060a7e27009ccdff"
-    },
-    "flatbuffers": {
-      "url": "https://gitcode.com/openharmony/third_party_flatbuffers.git",
-      "sha": "c3e4d69cbd5950e43f775ba76eadb30750d6e0b7"
     },
     "cjcjLibs": {
       "url": "https://github.com/cjcj-dev/cjcj-libs.git",

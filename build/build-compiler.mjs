@@ -39,7 +39,7 @@ import {
   sdkPlatform,
   winX64OnLinux,
 } from './lib/platforms.mjs';
-import { installCjdbRuntime, installPluginSdk, windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
+import { installPluginSdk, windowsDuplicateLlvmToolDlls } from './lib/sdk-install.mjs';
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
   WINDOWS_MINGW_CRT,
@@ -289,11 +289,17 @@ export async function resolveProductBinary(binDir, phase = 'product', { windows 
 export const NATIVE_REPLACED_HOST_TREES = Object.freeze([
   'third_party/llvm',
   'third_party/python',
-  'third_party/flatbuffers',
-  'schema',
 ]);
 /** Native-base trees installNative overlays onto the copied host SDK. */
-export const NATIVE_SDK_TREES = Object.freeze([...NATIVE_REPLACED_HOST_TREES, 'tools', 'include', 'lib']);
+export const NATIVE_SDK_TREES = Object.freeze([...NATIVE_REPLACED_HOST_TREES, 'tools', 'lib']);
+
+/** Legacy C++ host-SDK paths (from 0.0.7/0.0.10 bootstrap seeds) never carried into stage1. */
+export const LEGACY_HOST_EXCLUSIONS = Object.freeze([
+  'third_party/flatbuffers',
+  'include',
+  'include/flatbuffers',
+  'schema/StdAstFormat.fbs',
+]);
 
 /** Host-SDK paths (POSIX, relative) that copyHost leaves to the native base and stage1 build. */
 export function copyHostExclusions(platform) {
@@ -308,31 +314,38 @@ export function copyHostExclusions(platform) {
       'libcangjie-frontend.dll',
       'libcangjie-lsp.dll',
     );
+  const legacyRuntime = [
+    'runtime/lib/' + platform.tuple + '/libboundscheck' + platform.shared,
+    'lib/' + platform.tuple + '/libcangjie-ast-support.a',
+    ...(platform.os === 'win32'
+      ? ['runtime/lib/' + platform.tuple + '/libboundscheck.dll.a']
+      : []),
+  ];
   return Object.freeze([
     'bin/cjc' + platform.exe,
     'bin/cjc-frontend' + platform.exe,
     'tools/lib',
     ...NATIVE_REPLACED_HOST_TREES,
+    ...LEGACY_HOST_EXCLUSIONS,
+    ...legacyRuntime,
     ...owned.map((name) => 'tools/bin/' + name),
   ]);
 }
 
 export function copyHost(host, out, platform) {
   const skip = new Set(copyHostExclusions(platform));
+  const legacyBoundscheckPrefix = 'runtime/lib/' + platform.tuple + '/libboundscheck';
   copyTree(host, out, {
-    filter: (file) => !skip.has(path.relative(host, file).split(path.sep).join('/')),
+    filter: (file) => {
+      const rel = path.relative(host, file).split(path.sep).join('/');
+      return !skip.has(rel) && !rel.startsWith(legacyBoundscheckPrefix);
+    },
   });
 }
 
 function installNative(native, out, platform, mingw) {
-  installCjdbRuntime(native, out, platform);
   for (const rel of NATIVE_SDK_TREES)
     if (sync.existsSync(native + '/' + rel)) copyTree(native + '/' + rel, out + '/' + rel);
-  if (sync.existsSync(native + '/libcangjie-ast-support.a'))
-    copyTree(
-      native + '/libcangjie-ast-support.a',
-      out + '/lib/' + platform.tuple + '/libcangjie-ast-support.a',
-    );
   if (platform.os === 'win32') {
     for (const dll of WINDOWS_CXX_RUNTIME_DLLS)
       copyTree(windowsCxxRuntimeDll(native, mingw, dll), path.join(out, 'bin', dll));
@@ -650,7 +663,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   const darwinCross = linuxDarwinSdk ? darwinCrossConfig(platform, out + '.work') : null;
   if (darwinSdk) {
     overlayDarwinStdTuple(std, sdk, platform.tuple);
-    copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
     installNative(native, out, platform);
     copyTree(std, out);
     for (const file of ['LICENSE', 'Open_Source_Software_Notice.docx'])
@@ -659,14 +671,13 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     // Only .a + .cjo outputs are produced; nothing is installed into --out.
     // Sharded final-std artifacts contain only modules/<tuple> (no lib/ or runtime/lib/).
     copyTree(path.join(std, 'modules', platform.tuple), path.join(sdk, 'modules', platform.tuple));
-    for (const dir of ['lib/' + platform.tuple, 'runtime/lib/' + platform.tuple, 'third_party/flatbuffers/modules']) {
+    for (const dir of ['lib/' + platform.tuple, 'runtime/lib/' + platform.tuple]) {
       const srcDir = path.join(std, dir);
       if (isDirectory(srcDir)) copyTree(srcDir, path.join(sdk, dir));
     }
   } else if (winCrossSdk) {
     requireWindowsToolchain('Linux->Windows stage3 cross-build');
     overlayDarwinStdTuple(std, sdk, platform.tuple);
-    copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
     stageWindowsMingwLib(path.join(sdk, 'third_party/mingw/lib'), mingw);
     installNative(native, out, platform, mingw);
     const winBaseHost = options['windows-host'] ? path.resolve(options['windows-host']) : null;

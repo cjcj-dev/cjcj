@@ -1,53 +1,36 @@
-# SDK source audit for v0.0.9
+# SDK source audit
 
-The three remaining GitCode URLs in `build/`, `.github/` and `tests/sdk_build/` are
-`repos.javaInterop`, `repos.bounds` and `repos.flatbuffers` in [pins.json](pins.json).
-`setup.mjs sources` fetches each by commit through `lib/download.mjs`.
-`ci.mjs` lists all three in `REQUIRED_REPOS`.
+The legacy C++ repositories (`repos.compiler`, `repos.runtime`, `repos.bounds`,
+and `repos.flatbuffers`) have been removed from [pins.json](pins.json),
+`REQUIRED_REPOS`, and all build/CI workflows. `repos.javaInterop` is the only
+remaining GitCode URL in `build/`, `.github/`, and `tests/sdk_build/`.
+`setup.mjs sources` fetches each pinned repository by commit through
+`lib/download.mjs`.
 
-## bounds
+## Direct LLVM, libxml2, and standalone LLDB
 
-- Only Prepare's native LLVM build and LLVM shards fetch `repos.bounds`.
-  The pinned compiler (`29652e3e6f`) needs it for the full CJC/CJDB build.
-  `build-llvm.mjs` stages the checkout at `third_party/boundscheck`.
-  Keep the required pin and the LLVM component hash until that compiler changes.
-- The compiler also attempts a GitCode clone during AST-only configuration.
-  CMake skips the clone when `third_party/boundscheck` exists, so
-  `compiler/cross-ast.mjs` puts empty placeholder sources there in a private
-  compiler copy. Cross stdlib builds request only `cangjie-ast-support`, which
-  compiles none of them. Drop the placeholders when the compiler drops the rules.
-- Host SDK assembly takes the debugger's shared library from the native
-  compiler install when present. Windows also keeps the compiler's copy in
-  `third_party/llvm/bin`. Runtime staging excludes old seed copies.
-- Runtime, stdlib and cross component hashes omit the pin. Bootstrap, host
-  shards and cross builds fetch `std,pcre2` and target-specific inputs, plus
-  `cjcjRuntime` when rebuilding the runtime. Neither the CMake nor the manual
-  WASI builder needs external sources for checked buffer operations.
+- Prepare's native LLVM build and LLVM shards fetch only `repos.llvm`.
+- `build-llvm.mjs` invokes CMake directly for LLVM/Clang/LLD/compiler-rt,
+  libxml2, and standalone LLDB (`LLDB_ENABLE_CANGJIE_EXPR=OFF`), using the
+  vendored `CangjieDemangle` and `UGTypeKind.h` in `cjcj-llvm`.
+- `build-compiler.mjs` (`copyHostExclusions`) continues to strip legacy C++
+  trees (`third_party/flatbuffers`, `include`, `schema/StdAstFormat.fbs`,
+  `libboundscheck*`, `libcangjie-ast-support.a`) when bootstrapping from an
+  older host SDK seed.
 
-## Standard libraries and runtime
+## Standard libraries, runtime, and tools
 
-`repos.std` and `repos.stdx` check out directly to `std/` and `stdx/` under
-`--sources`. The std manifest, build scripts, CMake project and `libs/std/`
-share that project root. All targets build their runtime from `cjcjRuntime`;
-the seed SDK supplies bootstrap binaries and public headers.
-
-Prepare takes both Linux GC probes from `cjcj-runtime/tests/gc_unit/`.
-The rebuilt runtime supplies `runtime/include/Cangjie.h`. `repos.runtime`
-only preserves `runtime.ref` for cache keys and artifact verification; no
-workflow checks it out. LLVM tracks its own `CangjieRuntimeLayout.h`.
-
-## flatbuffers
-
-- `prepare.yml` fetches it alongside bounds for LLVM and `release.yml`
-  adds it for non-WASI cross builds. `setup.mjs` requests the Windows sparse
-  checkout that excludes `Zone.Identifier` files. `build-llvm.mjs` stages the
-  compiler sources and checks `flatc`. `crossAst` stages and configures
-  FlatBuffers with the target compiler and the generator disabled.
-- `build-compiler.mjs` runs host `flatc` on the AST schema and copies modules.
-  `build-stdlib.mjs` consumes the schema, generated header and generator and
-  retains modules. `ci/artifacts.mjs` restores seed inputs, `package/layout.mjs`
-  ships the tree and `test-sdk.mjs` exercises `std.ast`. Prepare includes the
-  tree in its ABI hash. `ci.mjs` hashes the pin for LLVM, stdlib and cross.
+- `repos.std`, `repos.stdx`, and `repos.tools` check out directly under
+  `--sources` (`std/`, `stdx/`, `tools/`).
+- `std.ast` is pure Cangjie with a C11 macro host bridge (`macro_host_bridge.c`)
+  and vendored `UGTypeKind.h`; neither `flatc`, `libcangjie-ast-support.a`, nor
+  C++ compiler headers (`--include`) are required for host, cross, or Wasm
+  stdlib builds. `std.ast` builds on `wasm32-wasi`, `wasm32-js`,
+  `wasm32-wasip2`, and `wasm32-wasip3`.
+- All targets build their runtime from `repos.cjcjRuntime`; the seed SDK
+  supplies bootstrap binaries and fallback headers during initial staging.
+  Prepare takes both Linux GC probes from `cjcj-runtime/tests/gc_unit/`.
+- Native-base and SDK provenance track only `llvm.ref` (against `repos.llvm`).
 
 ## javaInterop
 

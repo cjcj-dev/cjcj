@@ -53,20 +53,22 @@ test('Wasm component tools are pinned for every SDK host', () => {
   }
 });
 
-test('source pins use full commit SHAs and select the expected tools revision',()=>{
+test('source pins use full commit SHAs and omit legacy C++ repositories',()=>{
   const pins=loadPins();
-  assert.equal(Object.keys(pins.repos).length,12);
+  assert.equal(Object.keys(pins.repos).length,8);
+  for(const legacy of ['compiler','flatbuffers','bounds','runtime'])
+    assert.equal(Object.hasOwn(pins.repos,legacy),false,`build/pins.json must not contain legacy repos.${legacy}`);
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
   assert.equal(pins.repos.cjcjRuntime.sha,'7e4405080735f591570309a2a7c48e920a155ec8');
-  assert.equal(pins.repos.tools.sha,'3e994da773319894db1e29711d09c517246dcc2c');
+  assert.equal(pins.repos.tools.sha,'b5a4a9b61d76c66d58b0c9ef30140c580f6d1a65');
 });
 
 test('standalone std and stdx source pins select the published commits',()=>{
   const {std,stdx}=loadPins().repos;
-  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'0daf3b431ea1789246adc5288fb0819fb27174d4'});
+  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'2af43fa6cf6d9011347d1813a6cc96094850acdf'});
   assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'8960d75e96304c57fcc6660b4ec4d747607197ce'});
 });
 
@@ -97,7 +99,8 @@ test('Release downloads the pinned Lombok jar for interop',()=>{
   assert.doesNotMatch(yaml,/\bmvn\b|--profile ci/);
   assert.match(yaml,/--only cjpm --sdk \.\.\/cjpm-host --host-sdk \.\.\/seed-host --sources \.\.\/src/);
   assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
-  assert.match(yaml,/--repos tools,stdx,compiler/);
+  assert.match(yaml,/--repos tools,stdx\b/);
+  assert.doesNotMatch(yaml,/--repos[^\n]*\bcompiler\b/);
   assert.match(yaml,/repos\+=,javaInterop/);
 });
 
@@ -241,25 +244,25 @@ for(const workflow of ['prepare','release','ci']){
 }
 
 for(const workflow of ['prepare','release-host-sdk']){
-  test(workflow+' builds final std with the native compiler headers',()=>{
+  test(workflow+' builds final std without legacy compiler headers',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const commands=yaml.replace(/\\\r?\n\s*|\r?\n[ \t]+(?=--)/g,' ').split('\n');
     const stages=commands.filter(line=>/^\s*(?:node build\/build-stdlib\.mjs\b|args=\(\s*--stage)/.test(line) && /--stage final-stdlib\b/.test(line));
     assert.ok(stages.length>0,'missing final-stdlib command');
     for(const command of stages){
       const includes=Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)([^\s)]+)/g),m=>m[1]);
-      assert.deepEqual(includes,['../base/native/include']);
+      assert.deepEqual(includes,[]);
     }
   });
 }
 
 for(const workflow of ['prepare','release']){
-  test(workflow+' builds extras with the native compiler headers',()=>{
+  test(workflow+' builds extras without legacy compiler headers',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const commands=yaml.replace(/\\\r?\n\s*|\r?\n[ \t]+(?=--)/g,' ').split('\n');
     const extras=commands.filter(line=>/^\s*node build\/build-extras\.mjs\b/.test(line));
     assert.ok(extras.length>0,'missing extras command');
-    for(const command of extras)assert.deepEqual(Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)(\S+)/g),m=>m[1]),['../base/native/include']);
+    for(const command of extras)assert.deepEqual(Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)(\S+)/g),m=>m[1]),[]);
   });
 }
 
@@ -601,12 +604,11 @@ grep -F 'compile-option = "-O2' cjpm.toml >/dev/null || exit 47
 mkdir -p "$3/release/bin"
 cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 `,0o755);
-  const debuggerLib='/runtime/lib/'+tuple+'/libboundscheck.so';
-  put(native+debuggerLib,'native cjdb');
-  const attributeHeader='/include/cangjie/CHIR/IR/AttributeInfo.h';
-  put(native+attributeHeader,'enum class Attribute { NATIVE };\nclass AttributeInfo {};\n');
+  // Lean native base: ONLY third_party/llvm + lib/<tuple>/libclang_rt* + tools/bin/cjdb + third_party/python
+  // (no include/, schema/, third_party/flatbuffers/, libboundscheck, or libcangjie-ast-support.a).
   put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM.so.23.1','N LLVM');
-  put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
+  put(native+'/third_party/llvm/bin/lldb');put(native+'/lib/'+tuple+'/libclang_rt-builtins.a','!<arch>\n');
+  put(native+'/third_party/python/bin/python3','py');
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
   put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture'); fs.writeFileSync('runtime_shim/libcjselfhost_support.a','support-archive');`);
   put(src+'/schema/StdxChirFormat.fbs');put(src+'/schema/chir-attributes.txt');put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
@@ -624,8 +626,8 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),'[workspace]\ncompile-option = "-O2"\n',stage+' must restore cjpm.toml');
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
-    assert.equal(fs.readFileSync(out+debuggerLib,'utf8'),'native cjdb');
-    assert.equal(fs.readFileSync(out+attributeHeader,'utf8'),fs.readFileSync(native+attributeHeader,'utf8'));
+    assert.equal(fs.existsSync(out+'/include'),false,stage+' must not create top-level include/');
+    assert.equal(fs.existsSync(out+'/third_party/flatbuffers'),false,stage+' must not create third_party/flatbuffers/');
     for(const rel of ['schema/StdxChirFormat.fbs','schema/chir-attributes.txt'])
       assert.equal(fs.readFileSync(out+'/'+rel,'utf8'),fs.readFileSync(src+'/'+rel,'utf8'),rel);
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
@@ -653,7 +655,9 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   assert.equal(fs.existsSync(sdk+'/.compiler-exec'),false);assert.equal(fs.existsSync(sdk+'/libexec'),false);
   assert.equal(fs.readlinkSync(sdk+'/tools/bin/cjdb'),'../../third_party/llvm/bin/lldb');
   assert.equal(fs.readFileSync(sdk+'/tools/bin/native-only','utf8'),'native');
-  assert.equal(fs.readFileSync(sdk+debuggerLib,'utf8'),'native cjdb');
+  assert.equal(fs.existsSync(sdk+'/include'),false);
+  assert.equal(fs.existsSync(sdk+'/third_party/flatbuffers'),false);
+  assert.equal(fs.existsSync(sdk+'/schema/StdxChirFormat.fbs'),true);
 });
 
 test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
@@ -673,15 +677,14 @@ test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
   assert.ok(fs.existsSync(dir+'/fresh/cangjie/install-ON/lib/'+wasiTuple+'/std.a'));
 });
 
-function stdlibFixture(t,tuple,suffix,withAst=false){
+function stdlibFixture(t,tuple,suffix,withAst=true){
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/R',out=dir+'/out';
   const lib='lib/'+tuple,run='runtime/'+lib,runtimeLib='libcangjie-runtime'+suffix;
-  put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+runtimeLib,'validated R');
-  for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
-    'third_party/flatbuffers/bin/flatc'+(suffix==='.dll'?'.exe':'')])put(sdk+'/'+rel,'native');
+  put(src+'/pcre2/header');put(sdk+'/bin/cjc'+(suffix==='.dll'?'.exe':''),'cjc');
+  put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+runtimeLib,'validated R');
   const files=['modules/'+tuple+'/std/std.core.cjo','modules/'+tuple+'/std/libstd.core.bc',lib+'/libcangjie-std-core.a',
-    run+'/libcangjie-std-core'+suffix,'lib/libstdFFI'+suffix,lib+'/libcangjie-ast-support.a',
-    'schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old','third_party/flatbuffers/modules/current'];
+    run+'/libcangjie-std-core'+suffix,'lib/libstdFFI'+suffix,
+    'schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old','third_party/flatbuffers/modules/old'];
   if(withAst)files.push('modules/'+tuple+'/std/std.ast.cjo');
   if(tuple.startsWith('linux_ohos_'))files.push('modules/'+tuple+'/std/std.interop.arkts.cjo',lib+'/libcangjie-std-interop.arkts.a');
   put(src+'/std/build.py',`import json, os, pathlib, sys
@@ -699,7 +702,7 @@ for(const [platform,tuple,suffix,osName,arch] of [
   ['windows-x64','windows_x86_64_cjnative','.dll','windows','x86_64'],
   ['darwin-arm64','darwin_aarch64_cjnative','.dylib','darwin','aarch64'],
 ]){
-  test('stdlib preserves runtime bytes and native inputs: '+platform,linux,t=>{
+  test('stdlib preserves runtime bytes and omits legacy native inputs: '+platform,linux,t=>{
     const {src,sdk,rt,out,lib,run,runtimeLib}=stdlibFixture(t,tuple,suffix);
     cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {cjHeapSize:' ',CJCJ_HEAP_SIZE:''},hardware(path.dirname(src),16,4));
@@ -709,8 +712,8 @@ for(const [platform,tuple,suffix,osName,arch] of [
     assert.equal(build[build.indexOf('--jobs')+1],'4');
     assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch+'/'+lib+'/rt.a'));
     assert.equal(fs.readFileSync(out+'/'+run+'/'+runtimeLib,'utf8'),'validated R',platform+' std overwrote R');
-    assert.equal(fs.readFileSync(out+'/third_party/flatbuffers/modules/current','utf8'),'std');
-    for(const f of [lib+'/libcangjie-ast-support.a','schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old'])
+    assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.ast.cjo','utf8'),'std');
+    for(const f of ['schema/old','include/old','third_party/flatbuffers/bin/old','third_party/flatbuffers/modules/old','third_party/python/old'])
       assert.equal(fs.existsSync(out+'/'+f),false,f);
     for(const base of [lib,run])assert.equal(fs.existsSync(out+'/'+base+'/libboundscheck'+suffix),false);
   });
@@ -741,30 +744,27 @@ test('bootstrap and final std pass the host budget to build.py',linux,t=>{
   }
 });
 
-for(const kind of ['compiler','declaration','missing']){
-  test('final std --include: '+kind+' header',linux,t=>{
+test('final std builds pure-Cangjie std.ast without --include or legacy flatbuffers inputs and rejects missing std.ast.cjo',linux,t=>{
+  {
     const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so',true);
-    const include=dir+'/include',header=include+'/cangjie/CHIR/IR/AttributeInfo.h';
-    if(kind==='compiler')put(header,'namespace Cangjie::CHIR { class AttributeInfo {}; }');
-    if(kind==='declaration')put(header,'class AttributeInfo;');
     const child=spawnSync(process.execPath,[path.join(repo,'build/build-stdlib.mjs'),'--stage','final-stdlib',
-      '--platform','linux-x64','--sources',src,'--sdk',sdk,'--runtime',rt,'--include','include','--out',out],
+      '--platform','linux-x64','--sources',src,'--sdk',sdk,'--runtime',rt,'--out',out],
       {cwd:dir,encoding:'utf8'});
-    const log=src+'/std/calls.jsonl';
-    if(kind==='compiler'){
-      assert.equal(child.status,0,child.error?.message||child.stderr);
-      const calls=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
-      assert.deepEqual(calls.map(args=>args[0]),['clean','build','install']);
-      assert.ok(calls[1].includes('--include='+include));
-      assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.ast.cjo','utf8'),'std');
-    }else{
-      assert.equal(fs.existsSync(log),false,'invalid header reached build.py');
-      assert.equal(child.status,1,child.error?.message||child.stderr);
-      assert.ok(child.stderr.includes(header),child.stderr);
-      assert.match(child.stderr,kind==='declaration'?/defining class AttributeInfo/:/ENOENT/);
-    }
-  });
-}
+    assert.equal(child.status,0,child.error?.message||child.stderr);
+    const calls=fs.readFileSync(src+'/std/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(calls.map(args=>args[0]),['clean','build','install']);
+    assert.deepEqual(calls[1].filter(arg=>arg.startsWith('--include')),[]);
+    assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.ast.cjo','utf8'),'std');
+  }
+  {
+    const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so',false);
+    const child=spawnSync(process.execPath,[path.join(repo,'build/build-stdlib.mjs'),'--stage','final-stdlib',
+      '--platform','linux-x64','--sources',src,'--sdk',sdk,'--runtime',rt,'--out',out],
+      {cwd:dir,encoding:'utf8'});
+    assert.equal(child.status,1,child.stderr);
+    assert.match(child.stderr,/ENOENT.*std\.ast\.cjo/);
+  }
+});
 
 test('macOS installs Python dependencies from the formula union before the requested packages',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),log=dir+'/brew.log';
@@ -833,12 +833,8 @@ test('SDK environments resolve overrides and replace blank runtime heap settings
   }
 });
 
-function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
-  const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',include=dir+'/native/include';
-  const rel='/cangjie/CHIR/IR/AttributeInfo.h',sdkHeader='class AttributeInfo {}; // SDK\n';
-  put(sdk+'/include'+rel,sdkHeader);
-  if(kind==='compiler')put(include+rel,'class AttributeInfo {};');
-  if(kind==='declaration')put(include+rel,'/* class AttributeInfo {} */\nclass AttributeInfo;');
+function stdxStage(t,env={},platform='linux-x64'){
+  const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap';
   for(const home of [sdk,host])put(home+'/bin/cjc','',0o755);
   put(src+'/stdx/build.py',`import json, os, shutil, sys
 with open('calls.jsonl','a') as f:
@@ -846,21 +842,20 @@ with open('calls.jsonl','a') as f:
     launchers={key: os.environ[key] for key in ${JSON.stringify(launcherNames)} if key in os.environ})),file=f)
 `);
   const args=['--platform',platform,'--sdk',sdk,'--host-sdk',host,'--sources',src,'--only','stdx'];
-  if(kind!=='omitted')args.push('--include','native/include');
   const child=spawnSync(process.execPath,[path.join(repo,'build/build-extras.mjs'),...args],{cwd:dir,env:{...process.env,...env},encoding:'utf8'});
   const log=src+'/stdx/calls.jsonl',calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse):[];
-  return {sdk,include,sdkHeader,rel,child,calls};
+  return {sdk,child,calls};
 }
 
 test('native Darwin stdx passes --target-toolchain /usr/bin while Linux does not',linux,t=>{
-  const mac=stdxStage(t,'compiler',{CJCJ_NATIVE_OPENSSL_LIB:'/opt/openssl/lib'},'darwin-arm64');
+  const mac=stdxStage(t,{CJCJ_NATIVE_OPENSSL_LIB:'/opt/openssl/lib'},'darwin-arm64');
   assert.equal(mac.child.status,0,mac.child.stderr);
   const macBuild=mac.calls.find(c=>c.args[0]==='build').args;
   const macIdx=macBuild.indexOf('--target-toolchain');
   assert.ok(macIdx>=0,'expected --target-toolchain for darwin-arm64: '+JSON.stringify(macBuild));
   assert.equal(macBuild[macIdx+1],'/usr/bin');
 
-  const lin=stdxStage(t,'compiler',{},'linux-x64');
+  const lin=stdxStage(t,{},'linux-x64');
   assert.equal(lin.child.status,0,lin.child.stderr);
   const linBuild=lin.calls.find(c=>c.args[0]==='build').args;
   assert.equal(linBuild.indexOf('--target-toolchain'),-1,'unexpected --target-toolchain for linux-x64: '+JSON.stringify(linBuild));
@@ -876,32 +871,21 @@ test('stdx macro host matches the cjc selected on PATH',linux,t=>{
 
 test('extras passes both CMake launchers to stdx build.py when configured',linux,t=>{
   for(const env of [mockLaunchers,noLaunchers]){
-    const {child,calls}=stdxStage(t,'compiler',env);
+    const {child,calls}=stdxStage(t,env);
     assert.equal(child.status,0,child.stderr);
     assert.deepEqual(calls.find(c=>c.args[0]==='build').launchers,env===mockLaunchers?mockLaunchers:{});
   }
 });
 
-test('stdx build receives the native include and preserves the SDK header',linux,t=>{
-  const {sdk,include,sdkHeader,rel,child,calls}=stdxStage(t);
+test('stdx build succeeds without --include or native compiler headers',linux,t=>{
+  const {child,calls}=stdxStage(t);
   assert.equal(child.status,0,child.stderr);
   assert.deepEqual(calls.map(c=>c.args[0]),['clean','build','install']);
-  assert.deepEqual(calls[1].args.filter(arg=>arg.startsWith('--include=')),['--include='+include]);
-  assert.equal(fs.readFileSync(sdk+'/include'+rel,'utf8'),sdkHeader);
-});
-
-test('stdx rejects unusable compiler headers before clean',linux,t=>{
-  for(const kind of ['omitted','missing','declaration']){
-    const {child,calls,include,rel}=stdxStage(t,kind);
-    assert.deepEqual(calls,[],kind+' reached build.py');
-    assert.equal(child.status,1,child.stderr);
-    assert.match(child.stderr,kind==='omitted'?/--include requires a compiler include directory/:kind==='missing'?/ENOENT/:/defining class AttributeInfo/);
-    if(kind!=='omitted')assert.ok(child.stderr.includes(include+rel),child.stderr);
-  }
+  assert.deepEqual(calls[1].args.filter(arg=>arg.startsWith('--include')),[]);
 });
 
 function stdxBuildHeap(t,env){
-  const {child,calls}=stdxStage(t,'compiler',env);
+  const {child,calls}=stdxStage(t,env);
   assert.equal(child.status,0,child.stderr);
   return calls.find(c=>c.args[0]==='build').heap;
 }
@@ -2349,12 +2333,12 @@ test('release produces exactly one overlay for every package dependency',linux,a
   assert.ok(maxInFlight>=3,`expected parallel overlay downloads, got maxInFlight=${maxInFlight}`);
 });
 
-test('release fetches cross compiler inputs only for native std targets and stdx only for wasm32',linux,t=>{
+test('release fetches only std, cjcjRuntime, pcre2 (plus stdx for wasm32) with no compiler or flatbuffers repos',linux,t=>{
   const dir=fixture(t),jobs=releaseJobs(),steps=jobs['cross-std-linux'].steps,cwd=dir+'/checkout';
   assert.deepEqual(jobs['cross-std-darwin'].steps,steps);
   assert.deepEqual(jobs['cross-std-linux-from-core'].steps,steps);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].steps,steps);
-  fs.mkdirSync(cwd);put(dir+'/stage2/llvm.ref','selected-llvm');
+  fs.mkdirSync(cwd);
   const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||
     ['Install cross SDK','Build cross runtime and stdlib'].includes(s.name)).map(s=>s.run).join('\n');
   for (const target of ['wasm32-wasip2','wasm32-wasip3'])
@@ -2372,15 +2356,14 @@ test('release fetches cross compiler inputs only for native std targets and stdx
     const [sources,...builds]=calls,native=kind!=='wasi';
     assert.equal(sources[1],'sources');
     assert.deepEqual(sources[sources.indexOf('--repos')+1].split(',').sort(),
-      ['std','cjcjRuntime','pcre2',...(native?['compiler','llvm','flatbuffers']:['stdx'])].sort());
-    assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),native?['llvm=selected-llvm']:[]);
+      ['std','cjcjRuntime','pcre2',...(native?[]:['stdx'])].sort());
+    assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),[]);
     assert.deepEqual(builds,[
       /wasip[23]$/.test(target)
         ? ['build/setup.mjs','cross-sdk','--kind','wasip2','--sdk','../stage2','--out','../cross-sdk']
         : ['build/setup.mjs','cross-sdk','--kind',kind,'--out','../cross-sdk'],
       ['build/build-runtime.mjs','--sdk','../stage2','--host-sdk','../seed-host','--cross',target,'--sources','../src','--out','../runtime'],
-      ['build/build-stdlib.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--runtime','../runtime','--out','../cross',
-        ...(native?['--include','../src/compiler/include']:[])],
+      ['build/build-stdlib.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--runtime','../runtime','--out','../cross'],
       ...(native?[]:[['build/build-extras.mjs','--only','stdx','--target',target,'--sdk','../stage2','--cjpm-sdk','../cjpm-host','--sources','../src','--out','../cross']]),
       ['build/setup.mjs','pack','--dereference','--archive',`cross-artifacts/${target}/cross.tar`,'--dir','../cross'],
     ]);
@@ -2413,14 +2396,9 @@ test('cross tar materializes chained pcre2 links only when dereference is select
   }
 });
 
-const sdkHeader='class AttributeInfo {}; // SDK\n';
-function crossStage(t,row,{header='compiler',withAst=true}={}){
-  const [target,tuple,triple,name]=row,ios=target.startsWith('ios-'),android=target.startsWith('android-');
+function crossStage(t,row,{withAst=true}={}){
+  const [target,tuple,triple]=row,ios=target.startsWith('ios-'),android=target.startsWith('android-');
   const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,ios?'.dylib':'.so',withAst);
-  const include=src+'/compiler/include',rel='/cangjie/CHIR/IR/AttributeInfo.h';
-  if(header==='compiler')put(include+rel,'namespace Cangjie::CHIR { class AttributeInfo {}; }');
-  if(header==='declaration')put(include+rel,'class AttributeInfo;');
-  put(sdk+'/include'+rel,sdkHeader);
   const bin=dir+'/bin',ndk=dir+'/NDK',ohos=dir+'/Harmony SDK',xcode=dir+'/Xcode Toolchain';
   const pre=ndk+'/toolchains/llvm/prebuilt/linux-x86_64';
   const tool=ios?xcode+'/bin':android?pre+'/bin':ohos+'/native/llvm/bin';
@@ -2435,42 +2413,6 @@ case "$3" in
 *) exit 3;;
 esac\n`,0o755);
   put(tool+'/clang','#!/bin/sh\n[ "$1" = -print-resource-dir ] && echo "$RESOURCE"\n',0o755);
-  // Run CMake and Ninja without target compilers. Each toolchain selects a
-  // distinct install tuple. Capture effective variables after toolchain inclusion.
-  const original=src+'/compiler/cmake/'+name+'_toolchain.cmake';
-  put(original,`set(tuple ${tuple})\n`+(ios?'set(CMAKE_IOS_SDK_ROOT /old/17.5.sdk)\nset(CMAKE_OSX_SYSROOT /old/17.5.sdk)\n':''));
-  const keys=['tuple','CMAKE_IOS_SDK_ROOT','CMAKE_OSX_SYSROOT','CMAKE_OSX_ARCHITECTURES','CMAKE_C_COMPILER','CMAKE_CXX_COMPILER',
-    'CMAKE_AR','CMAKE_RANLIB','CANGJIE_TARGET_TOOLCHAIN','CANGJIE_TARGET_SYSROOT','CMAKE_C_COMPILER_TARGET','CMAKE_CXX_COMPILER_TARGET',
-    'CMAKE_TRY_COMPILE_PLATFORM_VARIABLES','CMAKE_ANDROID_NDK','CMAKE_ANDROID_API','CANGJIE_CJNATIVE_SOURCE_DIR','FLATBUFFERS_BUILD_FLATC'];
-  const project='cmake_minimum_required(VERSION 3.16)\nproject(fixture LANGUAGES NONE)\n'+
-    'file(WRITE ${CMAKE_BINARY_DIR}/effective "'+keys.map(k=>k+'=${'+k+'}\\n').join('')+
-    launcherNames.map(k=>k+'=$ENV{'+k+'}\\n').join('')+'hostSDK=$ENV{SDKROOT}\\n")\n';
-  // The pinned compiler tries to clone and configure boundscheck even for AST-only builds.
-  put(src+'/compiler/CMakeLists.txt',project+`set(CANGJIE_CODEGEN_CJNATIVE_BACKEND ON)
-set(BOUNDSCHECK \${CMAKE_SOURCE_DIR}/third_party/boundscheck)
-if(NOT EXISTS \${BOUNDSCHECK})
-    message(FATAL_ERROR "unexpected boundscheck download")
-endif()
-configure_file(
-    \${CMAKE_SOURCE_DIR}/third_party/cmake/BoundsCheck.cmake
-    \${BOUNDSCHECK}/CMakeLists.txt
-    COPYONLY
-)
-if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
-    add_subdirectory(third_party/boundscheck)
-endif()
-add_subdirectory(src)
-`);
-  put(src+'/compiler/third_party/cmake/BoundsCheck.cmake',`foreach(name memset_s snprintf_s vsnprintf_s secureprintoutput_a)
-    if(NOT EXISTS \${CMAKE_CURRENT_SOURCE_DIR}/src/\${name}.c)
-        message(FATAL_ERROR "missing boundscheck source \${name}.c")
-    endif()
-endforeach()
-`);
-  put(src+'/flatbuffers/CMakeLists.txt',project);
-  put(src+'/compiler/src/CMakeLists.txt',`add_custom_target(cangjie-ast-support COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_SOURCE_DIR}/marker" libcangjie-ast-support.a)
-install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/libcangjie-ast-support.a" DESTINATION lib/\${tuple})\n`);
-  put(src+'/compiler/src/marker','AST '+target);
   const stdlib=src+'/std',link=out+'.work/sdk/modules/'+tuple;
   fs.appendFileSync(stdlib+'/build.py',`if sys.argv[1]=='build':
  link=pathlib.Path(os.environ['CANGJIE_HOME'])/'modules'/'${tuple}'
@@ -2478,28 +2420,17 @@ install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/libcangjie-ast-support.a" DESTINATIO
  assert all(os.environ[key] == value for key, value in ${JSON.stringify(mockLaunchers)}.items())
 `);
   const args=['--platform',ios?'darwin-arm64':'linux-x64','--cross',target,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out];
-  if(header!=='omitted')args.push('--include','src/compiler/include');
   const child=spawnSync(process.execPath,[...hardware(dir,16,4),path.join(repo,'build/build-stdlib.mjs'),...args],{cwd:dir,encoding:'utf8',
     env:{...process.env,...noHeap,...mockLaunchers,PATH:bin+':'+process.env.PATH,FIXTURE:dir,RESOURCE:resource,ANDROID_NDK_ROOT:ndk,OHOS_SDK_HOME:ohos,
       SDKROOT:'/inherited-sdk',CMAKE_TOOLCHAIN_FILE:'/inherited-toolchain'}});
   const log=stdlib+'/calls.jsonl',calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse):[];
-  return {child,calls,stdlib,out,sdk,include,tool,sysroot,resource,ndk,ios,android,link};
+  return {child,calls,stdlib,out,sdk,tool,sysroot,resource,ndk,ios,android,link};
 }
-
-test('six cross targets reject omitted, missing and declaration-only compiler headers before clean',linux,t=>{
-  for(const row of crossRows)for(const header of ['omitted','missing','declaration']){
-    const {child,calls}=crossStage(t,row,{header});
-    assert.deepEqual(calls,[],row[0]+' '+header+' reached build.py');
-    assert.equal(child.status,1,child.stderr);
-    assert.match(child.stderr,header==='omitted'?/--include requires a compiler include directory/:
-      header==='missing'?/ENOENT.*AttributeInfo\.h/:/defining class AttributeInfo/);
-  }
-});
 
 for(const row of crossRows){
   const [target,tuple,triple]=row;
-  test('cross std builds and installs the selected target: '+target,linux,t=>{
-    const {child,calls,stdlib,out,sdk,include,tool,sysroot,resource,ndk,ios,android,link}=crossStage(t,row);
+  test('cross std builds and installs the selected target without C++ compiler or flatbuffers repos: '+target,linux,t=>{
+    const {child,calls,stdlib,out,sdk,tool,sysroot,resource,ios,android,link}=crossStage(t,row);
     assert.equal(child.status,0,child.stderr+child.stdout);
     assert.deepEqual(calls.map(args=>args[0]),['clean','build','install']);
     const build=calls[1];
@@ -2508,33 +2439,17 @@ for(const row of crossRows){
     ]);
     assert.equal(build[build.indexOf('--jobs')+1],'4');
     assert.equal(fs.readFileSync(stdlib+'/build.heap','utf8'),'3072MB');
-    assert.deepEqual(build.filter(v=>v.startsWith('--include=')),['--include='+include]);
+    assert.deepEqual(build.filter(v=>v.startsWith('--include')),[]);
     for(const [arg,value] of [['--target',target],['--target-toolchain',tool],['--target-sysroot',sysroot]])assert.equal(build[build.indexOf(arg)+1],value);
     const libs=build.filter(v=>v.startsWith('--target-lib=')).map(v=>v.slice(13));
-    const rt=path.dirname(sdk)+'/R',source=path.dirname(include)+'/..';
+    const rt=path.dirname(sdk)+'/R';
     assert.deepEqual(libs,[rt+'/runtime/lib/'+tuple,rt+'/lib/'+tuple,
       ...(ios?[resource+'/lib/darwin']:android?[]:[resource+'/lib/'+triple,path.dirname(tool)+'/lib/'+triple])]);
     const moduleDir=stdlib+'/build/build-libs-'+triple+'/modules/'+tuple;
     assert.equal(fs.readFileSync(stdlib+'/module-path','utf8'),moduleDir);assert.equal(fs.realpathSync(link),moduleDir);
-    for(const root of [out+'.work/sdk',out])assert.equal(fs.readFileSync(root+'/lib/'+tuple+'/libcangjie-ast-support.a','utf8'),'AST '+target);
+    assert.equal(fs.existsSync(out+'.work/ast.build'),false,'cross std must not run legacy crossAst CMake build');
+    assert.equal(fs.existsSync(out+'/lib/'+tuple+'/libcangjie-ast-support.a'),false);
     assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.ast.cjo','utf8'),'std');
-    assert.equal(fs.readFileSync(sdk+'/include/cangjie/CHIR/IR/AttributeInfo.h','utf8'),sdkHeader);
-    const ast=out+'.work/ast.build';
-    assert.ok(fs.existsSync(ast+'/third_party/boundscheck/cmake_install.cmake'),'boundscheck rules were not configured');
-    assert.equal(fs.existsSync(path.dirname(include)+'/third_party/boundscheck'),false);
-    assert.equal(fs.readFileSync(out+'.work/ast.source/CMakeLists.txt','utf8'),fs.readFileSync(path.dirname(include)+'/CMakeLists.txt','utf8'));
-    for(const loc of [ast,ast+'/third_party/flatbuffers-prefix/src/flatbuffers-build']){
-      const defs=Object.fromEntries(fs.readFileSync(loc+'/effective','utf8').trimEnd().split('\n').map(line=>line.split('=')));
-      const expected={tuple,CMAKE_C_COMPILER:tool+'/clang',CMAKE_CXX_COMPILER:tool+'/clang++',CMAKE_AR:tool+(ios?'/ar':'/llvm-ar'),
-        CMAKE_RANLIB:tool+(ios?'/ranlib':'/llvm-ranlib'),CANGJIE_TARGET_TOOLCHAIN:tool,CANGJIE_TARGET_SYSROOT:sysroot,hostSDK:'',...mockLaunchers};
-      if(ios)Object.assign(expected,{CMAKE_IOS_SDK_ROOT:sysroot,CMAKE_OSX_SYSROOT:sysroot,CMAKE_OSX_ARCHITECTURES:triple.split('-')[0]});
-      if(android)Object.assign(expected,{CMAKE_ANDROID_API:'23',CMAKE_ANDROID_NDK:ndk});
-      else Object.assign(expected,{CMAKE_C_COMPILER_TARGET:triple,CMAKE_CXX_COMPILER_TARGET:triple});
-      for(const [k,v] of Object.entries(expected))assert.equal(defs[k],v,k+' @ '+loc);
-      assert.equal(loc===ast?defs.CANGJIE_CJNATIVE_SOURCE_DIR:defs.FLATBUFFERS_BUILD_FLATC,loc===ast?path.resolve(source,'llvm'):'OFF');
-      for(const k of ['CANGJIE_TARGET_TOOLCHAIN','CANGJIE_TARGET_SYSROOT',...(android?['CMAKE_ANDROID_NDK','CMAKE_ANDROID_API']:[])])
-        assert.ok(defs.CMAKE_TRY_COMPILE_PLATFORM_VARIABLES.split(';').includes(k),k+' in compiler probes');
-    }
   });
 }
 test('cross install rejects a missing std.ast module for each native target',linux,t=>{
@@ -2681,14 +2596,12 @@ function assertPassesMerged(calls,sdk){
 function macInputs(dir) {
   const parent=dir+'/stage2',src=dir+'/src',native=dir+'/native',rt=dir+'/runtime',out=dir+'/out';
   for(const bin of ['opt','llc','ld64.lld'])put(parent+'/third_party/llvm/bin/'+bin,'arm');
-  for(const rel of ['bin/cjc','third_party/flatbuffers/bin/flatc','schema/StdAstFormat.fbs',
-    'include/flatbuffers/StdAstFormat_generated.h','LICENSE','Open_Source_Software_Notice.docx'])put(parent+'/'+rel,'arm');
-  put(native+'/lib/'+macTuple+'/builtins','x64');put(native+'/libcangjie-ast-support.a','ast-x64');
-  put(native+'/include/cangjie/CHIR/IR/AttributeInfo.h','class AttributeInfo {};');
+  for(const rel of ['bin/cjc','LICENSE','Open_Source_Software_Notice.docx'])put(parent+'/'+rel,'arm');
+  put(native+'/lib/'+macTuple+'/builtins','x64');
   put(rt+'/lib/'+macTuple+'/thread','x64');put(rt+'/runtime/lib/'+macTuple+'/runtime','x64');
   return {parent,src,native,rt,out};
 }
-test('ARM64 final std consumes prepared Intel AST, installs the target macros and budgets Ninja',linux,t=>{
+test('ARM64 final std installs target macros and budgets Ninja without legacy Intel AST or --include',linux,t=>{
   for(const [localApi,bad] of [[false,false],[true,false],[true,true]]){
     const dir=fixture(t),{parent,src,native,rt,out}=macInputs(dir);
     put(src+'/pcre2/p');put(src+'/std/build.py');
@@ -2696,10 +2609,10 @@ test('ARM64 final std consumes prepared Intel AST, installs the target macros an
       'lib/'+macTuple+'/libcangjie-std-core.a',...['core',...macros].map(n=>'runtime/lib/'+macTuple+'/libcangjie-std-'+n+'.dylib'),
       ...macros.map(n=>'modules/'+macTuple+'/std/std.'+n+'.cjo')];
     const {child,calls}=darwinStage(dir,'build-stdlib',['--platform','darwin-x64','--stage','final-stdlib','--sdk',parent,
-      '--out',out,'--runtime',rt,'--native',native,'--include',native+'/include','--sources',src,...(localApi?['--local-mode-api']:[])],`
+      '--out',out,'--runtime',rt,'--native',native,'--sources',src,...(localApi?['--local-mode-api']:[])],`
       if(cmd==='lipo')return {status:0,stdout:${bad}&&args[1].endsWith('deriving.dylib')?'arm64 x86_64':'x86_64'};
       if(args.includes('build')){
-        for(const [rel,want] of ${JSON.stringify([['bin/cjc','arm'],['third_party/flatbuffers/bin/flatc','arm'],['lib/'+macTuple+'/libcangjie-ast-support.a','ast-x64'],['runtime/lib/'+macTuple+'/runtime','x64']])})
+        for(const [rel,want] of ${JSON.stringify([['bin/cjc','arm'],['lib/'+macTuple+'/builtins','x64'],['runtime/lib/'+macTuple+'/runtime','x64']])})
           if(fs.readFileSync(env.CANGJIE_HOME+'/'+rel,'utf8')!==want)throw Error(rel);
       }
       if(args.includes('install'))for(const rel of ${JSON.stringify(files)}){
@@ -2714,7 +2627,7 @@ test('ARM64 final std consumes prepared Intel AST, installs the target macros an
     const b=py[1];assert.equal(b.heap,'2688MB');assert.equal(b.args[b.args.indexOf('--jobs')+1],'2');
     assert.equal(b.args.includes('--local_mode_api'),localApi);
     assert.equal(b.args[b.args.indexOf('-t')+1],'release');
-    for(const arg of ['release','--include='+native+'/include'])assert.ok(b.args.includes(arg));
+    assert.deepEqual(b.args.filter(v=>v.startsWith('--include')),[]);
     assert.deepEqual(b.args.slice(b.args.indexOf('--target'),b.args.indexOf('--target')+6),
       ['--target','darwin-x86_64','--target-toolchain','/usr/bin','--target-sysroot','/fixture/MacOSX.sdk']);
     const targetLibs=b.args.filter(v=>v.startsWith('--target-lib='));
@@ -2729,16 +2642,13 @@ test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget'
   const dylibs=['libstdx.syntax.dylib','libstdx.chir.dylib','libstdx.plugin.manager.dylib',
     'lib-macro_stdx.chir.to_string_macro.dylib','lib-macro_stdx.plugin.dylib'];
   for(const universal of [null,...dylibs]){
-    const dir=fixture(t),{parent,src,native,out}=macInputs(dir);
+    const dir=fixture(t),{parent,src,out}=macInputs(dir);
     const tuples=['lib/'+macTuple,'modules/'+macTuple,'runtime/lib/'+macTuple];
     for(const rel of tuples)put(out+'/'+rel+'/target','x64');
-    const fb='third_party/flatbuffers/modules/flatbuffers.cjo';
-    put(parent+'/'+fb,'arm');put(out+'/'+fb,'x64');
     const {calls,child}=darwinStage(dir,'build-extras',['--platform','darwin-x64','--only','stdx','--sdk',out,'--host-sdk',parent,
-      '--include',native+'/include','--sources',src],`
+      '--sources',src],`
       if(cmd==='lipo')return {status:0,stdout:args[1].split('/').at(-1)===${JSON.stringify(universal)}?'arm64 x86_64':'x86_64'};
-      if(fs.readFileSync(env.STDX_HOST_CANGJIE_HOME+'/bin/cjc','utf8')!=='arm'||
-         fs.readFileSync(env.CANGJIE_HOME+'/${fb}','utf8')!=='arm')throw Error('overwrote host inputs');
+      if(fs.readFileSync(env.STDX_HOST_CANGJIE_HOME+'/bin/cjc','utf8')!=='arm')throw Error('overwrote host inputs');
       for(const rel of ${JSON.stringify(tuples)})
         if(fs.readFileSync(env.CANGJIE_HOME+'/'+rel+'/target','utf8')!=='x64')throw Error(rel);`,
       noHeap,hardware(dir,16,4));
@@ -2751,7 +2661,7 @@ test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget'
     assert.deepEqual(calls.slice(0,3).map(c=>c.args[2]),['clean','build','install']);
     const b=calls[1];assert.equal(b.lsp,out+'/tools/lib');assert.equal(b.path.split(':')[0],b.host+'/bin');assert.equal(b.heap,'4096MB');
     assert.deepEqual(b.args.slice(2),['build','-t','release','--target','darwin-x86_64','--target-toolchain','/usr/bin',
-      '--target-sysroot','/fixture/MacOSX.sdk','--include='+native+'/include','--target-lib=/opt/homebrew/opt/openssl@3/lib',
+      '--target-sysroot','/fixture/MacOSX.sdk','--target-lib=/opt/homebrew/opt/openssl@3/lib',
       '--build-args=--experimental','--build-args=--enable-local-mode','--build-args=--cfg','--build-args=local_mode_api=on','--jobs','3']);
     assert.deepEqual(calls[2].args.slice(2),['install','--prefix',out+'/stdx']);
     assert.deepEqual(calls.slice(3).map(c=>[c.cmd,...c.args]),dylibs.map(name=>['lipo','-archs',libs+name]));
@@ -3232,24 +3142,20 @@ rm(){ :; }
   }
 });
 
-test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include to forward slashes',linux,t=>{
+test('Windows stdlib build normalizes CANGJIE_HOME and --target-lib to forward slashes without --include',linux,t=>{
   const dir=fixture(t);
-  const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage1'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
+  const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage1'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out');
   const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,runtimeLib='libcangjie-runtime.dll';
   put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+runtimeLib,'validated R');
-  put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
-  for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
-    'third_party/flatbuffers/bin/flatc.exe'])put(sdk+'/'+rel,'native');
   const files=['modules/'+winTuple+'/std/std.core.cjo','modules/'+winTuple+'/std/std.ast.cjo',lib+'/libcangjie-std-core.a',
-    run+'/libcangjie-std-core.dll','lib/libstdFFI.dll',lib+'/libcangjie-ast-support.a',
-    'third_party/flatbuffers/modules/current'];
+    run+'/libcangjie-std-core.dll','lib/libstdFFI.dll'];
   put(src+'/std/build.py',`import json, os, pathlib, sys
 with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME','')}),file=f)
 if sys.argv[1]=='install':
  for rel in ${JSON.stringify(files)}:
   f=pathlib.Path(sys.argv[-1])/rel; f.parent.mkdir(exist_ok=True,parents=True); f.write_text('std')
 `);
-  cli('build-stdlib',['--stage','final-stdlib','--platform','windows-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--include',inc,'--out',out],
+  cli('build-stdlib',['--stage','final-stdlib','--platform','windows-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
     noHeap,hardware(dir,16,4));
   const calls=fs.readFileSync(src+'/std/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
   const buildCall=calls.find(c=>c.argv[0]==='build');
@@ -3259,10 +3165,7 @@ if sys.argv[1]=='install':
   const targetLibs=buildCall.argv.filter(a=>a.startsWith('--target-lib='));
   assert.equal(targetLibs.length,2,JSON.stringify(targetLibs));
   for(const arg of targetLibs)assert.equal(arg.includes('\\'),false,'--target-lib must not contain backslashes: '+arg);
-  const includeArg=buildCall.argv.find(a=>a.startsWith('--include='));
-  assert.ok(includeArg,'expected --include arg');
-  assert.equal(includeArg.includes('\\'),false,'--include must not contain backslashes: '+includeArg);
-  assert.ok(includeArg.endsWith('/a/cjcj/inc'),includeArg);
+  assert.equal(buildCall.argv.some(a=>a.startsWith('--include')),false,'Windows stdlib must not pass obsolete --include');
   assert.equal(buildCall.argv.includes('--target-toolchain'),false,'Windows native stdlib must not pass --target-toolchain');
 });
 
@@ -3736,20 +3639,32 @@ test('schema/chir-attributes.txt lists the wire attributes in AttributeIndex bit
   assert.deepEqual(names.map((name,bit)=>[name,bit]),wire);
 });
 
-test('startStage takes cjdb libraries from the native compiler without importing its runtime',t=>{
+test('startStage installs lean native base trees without importing native runtime or legacy C++ trees',t=>{
   for(const platform of ['linux-x64','linux-aarch64','darwin-x64','darwin-arm64','windows-x64']){
     const {parent,host,native,std,out,p}=startStageFixture(t,platform);
-    const lib=path.join('runtime/lib',p.tuple,'libboundscheck'+p.shared);
-    const files=[lib];
-    if(p.os==='win32'){
-      seedMingw(native,'native');
-      files.push('third_party/llvm/bin/libboundscheck.dll');
-    }
-    for(const file of files)put(path.join(native,file),'cjdb');
+    const leanFiles=[
+      path.join('lib',p.tuple,'libclang_rt-builtins.a'),
+      'tools/bin/cjdb'+p.exe,
+      'third_party/python/bin/python3'+p.exe,
+    ];
+    if(p.os==='win32')seedMingw(native,'native');
+    for(const file of leanFiles)put(path.join(native,file),'native');
+    put(path.join(native,'runtime/lib',p.tuple,'libboundscheck'+p.shared),'legacy');
     put(path.join(native,'runtime/lib',p.tuple,'unrelated'),'unused');
+    put(path.join(native,'include/cangjie/CHIR/IR/AttributeInfo.h'),'legacy');
+    put(path.join(native,'schema/StdAstFormat.fbs'),'legacy');
+    put(path.join(native,'third_party/flatbuffers/bin/flatc'+p.exe),'legacy');
+    put(path.join(native,'libcangjie-ast-support.a'),'legacy');
     startStage(parent,host,native,std,out,p,{winToolchain:''});
-    for(const file of files)assert.equal(fs.readFileSync(path.join(out,file),'utf8'),'cjdb',platform);
-    assert.equal(fs.existsSync(path.join(out,'runtime/lib',p.tuple,'unrelated')),false);
+    for(const file of leanFiles)assert.equal(fs.readFileSync(path.join(out,file),'utf8'),'native',platform+': '+file);
+    for(const omitted of [
+      path.join('runtime/lib',p.tuple,'libboundscheck'+p.shared),
+      path.join('runtime/lib',p.tuple,'unrelated'),
+      'include',
+      'schema/StdAstFormat.fbs',
+      'third_party/flatbuffers',
+      path.join('lib',p.tuple,'libcangjie-ast-support.a'),
+    ])assert.equal(fs.existsSync(path.join(out,omitted)),false,platform+': '+omitted);
   }
 });
 
@@ -4428,17 +4343,27 @@ printf 'built' > "$3/release/bin/cjc"
   checkBuild(seenInstalled);
 });
 
-test('copyHost and installNative share one list of native-replaced host trees', async () => {
+test('copyHost and installNative share one list of native-replaced host trees and exclude legacy C++ seed files', async () => {
   const bc = await import('../../build/build-compiler.mjs');
   const { sdkPlatform } = await import('../../build/lib/platforms.mjs');
-  assert.deepEqual(bc.NATIVE_REPLACED_HOST_TREES, ['third_party/llvm', 'third_party/python', 'third_party/flatbuffers', 'schema']);
+  assert.deepEqual(bc.NATIVE_REPLACED_HOST_TREES, ['third_party/llvm', 'third_party/python']);
+  assert.deepEqual(bc.NATIVE_SDK_TREES, ['third_party/llvm', 'third_party/python', 'tools', 'lib']);
   assert.ok(Object.isFrozen(bc.NATIVE_REPLACED_HOST_TREES) && Object.isFrozen(bc.NATIVE_SDK_TREES));
   for (const rel of bc.NATIVE_REPLACED_HOST_TREES) assert.ok(bc.NATIVE_SDK_TREES.includes(rel), rel);
   const linux = sdkPlatform('linux-x64');
+  const darwin = sdkPlatform('darwin-arm64');
   const win = sdkPlatform('windows-x64');
-  for (const platform of [linux, win]) {
+  for (const platform of [linux, darwin, win]) {
     const skip = bc.copyHostExclusions(platform);
-    for (const rel of bc.NATIVE_REPLACED_HOST_TREES) assert.ok(skip.includes(rel), platform.key + ': ' + rel);
+    for (const rel of [
+      ...bc.NATIVE_REPLACED_HOST_TREES,
+      'third_party/flatbuffers',
+      'include',
+      'include/flatbuffers',
+      'schema/StdAstFormat.fbs',
+      'runtime/lib/' + platform.tuple + '/libboundscheck' + platform.shared,
+      'lib/' + platform.tuple + '/libcangjie-ast-support.a',
+    ]) assert.ok(skip.includes(rel), platform.key + ': ' + rel);
     assert.ok(skip.includes('bin/cjc' + platform.exe) && skip.includes('tools/lib'));
   }
   assert.ok(bc.copyHostExclusions(win).includes('tools/bin/' + win.llvmLibrary));
@@ -4456,16 +4381,30 @@ test('copyHost and installNative share one list of native-replaced host trees', 
   try {
     const host = path.join(root, 'host');
     const out = path.join(root, 'out');
-    const files = ['bin/cjc', 'bin/cjpm', 'tools/bin/cjdb', 'tools/bin/cjfmt', 'tools/lib/libx.so',
-      'third_party/llvm/bin/clang', 'third_party/python/x.py', 'third_party/flatbuffers/f.h',
-      'third_party/other/keep.txt', 'schema/s.json', 'lib/keep.a', 'envsetup.sh'];
+    const files = [
+      'bin/cjc', 'bin/cjpm', 'tools/bin/cjdb', 'tools/bin/cjfmt', 'tools/lib/libx.so',
+      'third_party/llvm/bin/clang', 'third_party/python/x.py',
+      'third_party/flatbuffers/f.h', 'third_party/other/keep.txt',
+      'include/cangjie/CHIR/IR/AttributeInfo.h', 'include/flatbuffers/StdAstFormat_generated.h',
+      'schema/StdAstFormat.fbs', 'schema/StdxChirFormat.fbs',
+      'runtime/lib/' + linux.tuple + '/libboundscheck.so',
+      'runtime/lib/' + linux.tuple + '/libboundscheck.so.0',
+      'runtime/lib/' + linux.tuple + '/libcangjie-runtime.so',
+      'lib/' + linux.tuple + '/libcangjie-ast-support.a',
+      'lib/keep.a', 'envsetup.sh',
+    ];
     for (const rel of files) {
       fs.mkdirSync(path.dirname(path.join(host, rel)), { recursive: true });
       fs.writeFileSync(path.join(host, rel), rel);
     }
     bc.copyHost(host, out, linux);
     const copied = files.filter((rel) => fs.existsSync(path.join(out, rel)));
-    assert.deepEqual(copied, ['bin/cjpm', 'tools/bin/cjfmt', 'third_party/other/keep.txt', 'lib/keep.a', 'envsetup.sh']);
+    assert.deepEqual(copied, [
+      'bin/cjpm', 'tools/bin/cjfmt', 'third_party/other/keep.txt',
+      'schema/StdxChirFormat.fbs',
+      'runtime/lib/' + linux.tuple + '/libcangjie-runtime.so',
+      'lib/keep.a', 'envsetup.sh',
+    ]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

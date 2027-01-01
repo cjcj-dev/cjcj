@@ -740,9 +740,7 @@ async function setup(options) {
       const pin = repos[name];
       if (!pin || typeof pin.url !== 'string' || !/^https?:\/\//.test(pin.url))
         throw Error(`invalid repo pin url for ${name}: ${pin?.url}`);
-      gitFetchCommit(pin.url, overrides[name] || pin.sha, repoCheckoutDir(out, name), {
-        sparseNoZoneId: name === 'flatbuffers',
-      });
+      gitFetchCommit(pin.url, overrides[name] || pin.sha, repoCheckoutDir(out, name));
     }
   } else if (sub === 'lombok') {
     const pin = toolchains.lombok;

@@ -109,8 +109,9 @@ test('stage 3 target cache key drops VERSION and covers native refs and build in
     assert.doesNotMatch(key, /prepare_run_id|seed_run_id/);
   }
   const step = workflow.slice(workflow.indexOf('id: stage3_key'), workflow.indexOf('id: target_cache'));
-  for (const input of ["'cjpm.lock'", "'packages/*/cjpm.toml'", "'build/compiler/**'", "'runtime_shim/**'", "'llvm_passes/**'", '../base/llvm.ref', '../base/runtime.ref'])
+  for (const input of ["'cjpm.lock'", "'packages/*/cjpm.toml'", "'build/compiler/**'", "'runtime_shim/**'", "'llvm_passes/**'", '../base/llvm.ref'])
     assert.ok(step.includes(input), `stage 3 key must include ${input}`);
+  assert.ok(!step.includes('../base/runtime.ref'), 'stage 3 key must not require removed runtime.ref');
 });
 
 test('stage 3 key hashes every build-compiler.mjs import that can change its output', () => {
@@ -137,7 +138,7 @@ test('stage 3 key follows the staged compiler, stdlib and native bytes', { skip:
   fs.mkdirSync(path.join(dir, 'repo'));
   // The seed's passes come from Prepare; neither llvm.ref nor buildFingerprint() sees them change.
   const files = ['stage2/bin/cjc', 'stage2/third_party/llvm/lib/libpasses.a', 'final-std/modules/std.core.cjo',
-    'base/native/lib/shim.a', 'base/llvm.ref', 'base/runtime.ref', 'linux-host/tools/bin/cjpm'];
+    'base/native/lib/shim.a', 'base/llvm.ref', 'linux-host/tools/bin/cjpm'];
   for (const file of files) write(file, file);
   const link = path.join(dir, 'stage2/third_party/llvm/lib/libLLVM.so');
   fs.symlinkSync('libLLVM.so.1', link);
@@ -209,15 +210,14 @@ test('host-sdk-core sccache uses a 2G cache while stdlib shards keep 512M', () =
 test('stage3CacheKeyHash changes with native refs and repo inputs only', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage3-key-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const llvm = path.join(dir, 'llvm.ref'), runtime = path.join(dir, 'runtime.ref');
+  const llvm = path.join(dir, 'llvm.ref');
   fs.writeFileSync(llvm, 'aaa\n');
-  fs.writeFileSync(runtime, 'bbb\n');
-  const base = stage3CacheKeyHash({ refFiles: [llvm, runtime], repoInputs: '0123456789abcdef0123' });
+  const base = stage3CacheKeyHash({ refFiles: [llvm], repoInputs: '0123456789abcdef0123' });
   assert.match(base, /^[0-9a-f]{16}-0123456789abcdef$/);
-  assert.equal(stage3CacheKeyHash({ refFiles: [llvm, runtime], repoInputs: '0123456789abcdef0123' }), base);
-  assert.notEqual(stage3CacheKeyHash({ refFiles: [llvm, runtime], repoInputs: 'ffff456789abcdef' }), base);
+  assert.equal(stage3CacheKeyHash({ refFiles: [llvm], repoInputs: '0123456789abcdef0123' }), base);
+  assert.notEqual(stage3CacheKeyHash({ refFiles: [llvm], repoInputs: 'ffff456789abcdef' }), base);
   fs.writeFileSync(llvm, 'ccc\n');
-  assert.notEqual(stage3CacheKeyHash({ refFiles: [llvm, runtime], repoInputs: '0123456789abcdef0123' }), base);
+  assert.notEqual(stage3CacheKeyHash({ refFiles: [llvm], repoInputs: '0123456789abcdef0123' }), base);
 });
 
 test('host extras sccache report tolerates a warm extras cache hit', () => {

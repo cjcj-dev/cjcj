@@ -356,7 +356,7 @@ jobs:
       run: |-
         cp ../base/*.ref ../stage2/
         node build/setup.mjs pack --archive stage2.tar --dir ../stage2
-        rm ../stage2/{llvm,runtime}.ref
+        rm ../stage2/llvm.ref
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true
@@ -555,7 +555,7 @@ jobs:
     - name: Fetch stdx sources
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: |-
-        repos=stdx,compiler
+        repos=stdx
         [[ "$PLATFORM" != linux-x64 ]] || repos+=,javaInterop
         node build/setup.mjs sources --out ../src --repos "$repos" --parallel
     - name: Install build dependencies
@@ -576,7 +576,7 @@ jobs:
         if [[ -f native-base.tar ]]; then
           node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
         else
-          echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+          echo "refs=$(cat ../base/llvm.ref)" >> "$GITHUB_OUTPUT"
         fi
     - uses: ./.github/actions/sccache
       id: sccache
@@ -592,7 +592,7 @@ jobs:
       run: |-
         only=stdx
         [[ "$PLATFORM" != linux-x64 ]] || only=stdx,java-interop
-        node build/build-extras.mjs --only "$only" --sdk ../host-sdk --include ../base/native/include --host-sdk ../base/host --sources ../src
+        node build/build-extras.mjs --only "$only" --sdk ../host-sdk --host-sdk ../base/host --sources ../src
     - name: Pack host stdx overlay cache
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --extras-stdx-overlay --platform "$PLATFORM" --archive extras-stdx-overlay.tar --dir ../host-sdk --zstd
@@ -705,7 +705,7 @@ jobs:
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - name: Fetch tools sources
       if: steps.extras_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs sources --out ../src --repos tools,stdx,compiler --parallel
+      run: node build/setup.mjs sources --out ../src --repos tools,stdx --parallel
     - name: Install build dependencies
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
@@ -727,7 +727,7 @@ jobs:
         if [[ -f native-base.tar ]]; then
           node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
         else
-          echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+          echo "refs=$(cat ../base/llvm.ref)" >> "$GITHUB_OUTPUT"
         fi
     - uses: ./.github/actions/sccache
       id: sccache
@@ -743,7 +743,7 @@ jobs:
       run: |-
         suffix=""
         [[ "$PLATFORM" != windows-x64 ]] || suffix=.exe
-        node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --sdk ../host-sdk --include ../base/native/include --host-sdk ../base/host --sources ../src --cjbind "../base/tools/cjbind$suffix" --lombok ../jars/lombok-1.18.36.jar
+        node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --sdk ../host-sdk --host-sdk ../base/host --sources ../src --cjbind "../base/tools/cjbind$suffix" --lombok ../jars/lombok-1.18.36.jar
     - name: Pack host tools overlay cache
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --extras-tools-overlay --platform "$PLATFORM" --archive extras-tools-overlay.tar --dir ../host-sdk --zstd
@@ -1008,7 +1008,7 @@ jobs:
         rm -rf "$RUNNER_TEMP/linux-base"
     - name: Fetch stdx sources
       if: steps.extras_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs sources --out ../src --repos stdx,compiler --parallel
+      run: node build/setup.mjs sources --out ../src --repos stdx --parallel
     - &darwin_extras_deps
       name: Install build dependencies
       if: steps.extras_cache.outputs.cache-hit != 'true'
@@ -1050,7 +1050,7 @@ jobs:
       run: |-
         # Set here because a cached OpenSSL skips the setup step that exports it.
         export CJCJ_NATIVE_OPENSSL_LIB="$PWD/.darwin-openssl/lib"
-        node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include
+        node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src
     - name: Pack host stdx overlay cache
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --extras-stdx-overlay --platform "$PLATFORM" --archive extras-stdx-overlay.tar --dir ../host-sdk --zstd
@@ -1132,7 +1132,7 @@ jobs:
     - *stage_linux_seed
     - name: Fetch extras sources
       if: steps.extras_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs sources --out ../src --repos tools,stdx,compiler --parallel
+      run: node build/setup.mjs sources --out ../src --repos tools,stdx --parallel
     - *darwin_extras_deps
     - uses: ./.github/actions/sccache
       id: sccache
@@ -1156,7 +1156,7 @@ jobs:
         export CJCJ_NATIVE_OPENSSL_LIB="$PWD/.darwin-openssl/lib"
         # cjfmt runs the cjpm of --cjpm-sdk on this runner, so it must be a Linux SDK. The frontend it
         # links comes from --sdk, the new Darwin SDK.
-        node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"
+        node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"
     - name: Pack host tools overlay cache
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --extras-tools-overlay --platform "$PLATFORM" --archive extras-tools-overlay.tar --dir ../host-sdk --zstd
@@ -1422,7 +1422,7 @@ jobs:
       id: cross_cache_key
       env:
         # build-runtime.mjs, build-stdlib.mjs and setup.mjs with every module they import (guarded by cache_key_inputs.test.mjs).
-        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/common.mjs', 'build/compiler/cross-ast.mjs', 'build/compiler/link-options.mjs', 'build/compiler/windows.mjs', 'build/ci.mjs', 'build/ci/artifacts.mjs', 'build/ci/caches.mjs', 'build/ci/stdlib-shards.mjs', 'build/extras/components.mjs', 'build/lib/**', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
+        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/compiler/windows.mjs', 'build/ci.mjs', 'build/ci/artifacts.mjs', 'build/ci/caches.mjs', 'build/ci/stdlib-shards.mjs', 'build/extras/components.mjs', 'build/lib/**', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
         # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
         STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |-
@@ -1457,15 +1457,8 @@ jobs:
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: |-
         repos=std,cjcjRuntime,pcre2
-        overrides=()
-        if [[ "$KIND" != wasi ]]; then
-          ref_dir=../stage2
-          [[ -f ../stage2/llvm.ref ]] || ref_dir=../stage2/.host
-          repos+=,compiler,llvm,flatbuffers
-          overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")")
-        fi
         if [[ "$TARGET" == wasm32-* ]]; then repos+=,stdx; fi
-        node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}" --parallel
+        node build/setup.mjs sources --repos "$repos" --out ../src --parallel
     - name: Install build dependencies
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode cross --target "$TARGET"
@@ -1493,10 +1486,8 @@ jobs:
     - name: Build cross runtime and stdlib
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: |-
-        include=()
-        if [[ "$KIND" != wasi ]]; then include=(--include ../src/compiler/include); fi
         node build/build-runtime.mjs --sdk ../stage2 --host-sdk ../seed-host --cross "$TARGET" --sources ../src --out ../runtime
-        node build/build-stdlib.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
+        node build/build-stdlib.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --runtime ../runtime --out ../cross
         if [[ "$TARGET" == wasm32-wasip[23] ]]; then
           test -s "../cross/lib/${TARGET/-/_}_cjnative/wasm-toolchain.id"
           test ! -d ../cross/install-ON

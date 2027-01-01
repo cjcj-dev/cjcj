@@ -1,7 +1,7 @@
 /**
  * Artifact unpacking and provenance checks shared by every SDK-consuming job.
  *
- * - unpackBase: extract native-base.tar, optionally verify {llvm,runtime}.ref
+ * - unpackBase: extract native-base.tar, optionally verify llvm.ref
  *   against build/pins.json, and return the `refs` pin used by sccache keys.
  * - unpackSdk: extract the first present SDK archive (stage2 / host-sdk-core /
  *   host-sdk), locate its refs (root for stage2, `.host/` for host SDKs),
@@ -19,14 +19,13 @@ import path from 'node:path';
 import { copyTree, ensureDir, extractArchive, extractTarCommand, loadPins, repo, rmrf, run, tar } from '../common.mjs';
 import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
-import { installCjdbRuntime } from '../lib/sdk-install.mjs';
 
-const REF_KEYS = ['llvm', 'runtime'];
+const REF_KEYS = ['llvm'];
 export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar', 'ci-sdk.tar.gz', 'release-sdk.tar.gz', 'release-sdk.zip']);
 export const VERIFY_POLICIES = Object.freeze(['required', 'if-present', 'none']);
 /**
  * mode=fast bootstraps from a prior Release's host-sdk.tar (resume seed). Its `.host/*.ref`
- * legitimately record that release's llvm/runtime, so they are neither verified against
+ * legitimately record that release's llvm, so they are neither verified against
  * build/pins.json nor matched against the native base; `unpack-base --verify` stays the authority.
  */
 export const FAST_SEED_ARCHIVE = 'host-sdk.tar';
@@ -75,7 +74,7 @@ export function verifyNativeBaseRefs({ baseDir, pins = loadPins() }) {
   return actualRefs;
 }
 
-/** Reads `<dir>/{llvm,runtime}.ref` (regular files only) and returns 'llvm.runtime'. */
+/** Reads `<dir>/llvm.ref` (regular file only) and returns the 40-hex commit SHA. */
 export function readRefs(dir) {
   return REF_KEYS.map((key) => {
     const file = path.join(dir, `${key}.ref`);
@@ -88,9 +87,9 @@ export function readRefs(dir) {
 
 /**
  * Where an SDK records its native-base refs: root (stage2) or `.host/` (host SDKs), or null.
- * Fails closed: a symlinked `.host` throws, and any `{llvm,runtime}.ref` entry (regular file,
- * symlink or anything else) selects its directory, so verification rejects symlinked or partial
- * ref sets instead of treating them as "no refs".
+ * Fails closed: a symlinked `.host` throws, and any `llvm.ref` entry (regular file,
+ * symlink or anything else) selects its directory, so verification rejects symlinked or invalid
+ * refs instead of treating them as "no refs".
  */
 export function sdkRefDir(dir) {
   const host = path.join(dir, '.host');
@@ -144,7 +143,7 @@ export function unpackSdk({
   if (seeded) return { archive, refDir: '', refs: '', seeded };
   if (isReleaseSeed) return { archive, refDir: '', refs: '', seeded: true };
   if (isCiSdk && !refDir) return { archive, refDir: '', refs: '', seeded: false };
-  if (!refDir && verify === 'required') throw Error(`${archive} carries no llvm.ref/runtime.ref (checked ${dir} and ${dir}/.host)`);
+  if (!refDir && verify === 'required') throw Error(`${archive} carries no llvm.ref (checked ${dir} and ${dir}/.host)`);
   if (refDir && verify !== 'none') verifyNativeBaseRefs({ baseDir: refDir, ...(pins ? { pins } : {}) });
   const refs = refDir ? readRefs(refDir) : '';
   if (matchBase) {
@@ -210,20 +209,14 @@ export async function downloadOverlays({
   return plan;
 }
 
-// For native final-stdlib the static AST library, schema, flatc and LLVM tools
-// must come from the current native base. Cross stages overlay their own tuple.
+// For native final-stdlib, LLVM tools must come from the current native base.
+// Cross stages overlay their own tuple.
 // The CHIR schema and attribute list are this compiler's own wire format: the
-// native base only has the pinned upstream schema, which lacks fields stdx.chir reads.
+// seed SDK only has an older schema, which may lack fields stdx.chir reads.
 export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
-  installCjdbRuntime(native, sdk, host);
-  const ast = 'libcangjie-ast-support.a';
-  const relative = path.join('lib', host.tuple, ast);
-  copyTree(path.join(native, fs.existsSync(path.join(native, ast)) ? ast : relative), path.join(sdk, relative));
-  for (const rel of ['schema', 'include/flatbuffers', 'third_party/flatbuffers/bin', 'third_party/llvm']) {
-    const dest = path.join(sdk, rel);
-    fs.rmSync(dest, { recursive: true, force: true });
-    copyTree(path.join(native, rel), dest, { mode: fs.constants.COPYFILE_FICLONE });
-  }
+  const llvmDest = path.join(sdk, 'third_party/llvm');
+  fs.rmSync(llvmDest, { recursive: true, force: true });
+  copyTree(path.join(native, 'third_party/llvm'), llvmDest, { mode: fs.constants.COPYFILE_FICLONE });
   for (const name of ['StdxChirFormat.fbs', 'chir-attributes.txt'])
     copyTree(path.join(repo, 'schema', name), path.join(sdk, 'schema', name));
 

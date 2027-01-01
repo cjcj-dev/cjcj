@@ -23,7 +23,7 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         required: false
         default: ''
       source_refs:
-        description: 'Override llvm source or runtime artifact metadata, CSV of llvm|runtime=<full 40-hex SHA> (empty = build/pins.json)'
+        description: 'Override llvm source commit, llvm=<full 40-hex SHA> (empty = build/pins.json)'
         type: string
         required: false
         default: ''
@@ -66,7 +66,6 @@ jobs:
       build_ci_sdk_arm64: ${{ steps.plan.outputs.build_ci_sdk_arm64 }}
       llvm_commit: ${{ steps.plan.outputs.llvm_commit }}
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
-      runtime_ref: ${{ steps.plan.outputs.runtime_ref }}
       stdlib_shards: ${{ steps.plan.outputs.stdlib_shards }}
       llvm_shards: ${{ steps.plan.outputs.llvm_shards }}
     steps:
@@ -180,15 +179,14 @@ jobs:
       id: refs
       run: |-
         [[ "$LLVM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-        node build/ci.mjs source-keys --llvm-ref "$LLVM_COMMIT" --runtime-ref "$RUNTIME_REF" --github-output "$GITHUB_OUTPUT"
+        node build/ci.mjs source-keys --llvm-ref "$LLVM_COMMIT" --github-output "$GITHUB_OUTPUT"
         echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")" >> "$GITHUB_OUTPUT"
       env:
         LLVM_COMMIT: ${{ needs.plan.outputs.llvm_commit }}
-        RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
     # Warm fast path: when the runtime, LLVM and cjbind inputs all match a previous run, restore
     # the packed native-base.tar (and Linux runtime-tests.tar) directly BEFORE cloning LLVM
     # (~1 GB / 180k files) instead of restoring ~2GB of unpacked LLVM and re-archiving it. The key
-    # also pins the artifact refs (llvm.ref/runtime.ref) and the host SDK
+    # also pins the artifact ref (llvm.ref) and the host SDK
     # (build/pins.json), which the component keys deliberately ignore. On a miss
     # the build steps below still reuse any legacy unpacked entries, while the packed native base
     # remains the only new native cache save.
@@ -200,7 +198,7 @@ jobs:
         LLVM_KEY: &llvm_cache_key llvm-native-v6-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/windows-cross.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**') }}
         RUNTIME_KEY: &runtime_cache_key runtime-native-v5-seed-0.0.7-${{ env.PLATFORM }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/wasip2/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs') }}
         CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
-        EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
+        EXACT_REFS: ${{ steps.refs.outputs.llvm }}
         RECIPE: ${{ hashFiles('build/pins.json', 'build/setup.mjs', 'build/ci/artifacts.mjs', 'build/ci.mjs') }}
       run: |-
         digest=$(printf '%s\n' "$LLVM_KEY" "$RUNTIME_KEY" "$CJBIND_KEY" "$EXACT_REFS" "$RECIPE" | { sha256sum 2>/dev/null || shasum -a 256; })
@@ -217,10 +215,8 @@ jobs:
       run: |-
         mkdir -p ../base
         printf '%s\n' "$LLVM_COMMIT" > ../base/llvm.ref
-        printf '%s\n' "$RUNTIME_COMMIT" > ../base/runtime.ref
       env:
         LLVM_COMMIT: ${{ steps.refs.outputs.llvm }}
-        RUNTIME_COMMIT: ${{ steps.refs.outputs.runtime }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -993,7 +989,7 @@ jobs:
     - name: Archive the stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
-        cp ../base/{llvm,runtime}.ref ../stage2/
+        cp ../base/llvm.ref ../stage2/
         node build/setup.mjs pack --pax --archive stage2.tar --dir ../stage2
     - uses: actions/cache/save@v6.1.0
       if: steps.sources.outcome == 'success'
@@ -1005,7 +1001,6 @@ jobs:
       run: |-
         test -x ../stage2/bin/cjc
         cmp ../base/llvm.ref ../stage2/llvm.ref
-        cmp ../base/runtime.ref ../stage2/runtime.ref
     # Release reads the successful upload step's metadata without downloading the tar.
     - name: Stage 2 source_fingerprint=${{ needs.plan.outputs.source_fingerprint }}
       uses: actions/upload-artifact@v7.0.2
@@ -1021,7 +1016,7 @@ jobs:
         BASE_REFS: ${{ steps.base.outputs.refs }}
         RECIPE: ${{ hashFiles('build/pins.json', 'build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/stdlib-shards.mjs', '.github/workflows/prepare.yml') }}
       run: |-
-        abi=$(find -L ../stage2/bin/cjc ../stage2/lib ../stage2/runtime ../stage2/modules ../stage2/include ../stage2/schema ../stage2/third_party/flatbuffers ../base/runtime ../base/native/include \
+        abi=$(find -L ../stage2/bin/cjc ../stage2/lib ../stage2/runtime ../stage2/modules ../stage2/schema ../base/runtime \
           -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum)
         echo "key=prepare-final-stdlib-v1-$PLATFORM-$BASE_REFS-${abi%% *}-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Check for cached final stdlib
@@ -1101,7 +1096,7 @@ jobs:
     - name: Compile a slice of the final stdlib packages
       run: |-
         extra=(--local-mode-api)
-        node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
+        node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 "${extra[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true
@@ -1193,7 +1188,7 @@ jobs:
           # A hit evicted after the bootstrap probe ran no shards, so build every package here.
           [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
           node build/setup.mjs sources --out ../src --repos std,pcre2 --parallel
-          node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
+          node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 "${extra[@]}" --out ../final-std
           node build/setup.mjs pack --pax --archive final-stdlib.tar --dir ../final-std
           rm -rf ../src/std ../final-std.work "$RUNNER_TEMP/stdlib-shards"
         fi
@@ -1216,8 +1211,6 @@ jobs:
     - name: Build stage 3
       id: stage3_build
       run: |-
-        node build/setup.mjs sources --out ../src --repos compiler &
-        sources_pid=$!
         # Stage 2 embeds this commit, so a stage 3 target from another commit is
         # never reusable. build-compiler.mjs resets the mtimes of sources whose
         # content matches the restored target's manifest, so a rerun of this
@@ -1225,13 +1218,12 @@ jobs:
         # Only a failed job is rerun, so the target is packed and saved only when a
         # later step fails before CI SDK packaging deletes it.
         node build/build-compiler.mjs --stage stage3 --incremental --target-dir ../stage3.target --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
-        wait "$sources_pid"
     - name: Self-check the stage 3 compiler
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM" --require-run
     - name: Archive host SDK core (${{ inputs.version }})
       run: |-
         mkdir -p ../host-sdk/.host
-        cp ../base/{llvm,runtime}.ref ../host-sdk/.host/
+        cp ../base/llvm.ref ../host-sdk/.host/
         printf '%s\n' "$GITHUB_SHA" > ../host-sdk/.host/compiler.ref
         printf '%s\n' "$VERSION" > ../host-sdk/.host/version
         node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk --zstd
@@ -1244,7 +1236,7 @@ jobs:
         compression-level: 0
     - name: Reuse cjpm when the seed matches the current build
       id: seed_cjpm
-      if: env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''
+      if: env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.llvm_ref == ''
       run: |-
         tools=../stage2/tools
         [[ -x "$tools/bin/cjpm" && -s "$tools/config/cangjie-repo.toml" ]] || exit 0
@@ -1273,7 +1265,7 @@ jobs:
       if: steps.seed_cjpm.outputs.reused != 'true'
       run: |-
         node build/setup.mjs sources --out ../src --repos tools,stdx --parallel
-        node build/build-extras.mjs --only cjpm --sdk ../host-sdk --host-sdk ../base/host --include ../base/native/include --sources ../src
+        node build/build-extras.mjs --only cjpm --sdk ../host-sdk --host-sdk ../base/host --sources ../src
     - name: Pack incremental stage 3 target (PAX)
       if: failure() && steps.stage3_build.outcome == 'success'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target

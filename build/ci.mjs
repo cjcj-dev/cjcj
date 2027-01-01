@@ -19,8 +19,8 @@ export function pinOutputs(pins = loadPins()) {
 }
 
 const REQUIRED_REPOS = Object.freeze([
-  'llvm', 'runtime', 'cjcjRuntime', 'compiler', 'std', 'stdx', 'tools',
-  'javaInterop', 'bounds', 'pcre2', 'flatbuffers', 'cjcjLibs',
+  'llvm', 'cjcjRuntime', 'std', 'stdx', 'tools',
+  'javaInterop', 'pcre2', 'cjcjLibs',
 ]);
 const REQUIRED_CROSS_SDKS = Object.freeze(['androidNdk', 'ohos', 'wasiSysroot', 'wasip2']);
 const REQUIRED_TOOLCHAINS = Object.freeze([
@@ -107,7 +107,7 @@ export function resolveSccachePath(sccachePath, { exists = isFile } = {}) {
   return file;
 }
 
-// runtime_core excludes the legacy runtime.ref metadata, but includes cjcjRuntime.
+// runtime_core scopes the native runtime cache key separately from runtime.
 export const PIN_HASH_COMPONENTS = Object.freeze(['llvm', 'runtime', 'runtime_core', 'stdlib', 'extras', 'cross']);
 
 function canonicalObject(value) {
@@ -147,9 +147,6 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
     slice = {
       platform,
       llvm: repos.llvm?.sha ?? '',
-      compiler: repos.compiler?.sha ?? '',
-      bounds: repos.bounds?.sha ?? '',
-      flatbuffers: repos.flatbuffers?.sha ?? '',
       libxml2: toolchains.libxml2 ?? null,
       python: toolchains.python?.[pyKey] ?? null,
       ...(isMac || isWin ? { hostPython: toolchains.python?.['linux-x64'] ?? null } : {}),
@@ -161,7 +158,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       platform,
       runtimeVersion: runtimeVersion ?? '',
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
-      ...(component === 'runtime' ? { runtime: repos.runtime?.sha ?? '' } : { scope: 'runtime-core' }),
+      ...(component === 'runtime_core' ? { scope: 'runtime-core' } : {}),
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin ? { linuxWindowsLlvmMingw: toolchains.linuxWindowsLlvmMingw ?? null } : {}),
     };
@@ -175,8 +172,6 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       std: repos.std?.sha ?? '',
       pcre2: repos.pcre2?.sha ?? '',
-      compiler: repos.compiler?.sha ?? '',
-      flatbuffers: repos.flatbuffers?.sha ?? '',
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin
         ? {
@@ -191,7 +186,6 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       platform,
       stdx: repos.stdx?.sha ?? '',
       tools: repos.tools?.sha ?? '',
-      compiler: repos.compiler?.sha ?? '',
       javaInterop: platform === 'linux-x64' ? (repos.javaInterop?.sha ?? '') : '',
       lombok: platform === 'linux-x64' || isWin ? (toolchains.lombok ?? null) : null,
       cjbind: toolchains.cjbind?.[cjbindKey] ?? null,
@@ -205,9 +199,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       std: repos.std?.sha ?? '',
       pcre2: repos.pcre2?.sha ?? '',
-      compiler: repos.compiler?.sha ?? '',
       llvm: repos.llvm?.sha ?? '',
-      flatbuffers: repos.flatbuffers?.sha ?? '',
       crossSdks,
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
     };
@@ -392,7 +384,7 @@ export const SUBCOMMANDS = Object.freeze({
     }
   },
   'source-keys'(options) {
-    const keys = nativeSourceKeys(loadPins().repos, { llvm: options['llvm-ref'], runtime: options['runtime-ref'] });
+    const keys = nativeSourceKeys(loadPins().repos, { llvm: options['llvm-ref'] });
     writeOutputs(options['github-output'], keys);
   },
   'pin-hash'(options) {
@@ -402,8 +394,8 @@ export const SUBCOMMANDS = Object.freeze({
     const pins = loadPins();
     const out = Object.fromEntries(selected.map((name) => [name, componentPinHash(name, platform, pins)]));
     if (parseBool(options['base-refs'], 'base-refs')) {
-      const { llvm, runtime } = nativeSourceKeys(pins.repos);
-      out.refs = [llvm, runtime].join('.');
+      const { llvm } = nativeSourceKeys(pins.repos);
+      out.refs = llvm;
     }
     if (options['repo-shas']) {
       for (const name of csv(options['repo-shas'])) {

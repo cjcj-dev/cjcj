@@ -187,6 +187,8 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
   stagePackagedSdk(source, dest, sdkPlatform('linux-x64'));
   for (const rel of [
     'internal-scratch',
+    'include',
+    'third_party/flatbuffers',
     'third_party/llvm/include',
     'third_party/llvm/runtime_shim',
     'tools/bin/node',
@@ -198,7 +200,6 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'LICENSE',
     'envsetup.sh',
     'bin/cjc',
-    'include/cangjie/Cangjie.h',
     'runtime/include/Cangjie.h',
     'third_party/llvm/bin/lldb',
     'third_party/llvm/lib/libLLVM.so.23.1',
@@ -407,7 +408,9 @@ test('linux-x64-wasm ships all four overlays, both validators and the P1 and JS 
     for (const prefix of component ? [''] : ['', 'install-ON/'])
       files.push(
         prefix + 'modules/' + tuple + '/std/std.core.cjo',
+        prefix + 'modules/' + tuple + '/std/std.ast.cjo',
         prefix + 'lib/' + tuple + '/libcangjie-std-core.a',
+        prefix + 'lib/' + tuple + '/libcangjie-std-ast.a',
         prefix + 'runtime/lib/' + tuple + '/libcangjie-runtime.a',
       );
     for (const rel of files) put(dir + '/overlays/' + target + '/' + rel, target);
@@ -688,7 +691,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'third_party/llvm/lib/libLLVM.so.23.1',
     'third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py',
     'third_party/llvm/lib/include/x.h',
-    'include/cangjie/Cangjie.h',
     'tools/bin/hle',
     'tools/dtsparser/analysis.js',
   ]) {
@@ -698,6 +700,7 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
   // Only the handoffs are added for CI: every unlisted or build-internal path stays out.
   for (const rel of [
     '.host',
+    'include',
     'internal-scratch',
     'share',
     'stdx',
@@ -1040,10 +1043,14 @@ test('relocated verification requires the threaded build and libc source of each
     'modules/' + tuple + '/std/std.core.cjo',
     'lib/' + tuple,
     'runtime/lib/' + tuple,
+    'modules/' + tuple + '/std/std.ast.cjo',
     'lib/' + tuple + '/libcangjie-std-core.a',
+    'lib/' + tuple + '/libcangjie-std-ast.a',
     'runtime/lib/' + tuple + '/libcangjie-runtime.a',
     'install-ON/modules/' + tuple + '/std/std.core.cjo',
+    'install-ON/modules/' + tuple + '/std/std.ast.cjo',
     'install-ON/lib/' + tuple + '/libcangjie-std-core.a',
+    'install-ON/lib/' + tuple + '/libcangjie-std-ast.a',
     'install-ON/runtime/lib/' + tuple + '/libcangjie-runtime.a',
   ];
   const js = 'wasm32_js_cjnative';
@@ -1103,7 +1110,8 @@ test(version + ' overlay requires the P2 sysroot, adapters and guest bindings, w
   const root = 'third_party/wasi-sysroot/';
   const lib = root + 'lib/wasm32-wasip2/';
   const files = [
-    'modules/' + tuple + '/std/std.core.cjo', 'lib/' + tuple + '/libcangjie-std-core.a',
+    'modules/' + tuple + '/std/std.core.cjo', 'modules/' + tuple + '/std/std.ast.cjo',
+    'lib/' + tuple + '/libcangjie-std-core.a', 'lib/' + tuple + '/libcangjie-std-ast.a',
     'runtime/lib/' + tuple + '/libcangjie-runtime.a', root + 'include/wasm32-wasip2/cjcj_network.h',
     root + 'share/wasm32-wasip2/wit/network.wit', lib + 'libc.a', lib + 'crt1-command.o',
     root + 'share/wasm32-wasip2/wit/deps/http/handler.wit', root + 'share/wasm32-wasip2/wit/deps/sockets/world.wit',
