@@ -61,12 +61,8 @@ private func stableTypeArgsString(values: ArrayList<Ty>, delimiter: String): Str
 }
 
 @OverflowWrapping
-private func hashCombine(seed: Int64, value: Int64): Int64 {
+internal func hashCombine(seed: Int64, value: Int64): Int64 {
     return seed * 1315423911 + value + 0x9e3779b9
-}
-
-private func boolHash(value: Bool): Int64 {
-    return if (value) { 1 } else { 0 }
 }
 
 private func genericLowerBound(ty: Ty): Option<Ty> {
@@ -76,36 +72,9 @@ private func genericLowerBound(ty: Ty): Option<Ty> {
     return None
 }
 
-private func hasCoreDecl(decl: Decl, name: String): Bool {
-    return decl.fullPackageName == CORE_PACKAGE_NAME && decl.identifier == name
-}
-
-private func hasCoreClassDecl(decl: Option<ClassDecl>, name: String): Bool {
-    if (let Some(value) <- decl) {
-        return hasCoreDecl(value, name)
-    }
-    return false
-}
-
-private func hasCoreInterfaceDecl(decl: Option<InterfaceDecl>, name: String): Bool {
-    if (let Some(value) <- decl) {
-        return hasCoreDecl(value, name)
-    }
-    return false
-}
-
-private func hasCoreStructDecl(decl: Option<StructDecl>, name: String): Bool {
-    if (let Some(value) <- decl) {
-        return hasCoreDecl(value, name)
-    }
-    return false
-}
-
-private func hasCoreEnumDecl(decl: Option<EnumDecl>, name: String): Bool {
-    if (let Some(value) <- decl) {
-        return hasCoreDecl(value, name)
-    }
-    return false
+private func hasCoreDecl<T>(decl: Option<T>, name: String): Bool where T <: Decl {
+    let value = decl ?? return false
+    return value.fullPackageName == CORE_PACKAGE_NAME && value.identifier == name
 }
 
 private func anyChildTypeMatches(ty: Ty, pred: (Ty) -> Bool): Bool {
@@ -223,16 +192,6 @@ private func collectCandidateGenericTyArgs(
         if (arg.HasGeneric() && !collectCandidateGenericTyArgs(arg, candidates, out, depth + 1, visited)) { return false }
     }
     return true
-}
-
-private func HashNominalTy(ty: Ty, declHash: Int64): Int64 {
-    var out: Int64 = 0
-    out = hashCombine(out, ty.name.hashCode())
-    for (i in 0..ty.TypeArgCount()) {
-        out = hashCombine(out, ty.TypeArgAt(i).objectId.hashCode())
-    }
-    out = hashCombine(out, declHash)
-    return out
 }
 
 private let tyKindIndexANY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_ANY))
@@ -529,7 +488,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func IsCoreOptionType(): Bool {
         if (IsEnum() && TypeArgCount() == 1 && (let Some(enumTy) <- (this as EnumTy))) {
-            return hasCoreEnumDecl(enumTy.declPtr, STD_LIB_OPTION)
+            return hasCoreDecl(enumTy.declPtr, STD_LIB_OPTION)
         }
         return false
     }
@@ -561,7 +520,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func IsStructArray(): Bool {
         if (let Some(structTy) <- (this as StructTy)) {
-            if (hasCoreStructDecl(structTy.declPtr, "Array")) {
+            if (hasCoreDecl(structTy.declPtr, "Array")) {
                 return true
             }
         }
@@ -597,7 +556,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func IsObject(): Bool {
         if (let Some(classTy) <- (this as ClassTy)) {
-            if (hasCoreClassDecl(classTy.declPtr, "Object")) {
+            if (hasCoreDecl(classTy.declPtr, "Object")) {
                 return true
             }
         }
@@ -607,13 +566,13 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public func IsAny(): Bool {
         if (kindIndex == tyKindIndexANY) { return true }
         if (kindIndex != tyKindIndexINTERFACE) { return false }
-        if (let Some(it) <- (this as InterfaceTy)) { return hasCoreInterfaceDecl(it.declPtr, "Any") }
+        if (let Some(it) <- (this as InterfaceTy)) { return hasCoreDecl(it.declPtr, "Any") }
         return false
     }
 
     public func IsCType(): Bool {
         if (kindIndex != tyKindIndexINTERFACE) { return false }
-        if (let Some(it) <- (this as InterfaceTy)) { return hasCoreInterfaceDecl(it.declPtr, CTYPE_NAME) }
+        if (let Some(it) <- (this as InterfaceTy)) { return hasCoreDecl(it.declPtr, CTYPE_NAME) }
         return false
     }
 
@@ -623,7 +582,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func IsString(): Bool {
         if (let Some(structTy) <- (this as StructTy)) {
-            if (hasCoreStructDecl(structTy.declPtr, "String")) {
+            if (hasCoreDecl(structTy.declPtr, "String")) {
                 return true
             }
         }
@@ -632,7 +591,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func IsRange(): Bool {
         if (let Some(structTy) <- (this as StructTy)) {
-            if (hasCoreStructDecl(structTy.declPtr, "Range") && typeArgs.size == 1) {
+            if (hasCoreDecl(structTy.declPtr, "Range") && typeArgs.size == 1) {
                 return true
             }
         }
@@ -641,7 +600,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func IsPrimitiveRange(): Bool {
         let range = (this as StructTy) ?? return false
-        return hasCoreStructDecl(range.declPtr, "Range") && typeArgs.size == 1 &&
+        return hasCoreDecl(range.declPtr, "Range") && typeArgs.size == 1 &&
             (typeArgs[0].IsSignedInteger() || typeArgs[0].IsUnsignedInteger())
     }
 
@@ -1054,371 +1013,6 @@ public class AnyTy <: Ty {
     }
 }
 
-public class ArrayTy <: Ty {
-    public var dims: UInt64 = 0
-
-    public init(elemTy: Ty, dims: UInt64) {
-        super(TypeKind.TYPE_ARRAY, argCapacity: 1)
-        name = "RawArray"
-        this.dims = dims
-        typeArgs.add(elemTy)
-        invalid = elemTy.HasInvalidTy()
-        generic = elemTy.HasGeneric()
-        tyAggregateFlags |= elemTy.tyAggregateFlags
-    }
-
-    public override func String(): String {
-        var out = typeArgs[0].String()
-        for (_ in 0..dims) {
-            out = "Array<" + out + ">"
-        }
-        return out
-    }
-
-    public override func Hash(): Int64 {
-        var out: Int64 = 0
-        if (!typeArgs.isEmpty()) {
-            out = hashCombine(out, typeArgs[0].objectId.hashCode())
-        }
-        out = hashCombine(out, Int64(dims))
-        return hashCombine(out, TypeKindIndex(TypeKind.TYPE_ARRAY))
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightArray) <- (right as ArrayTy)) {
-            if (dims != rightArray.dims || typeArgs.size != rightArray.typeArgs.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightArray.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            return true
-        }
-        return false
-    }
-}
-
-public class VArrayTy <: Ty {
-    public var size: Int64 = 0
-
-    public init(elemTy: Ty, size: Int64) {
-        super(TypeKind.TYPE_VARRAY, argCapacity: 1)
-        name = "VArray"
-        this.size = size
-        typeArgs.add(elemTy)
-        invalid = elemTy.HasInvalidTy()
-        generic = elemTy.HasGeneric()
-        tyAggregateFlags |= elemTy.tyAggregateFlags
-    }
-
-    public override func String(): String {
-        return "VArray<${typeArgs[0].String()}, $${size}>"
-    }
-
-    public override func Hash(): Int64 {
-        var out: Int64 = 0
-        if (!typeArgs.isEmpty()) {
-            out = hashCombine(out, typeArgs[0].objectId.hashCode())
-        }
-        out = hashCombine(out, size)
-        return hashCombine(out, TypeKindIndex(TypeKind.TYPE_VARRAY))
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightVArray) <- (right as VArrayTy)) {
-            if (size != rightVArray.size || typeArgs.size != rightVArray.typeArgs.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightVArray.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            return true
-        }
-        return false
-    }
-}
-
-public class PointerTy <: Ty {
-    public init(elemTy: Ty) {
-        super(TypeKind.TYPE_POINTER, argCapacity: 1)
-        name = "CPointer"
-        typeArgs.add(elemTy)
-        invalid = elemTy.HasInvalidTy()
-        generic = elemTy.HasGeneric()
-        tyAggregateFlags |= elemTy.tyAggregateFlags
-    }
-
-    public override func String(): String {
-        return "CPointer<${typeArgs[0].String()}>"
-    }
-
-    public override func Hash(): Int64 {
-        var out: Int64 = 0
-        if (!typeArgs.isEmpty()) {
-            out = hashCombine(out, typeArgs[0].objectId.hashCode())
-        }
-        return hashCombine(out, TypeKindIndex(TypeKind.TYPE_POINTER))
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightPointer) <- (right as PointerTy)) {
-            if (typeArgs.size != rightPointer.typeArgs.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightPointer.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            return true
-        }
-        return false
-    }
-}
-
-public class CStringTy <: Ty {
-    public init() {
-        super(TypeKind.TYPE_CSTRING)
-        name = "CString"
-    }
-
-    public override func String(): String {
-        return "CString"
-    }
-}
-
-public class TupleTy <: Ty {
-    public var isClosureTy: Bool = false
-
-    public init(elemTys: Array<Ty>, isClosureTy!: Bool = false) {
-        super(TypeKind.TYPE_TUPLE, args: elemTys)
-        name = "Tuple"
-        this.isClosureTy = isClosureTy
-    }
-
-    public override func String(): String {
-        let prefix = if (isClosureTy) { "Closure<" } else { "Tuple<" }
-        return prefix + typeArgsString(typeArgs, ", ") + ">"
-    }
-
-    public override func Hash(): Int64 {
-        var out = hashCombine(0, boolHash(isClosureTy))
-        for (typeArg in typeArgs) {
-            out = hashCombine(out, typeArg.objectId.hashCode())
-        }
-        return hashCombine(out, TypeKindIndex(TypeKind.TYPE_TUPLE))
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightTuple) <- (right as TupleTy)) {
-            if (isClosureTy != rightTuple.isClosureTy || typeArgs.size != rightTuple.typeArgs.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightTuple.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            return true
-        }
-        return false
-    }
-}
-
-// Locality belongs to a signature slot, never to the shared primitive Ty.
-public class FuncTyConfig {
-    public var paramModes: Array<ASTMode> = []
-    public var retMode: ASTMode = ASTMode.NOT
-
-    public func ReadModes(ft: FuncType): Unit {
-        for (param in ft.paramTypes) {
-            if (TypeMode(param) != ASTMode.NOT) {
-                paramModes = Array<ASTMode>(ft.paramTypes.size, { i => TypeMode(ft.paramTypes[i]) })
-                break
-            }
-        }
-        retMode = TypeMode(ft.retType)
-    }
-
-    public func ReadModes(fb: FuncBody): Unit {
-        if (!fb.paramLists.isEmpty()) {
-            let params = fb.paramLists[0].params
-            for (param in params) {
-                if (TypeMode(param.typeNode) != ASTMode.NOT) {
-                    paramModes = Array<ASTMode>(params.size, { i => TypeMode(params[i].typeNode) })
-                    break
-                }
-            }
-        }
-        retMode = TypeMode(fb.retType)
-        if ((let Some(fd) <- fb.funcDecl) && (let Some(pd) <- fd.propDecl)) {
-            if (fd.isGetter) { retMode = PropertyMode(pd) }
-            if (fd.isSetter) { paramModes = [PropertyMode(pd)] }
-        }
-    }
-
-    private func TypeMode(t: Option<Type>): ASTMode {
-        if (let Some(node) <- t) { return node.modal.map({ m => m.local }) ?? node.resolvedMode }
-        return ASTMode.NOT
-    }
-
-    public var isC: Bool = false
-    public var isClosureTy: Bool = false
-    public var hasVariableLenArg: Bool = false
-    public var noCast: Bool = false
-
-    public init() {}
-}
-
-public class FuncTy <: Ty {
-    private static let defaultConfig = FuncTyConfig()
-    private let paramModes: Array<ASTMode>
-    public let retMode: ASTMode
-
-    public func ParamMode(i: Int64): ASTMode {
-        return if (paramModes.isEmpty()) { ASTMode.NOT } else { paramModes[i] }
-    }
-
-    public func CopyConfig(): FuncTyConfig {
-        let cfg = FuncTyConfig()
-        if (!paramModes.isEmpty()) { cfg.paramModes = paramModes.clone() }
-        cfg.retMode = retMode
-        cfg.isC = isC
-        cfg.isClosureTy = isClosureTy
-        cfg.hasVariableLenArg = hasVariableLenArg
-        cfg.noCast = noCast
-        return cfg
-    }
-
-    public func SameModes(other: FuncTy): Bool {
-        if (paramTys.size != other.paramTys.size || retMode != other.retMode) { return false }
-        for (i in 0..paramTys.size) {
-            if (ParamMode(i) != other.ParamMode(i)) { return false }
-        }
-        return true
-    }
-
-    public let paramTys: ArrayList<Ty>
-    private var storedRetTy: Ty
-    public mut prop retTy: Ty {
-        get() { storedRetTy }
-        set(value) {
-            storedRetTy = value
-            RefreshAggregateFlags()
-        }
-    }
-    // Worker placeholder provenance survives signature edits without retaining old children.
-    public let constructedWithPlaceholder: Bool
-
-    public override prop typeArgs: ArrayList<Ty> {
-        get() {
-            let args = ArrayList<Ty>(TypeArgCount())
-            args.add(all: paramTys)
-            args.add(storedRetTy)
-            return args
-        }
-    }
-
-    public override func TypeArgCount(): Int64 { return paramTys.size + 1 }
-    public override func TypeArgAt(i: Int64): Ty {
-        return if (i == paramTys.size) { storedRetTy } else { paramTys[i] }
-    }
-    public var isC: Bool = false
-    public var isClosureTy: Bool = false
-    public var hasVariableLenArg: Bool = false
-    public var noCast: Bool = false
-
-    public init(paramVector: Array<Ty>, retType: Ty, cfg!: FuncTyConfig = defaultConfig) {
-        super(TypeKind.TYPE_FUNC)
-        paramTys = ArrayList<Ty>(paramVector.size)
-        if (!cfg.paramModes.isEmpty() && cfg.paramModes.size != paramVector.size) {
-            throw IllegalArgumentException("function parameter/mode arity mismatch")
-        }
-        paramModes = if (cfg.paramModes.isEmpty()) { cfg.paramModes } else { cfg.paramModes.clone() }
-        retMode = cfg.retMode
-        storedRetTy = retType
-        name = "Function"
-        isC = cfg.isC
-        isClosureTy = cfg.isClosureTy
-        hasVariableLenArg = cfg.hasVariableLenArg
-        noCast = cfg.noCast
-        var placeholder = retType.HasPlaceholder()
-        var hasInv = retType.HasInvalidTy() || (!isC && hasVariableLenArg)
-        var hasGen = retType.HasGeneric()
-        var flags = retType.tyAggregateFlags
-        for (param in paramVector) {
-            placeholder = placeholder || param.HasPlaceholder()
-            if (param.HasInvalidTy()) { hasInv = true }
-            if (param.HasGeneric()) { hasGen = true }
-            flags |= param.tyAggregateFlags
-            paramTys.add(param)
-        }
-        constructedWithPlaceholder = placeholder
-        invalid = hasInv
-        generic = hasGen
-        tyAggregateFlags = flags
-    }
-
-    public override func IsCFunc(): Bool {
-        return isC
-    }
-
-    public override func String(): String {
-        let parts = ArrayList<String>(0)
-        for (i in 0..paramTys.size) { parts.add(paramTys[i].String() + ParamMode(i).Suffix()) }
-        let params = JoinStrings(parts, ", ")
-        let out = "(${params}) -> ${retTy.String()}" + retMode.Suffix()
-        return if (isC) { "CFunc<" + out + ">" } else { out }
-    }
-
-    public override func Hash(): Int64 {
-        var out = hashCombine(0, retTy.objectId.hashCode())
-        for (paramTy in paramTys) {
-            out = hashCombine(out, paramTy.objectId.hashCode())
-        }
-        for (i in 0..paramModes.size) {
-            if (paramModes[i] != ASTMode.NOT) { out = hashCombine(out, i * 3 + Int64(paramModes[i].WireValue())) }
-        }
-        if (retMode != ASTMode.NOT) { out = hashCombine(out, Int64(retMode.WireValue())) }
-        out = hashCombine(out, boolHash(isClosureTy))
-        out = hashCombine(out, boolHash(isC))
-        out = hashCombine(out, boolHash(hasVariableLenArg))
-        out = hashCombine(out, boolHash(noCast))
-        return hashCombine(out, TypeKindIndex(TypeKind.TYPE_FUNC))
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightFunc) <- (right as FuncTy)) {
-            if (!SameModes(rightFunc) || isC != rightFunc.isC || noCast != rightFunc.noCast ||
-                hasVariableLenArg != rightFunc.hasVariableLenArg || isClosureTy != rightFunc.isClosureTy ||
-                !refEq(retTy, rightFunc.retTy) || paramTys.size != rightFunc.paramTys.size) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < paramTys.size) {
-                if (!refEq(paramTys[idx], rightFunc.paramTys[idx])) {
-                    return false
-                }
-                idx++
-            }
-            return true
-        }
-        return false
-    }
-}
-
 private func hashTypeSet(tys: ArrayList<Ty>, kind: TypeKind): Int64 {
     let ids = Array<Int64>(tys.size, { i => tys[i].objectId })
     sort(ids)
@@ -1514,494 +1108,6 @@ public class IntersectionTy <: Ty {
             return true
         }
         return false
-    }
-}
-
-public open class ClassLikeTy <: Ty {
-    public var commonDecl: Option<ClassLikeDecl> = None
-    public let directSubtypes = ArrayList<Ty>(0)
-    public func HasDirectSubtypes(): Bool { return !directSubtypes.isEmpty() }
-
-    public init(kind: TypeKind, decl: ClassLikeDecl, args: Array<Ty>) {
-        super(kind, args: args)
-        commonDecl = decl
-    }
-
-    public init(kind: TypeKind, decl: ClassLikeDecl, argCapacity!: Int64 = 0) {
-        super(kind, argCapacity: argCapacity)
-        commonDecl = decl
-    }
-
-    public open func GetSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        return ArrayList<InterfaceTy>(0)
-    }
-}
-
-public class InterfaceTy <: ClassLikeTy {
-    public var declPtr: Option<InterfaceDecl> = None
-    public var decl: Option<InterfaceDecl> = None
-
-    public init(name: String, decl: InterfaceDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_INTERFACE, decl, typeArgs)
-        this.name = name
-        this.declPtr = decl
-        this.decl = decl
-    }
-
-    public override func String(): String {
-        return "Interface-" + name + PrintTypeArgs()
-    }
-
-    public override func Hash(): Int64 {
-        var declHash: Int64 = 0
-        if (let Some(value) <- declPtr) {
-            declHash = value.hashCode()
-        }
-        return HashNominalTy(this, declHash)
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightInterface) <- (right as InterfaceTy)) {
-            if (typeArgs.size != rightInterface.typeArgs.size || name != rightInterface.name) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightInterface.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (let Some(leftDecl) <- declPtr) {
-                if (let Some(rightDecl) <- rightInterface.declPtr) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightInterface.declPtr.isNone()
-        }
-        return false
-    }
-
-    public func GetGenericTy(): Option<InterfaceTy> {
-        if (let Some(interfaceDecl) <- declPtr) {
-            if (let Some(_) <- interfaceDecl.generic) {
-                if (let Some(ty) <- interfaceDecl.GetTy()) {
-                    return ty as InterfaceTy
-                }
-            }
-        }
-        return None
-    }
-
-    public override func GetSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        if (let Some(interfaceDecl) <- decl) {
-            return interfaceDecl.GetSuperInterfaceTys()
-        }
-        return ArrayList<InterfaceTy>(0)
-    }
-}
-
-public open class ClassTy <: ClassLikeTy {
-    public var declPtr: Option<ClassDecl> = None
-    public var decl: Option<ClassDecl> = None
-
-    public init(name: String, decl: ClassDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_CLASS, decl, typeArgs)
-        this.name = name
-        this.declPtr = decl
-        this.decl = decl
-    }
-
-    public func GetSuperClassTy(): Option<ClassTy> {
-        if (let Some(classDecl) <- decl) {
-            for (typeNode in classDecl.inheritedTypes) {
-                if (let Some(ty) <- typeNode.GetTy()) {
-                    if (let Some(classTy) <- (ty as ClassTy)) {
-                        return classTy
-                    }
-                }
-            }
-        }
-        return None
-    }
-
-    public func GetGenericTy(): Option<ClassTy> {
-        if (let Some(classDecl) <- declPtr) {
-            if (let Some(_) <- classDecl.generic) {
-                if (let Some(ty) <- classDecl.GetTy()) {
-                    return ty as ClassTy
-                }
-            }
-        }
-        return None
-    }
-
-    public override func GetSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        if (let Some(classDecl) <- decl) {
-            return classDecl.GetSuperInterfaceTys()
-        }
-        return ArrayList<InterfaceTy>(0)
-    }
-
-    public open override func String(): String {
-        return "Class-" + name + PrintTypeArgs()
-    }
-
-    public open override func Hash(): Int64 {
-        var declHash: Int64 = 0
-        if (let Some(value) <- declPtr) {
-            declHash = value.hashCode()
-        }
-        let base = HashNominalTy(this, declHash)
-        return hashCombine(base, 0)
-    }
-
-    public open override operator func ==(right: Ty): Bool {
-        if (right is ClassThisTy) {
-            return false
-        }
-        if (let Some(rightClass) <- (right as ClassTy)) {
-            if (typeArgs.size != rightClass.typeArgs.size || name != rightClass.name) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightClass.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (let Some(leftDecl) <- declPtr) {
-                if (let Some(rightDecl) <- rightClass.declPtr) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightClass.declPtr.isNone()
-        }
-        return false
-    }
-}
-
-public class ClassThisTy <: ClassTy {
-    public init(name: String, decl: ClassDecl, typeArgs: Array<Ty>) {
-        super(name, decl, typeArgs)
-    }
-
-    public override func String(): String {
-        return "This"
-    }
-
-    public override func Hash(): Int64 {
-        var declHash: Int64 = 0
-        if (let Some(value) <- declPtr) {
-            declHash = value.hashCode()
-        }
-        let base = HashNominalTy(this, declHash)
-        return hashCombine(base, 1)
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightThis) <- (right as ClassThisTy)) {
-            if (typeArgs.size != rightThis.typeArgs.size || name != rightThis.name) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightThis.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (let Some(leftDecl) <- declPtr) {
-                if (let Some(rightDecl) <- rightThis.declPtr) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightThis.declPtr.isNone()
-        }
-        return false
-    }
-}
-
-public class TypeAliasTy <: Ty {
-    public var declPtr: Option<TypeAliasDecl> = None
-
-    public init(name: String, decl: TypeAliasDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE, args: typeArgs)
-        this.name = name
-        declPtr = decl
-    }
-
-    public override func String(): String {
-        return "TypeAlias-" + name + PrintTypeArgs()
-    }
-
-    public override func Hash(): Int64 {
-        var declHash: Int64 = 0
-        if (let Some(value) <- declPtr) {
-            declHash = value.hashCode()
-        }
-        return HashNominalTy(this, declHash)
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightAlias) <- (right as TypeAliasTy)) {
-            if (typeArgs.size != rightAlias.typeArgs.size || name != rightAlias.name) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightAlias.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (let Some(leftDecl) <- declPtr) {
-                if (let Some(rightDecl) <- rightAlias.declPtr) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightAlias.declPtr.isNone()
-        }
-        return false
-    }
-}
-
-public class GenericsTy <: Ty {
-    public var decl: Option<GenericParamDecl> = None
-    public let upperBounds = ArrayList<Ty>(0)
-    public func HasUpperBounds(): Bool { return !upperBounds.isEmpty() }
-    public var isUpperBoundLegal: Bool = true
-    public var lowerBound: Option<Ty> = None
-    public var isAliasParam: Bool = false
-    public var isPlaceholder: Bool = false
-    public var placeholderGeneration: UInt64 = 0u64
-
-    public init(name: String, decl: GenericParamDecl) {
-        super(TypeKind.TYPE_GENERICS)
-        this.name = name
-        this.decl = decl
-        generic = true
-    }
-
-    public override func String(): String {
-        return "Generics-" + name
-    }
-
-    public override func Hash(): Int64 {
-        var out = 0
-        if (let Some(genericDecl) <- decl) {
-            out = hashCombine(out, genericDecl.hashCode())
-        }
-        return out
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightGeneric) <- (right as GenericsTy)) {
-            if (let Some(leftDecl) <- decl) {
-                if (let Some(rightDecl) <- rightGeneric.decl) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightGeneric.decl.isNone()
-        }
-        return false
-    }
-}
-
-public open class EnumTy <: Ty {
-    public var declPtr: Option<EnumDecl> = None
-    public var decl: Option<EnumDecl> = None
-    public let fieldMap = HashMap<String, Int64>(0)
-    public func HasFieldMap(): Bool { return !fieldMap.isEmpty() }
-    public var hasCorrespondRefEnumTy: Bool = false
-
-    public init(name: String, decl: EnumDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_ENUM, args: typeArgs)
-        this.name = name
-        declPtr = decl
-        this.decl = decl
-    }
-
-    public func IsNonExhaustive(): Bool {
-        if (let Some(enumDecl) <- decl) {
-            return enumDecl.hasEllipsis
-        }
-        return false
-    }
-
-    public func GetGenericTy(): Option<EnumTy> {
-        if (let Some(enumDecl) <- declPtr) {
-            if (let Some(_) <- enumDecl.generic) {
-                if (let Some(ty) <- enumDecl.GetTy()) {
-                    return ty as EnumTy
-                }
-            }
-        }
-        return None
-    }
-
-    public func GetSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        if (let Some(enumDecl) <- decl) {
-            return enumDecl.GetSuperInterfaceTys()
-        }
-        return ArrayList<InterfaceTy>(0)
-    }
-
-    public open override func String(): String {
-        return "Enum-" + name + PrintTypeArgs()
-    }
-
-    public open override func Hash(): Int64 {
-        var declHash: Int64 = 0
-        if (let Some(value) <- declPtr) {
-            declHash = value.hashCode()
-        }
-        let base = HashNominalTy(this, declHash)
-        return hashCombine(base, 0)
-    }
-
-    public open override operator func ==(right: Ty): Bool {
-        if (right is RefEnumTy) {
-            return false
-        }
-        if (let Some(rightEnum) <- (right as EnumTy)) {
-            if (typeArgs.size != rightEnum.typeArgs.size || name != rightEnum.name) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightEnum.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (let Some(leftDecl) <- declPtr) {
-                if (let Some(rightDecl) <- rightEnum.declPtr) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightEnum.declPtr.isNone()
-        }
-        return false
-    }
-}
-
-public class RefEnumTy <: EnumTy {
-    public init(name: String, decl: EnumDecl, typeArgs: Array<Ty>) {
-        super(name, decl, typeArgs)
-        hasCorrespondRefEnumTy = true
-    }
-
-    public override func String(): String {
-        return "Enum-" + name + PrintTypeArgs() + "(asRef)"
-    }
-
-    public override func Hash(): Int64 {
-        var declHash: Int64 = 0
-        if (let Some(value) <- declPtr) {
-            declHash = value.hashCode()
-        }
-        let base = HashNominalTy(this, declHash)
-        return hashCombine(base, 1)
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightRefEnum) <- (right as RefEnumTy)) {
-            if (typeArgs.size != rightRefEnum.typeArgs.size || name != rightRefEnum.name) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightRefEnum.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (let Some(leftDecl) <- declPtr) {
-                if (let Some(rightDecl) <- rightRefEnum.declPtr) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightRefEnum.declPtr.isNone()
-        }
-        return false
-    }
-}
-
-public class StructTy <: Ty & Equatable<StructTy> {
-    public var declPtr: Option<StructDecl> = None
-    public var decl: Option<StructDecl> = None
-
-    public init(name: String, decl: StructDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_STRUCT, args: typeArgs)
-        this.name = name
-        declPtr = decl
-        this.decl = decl
-    }
-
-    public override func String(): String {
-        return "Struct-" + name + PrintTypeArgs()
-    }
-
-    public override func Hash(): Int64 {
-        var declHash: Int64 = 0
-        if (let Some(value) <- declPtr) {
-            declHash = value.hashCode()
-        }
-        return HashNominalTy(this, declHash)
-    }
-
-    public override operator func ==(right: Ty): Bool {
-        if (let Some(rightStruct) <- (right as StructTy)) {
-            if (typeArgs.size != rightStruct.typeArgs.size || name != rightStruct.name) {
-                return false
-            }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
-                if (!refEq(typeArgs[idx], rightStruct.typeArgs[idx])) {
-                    return false
-                }
-                idx++
-            }
-            if (let Some(leftDecl) <- declPtr) {
-                if (let Some(rightDecl) <- rightStruct.declPtr) {
-                    return refEq(leftDecl, rightDecl)
-                }
-                return false
-            }
-            return rightStruct.declPtr.isNone()
-        }
-        return false
-    }
-
-    public operator func ==(right: StructTy): Bool {
-        return (this as Ty) == (right as Ty)
-    }
-
-    public func GetGenericTy(): Option<StructTy> {
-        if (let Some(structDecl) <- declPtr) {
-            if (let Some(_) <- structDecl.generic) {
-                if (let Some(ty) <- structDecl.GetTy()) {
-                    return ty as StructTy
-                }
-            }
-        }
-        return None
-    }
-
-    public func GetSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        if (let Some(structDecl) <- decl) {
-            return structDecl.GetSuperInterfaceTys()
-        }
-        return ArrayList<InterfaceTy>(0)
     }
 }
 

@@ -9,7 +9,7 @@ public func PrintNode(node: Node, indent!: UInt64 = 0, addition!: String = ""): 
     return state.Result()
 }
 
-private class PrintState {
+internal class PrintState {
     private let builder: StringBuilder = StringBuilder()
 
     public init() {}
@@ -18,7 +18,15 @@ private class PrintState {
         return builder.toString()
     }
 
-    public func PrintAstNode(node: Node, indent: UInt64, addition: String): Unit {
+    internal func printLine(indent: UInt64, text: String): Unit {
+        appendIndent(builder, indent)
+        builder.append(text)
+        builder.append("\n")
+    }
+}
+
+extend PrintState {
+    internal func PrintAstNode(node: Node, indent: UInt64, addition: String): Unit {
         if (!addition.isEmpty()) {
             printLine(indent, "// " + addition)
         }
@@ -114,38 +122,7 @@ private class PrintState {
         if (let Some(tokenPart) <- (node as TokenPart)) { printTokenPart(tokenPart, indent); return }
         if (let Some(quoteExpr) <- (node as QuoteExpr)) { printQuoteExpr(quoteExpr, indent); return }
 
-        if (let Some(refType) <- (node as RefType)) { printRefType(refType, indent); return }
-        if (let Some(parenType) <- (node as ParenType)) { printParenType(parenType, indent); return }
-        if (let Some(funcType) <- (node as FuncType)) { printFuncType(funcType, indent); return }
-        if (let Some(tupleType) <- (node as TupleType)) { printTupleType(tupleType, indent); return }
-        if (let Some(thisType) <- (node as ThisType)) { printThisType(thisType, indent); return }
-        if (let Some(primitiveType) <- (node as PrimitiveType)) { printPrimitiveType(primitiveType, indent); return }
-        if (let Some(optionType) <- (node as OptionType)) { printOptionType(optionType, indent); return }
-        if (let Some(varrayType) <- (node as VArrayType)) { printVArrayType(varrayType, indent); return }
-        if (let Some(qualifiedType) <- (node as QualifiedType)) { printQualifiedType(qualifiedType, indent); return }
-        if (let Some(genericConstraint) <- (node as GenericConstraint)) {
-            printGenericConstraint(genericConstraint, indent)
-            return
-        }
-        if (let Some(generic) <- (node as Generic)) { printGenericNode(generic, indent); return }
-        if (let Some(invalidType) <- (node as InvalidType)) { printInvalidType(invalidType, indent); return }
-
-        if (let Some(constPattern) <- (node as ConstPattern)) { printConstPattern(constPattern, indent); return }
-        if (let Some(wildcardPattern) <- (node as WildcardPattern)) {
-            printLine(indent, "WildcardPattern: " + wildcardPattern.ToString())
-            return
-        }
-        if (let Some(varPattern) <- (node as VarPattern)) { printVarPattern(varPattern, indent); return }
-        if (let Some(tuplePattern) <- (node as TuplePattern)) { printTuplePattern(tuplePattern, indent); return }
-        if (let Some(typePattern) <- (node as TypePattern)) { printTypePattern(typePattern, indent); return }
-        if (let Some(enumPattern) <- (node as EnumPattern)) { printEnumPattern(enumPattern, indent); return }
-        if (let Some(exceptPattern) <- (node as ExceptTypePattern)) { printExceptTypePattern(exceptPattern, indent); return }
-        if (let Some(commandPattern) <- (node as CommandTypePattern)) {
-            printCommandTypePattern(commandPattern, indent)
-            return
-        }
-        if (let Some(varOrEnum) <- (node as VarOrEnumPattern)) { printVarOrEnumPattern(varOrEnum, indent); return }
-        if (let Some(invalidPattern) <- (node as InvalidPattern)) { printInvalidPattern(invalidPattern, indent); return }
+        if (printTypeOrPattern(node, indent)) { return }
 
         if (let Some(featureId) <- (node as FeatureId)) { printFeatureId(featureId, indent); return }
         if (let Some(featuresSet) <- (node as FeaturesSet)) { printFeaturesSet(featuresSet, indent); return }
@@ -169,17 +146,11 @@ private class PrintState {
         printDefaultNode(node, indent)
     }
 
-    private func printLine(indent: UInt64, text: String): Unit {
-        appendIndent(builder, indent)
-        builder.append(text)
-        builder.append("\n")
-    }
-
-    private func open(indent: UInt64, text: String): Unit {
+    internal func open(indent: UInt64, text: String): Unit {
         printLine(indent, text + " {")
     }
 
-    private func close(indent: UInt64): Unit {
+    internal func close(indent: UInt64): Unit {
         printLine(indent, "}")
     }
 
@@ -187,7 +158,7 @@ private class PrintState {
         return if (value) { "true" } else { "false" }
     }
 
-    private func streamBoolText(value: Bool): String {
+    internal func streamBoolText(value: Bool): String {
         return if (value) { "1" } else { "0" }
     }
 
@@ -217,7 +188,7 @@ private class PrintState {
         return "0x0"
     }
 
-    private func printExprOpt(node: Option<Expr>, indent: UInt64, addition: String): Unit {
+    internal func printOptional<T>(node: Option<T>, indent: UInt64, addition: String): Unit where T <: Node {
         if (let Some(value) <- node) {
             PrintAstNode(value, indent, addition)
         } else if (!addition.isEmpty()) {
@@ -225,47 +196,7 @@ private class PrintState {
         }
     }
 
-    private func printBlockOpt(node: Option<Block>, indent: UInt64, addition: String): Unit {
-        if (let Some(value) <- node) {
-            PrintAstNode(value, indent, addition)
-        } else if (!addition.isEmpty()) {
-            printLine(indent, "// " + addition + " nullptr")
-        }
-    }
-
-    private func printTypeOpt(node: Option<Type>, indent: UInt64, addition: String): Unit {
-        if (let Some(value) <- node) {
-            PrintAstNode(value, indent, addition)
-        } else if (!addition.isEmpty()) {
-            printLine(indent, "// " + addition + " nullptr")
-        }
-    }
-
-    private func printPatternOpt(node: Option<Pattern>, indent: UInt64, addition: String): Unit {
-        if (let Some(value) <- node) {
-            PrintAstNode(value, indent, addition)
-        } else if (!addition.isEmpty()) {
-            printLine(indent, "// " + addition + " nullptr")
-        }
-    }
-
-    private func printFuncBodyOpt(node: Option<FuncBody>, indent: UInt64, addition: String): Unit {
-        if (let Some(value) <- node) {
-            PrintAstNode(value, indent, addition)
-        } else if (!addition.isEmpty()) {
-            printLine(indent, "// " + addition + " nullptr")
-        }
-    }
-
-    private func printLambdaOpt(node: Option<LambdaExpr>, indent: UInt64, addition: String): Unit {
-        if (let Some(value) <- node) {
-            PrintAstNode(value, indent, addition)
-        } else if (!addition.isEmpty()) {
-            printLine(indent, "// " + addition + " nullptr")
-        }
-    }
-
-    private func printBasic(node: Node, indent: UInt64): Unit {
+    internal func printBasic(node: Node, indent: UInt64): Unit {
         let filePath = if (let Some(file) <- node.curFile) {
             file.filePath
         } else {
@@ -318,7 +249,7 @@ private class PrintState {
         }
     }
 
-    private func printTarget(indent: UInt64, target: Decl, addition: String): Unit {
+    internal func printTarget(indent: UInt64, target: Decl, addition: String): Unit {
         if (target.mangledName.isEmpty()) {
             // GAP_COSMETIC: C++ PrintNode.cpp:87 prints an unstable process address; objectId preserves
             // the only useful property here (identity within one dump), and dump tests do not assert its value.
@@ -328,7 +259,7 @@ private class PrintState {
         }
     }
 
-    private func printTargets<T>(indent: UInt64, values: ArrayList<Option<T>>): Unit where T <: Decl {
+    internal func printTargets<T>(indent: UInt64, values: ArrayList<Option<T>>): Unit where T <: Decl {
         printLine(indent, "targets [")
         for (target in values) {
             printTarget(indent + 1u64, target.getOrThrow(), "target")
@@ -360,7 +291,7 @@ private class PrintState {
         printLine(indent, "]")
     }
 
-    private func printGeneric(generic: Generic, indent: UInt64): Unit {
+    internal func printGeneric(generic: Generic, indent: UInt64): Unit {
         printLine(indent, "typeParameters {")
         for (param in generic.typeParameters) {
             PrintAstNode(param, indent + 1u64, "")
@@ -476,8 +407,8 @@ private class PrintState {
         open(indent, "FuncParam: " + param.identifier.Val())
         printBasic(param, indent + 1u64)
         printAnnotations(param, indent + 1u64)
-        printTypeOpt(param.typeNode, indent + 1u64, "type")
-        printExprOpt(param.assignment, indent + 1u64, "assignment")
+        printOptional(param.typeNode, indent + 1u64, "type")
+        printOptional(param.assignment, indent + 1u64, "assignment")
         printLine(indent + 1u64, "isMemberParam: " + streamBoolText(param.isMemberParam))
         if (let Some(desugarDecl) <- param.desugarDecl) {
             PrintAstNode(desugarDecl, indent + 1u64, "desugarDecl")
@@ -506,7 +437,7 @@ private class PrintState {
             PrintAstNode(desugarDecl, indent + 1u64, "")
         } else {
             printLine(indent + 1u64, "// macro body")
-            printFuncBodyOpt(macroDecl.funcBody, indent + 1u64, "")
+            printOptional(macroDecl.funcBody, indent + 1u64, "")
         }
         close(indent)
     }
@@ -529,7 +460,7 @@ private class PrintState {
         }
         printAnnotations(funcDecl, indent + 1u64)
         printModifiers(funcDecl, indent)
-        printFuncBodyOpt(funcDecl.funcBody, indent + 1u64, "")
+        printOptional(funcDecl.funcBody, indent + 1u64, "")
         close(indent)
     }
 
@@ -538,7 +469,7 @@ private class PrintState {
         printBasic(primaryCtor, indent + 1u64)
         printAnnotations(primaryCtor, indent + 1u64)
         printModifiers(primaryCtor, indent)
-        printFuncBodyOpt(primaryCtor.funcBody, indent + 1u64, "")
+        printOptional(primaryCtor.funcBody, indent + 1u64, "")
         close(indent)
     }
 
@@ -548,7 +479,7 @@ private class PrintState {
         if (let Some(desugarDecl) <- mainDecl.desugarDecl) {
             PrintAstNode(desugarDecl, indent + 1u64, "desugarDecl")
         } else {
-            printFuncBodyOpt(mainDecl.funcBody, indent + 1u64, "funcBody")
+            printOptional(mainDecl.funcBody, indent + 1u64, "funcBody")
         }
         close(indent)
     }
@@ -568,7 +499,7 @@ private class PrintState {
         } else {
             printLine(indent + 1u64, "// no return type")
         }
-        printBlockOpt(body.body, indent + 1u64, "body")
+        printOptional(body.body, indent + 1u64, "body")
         close(indent)
     }
 
@@ -576,7 +507,7 @@ private class PrintState {
         open(indent, "PropDecl: " + propDecl.identifier.Val())
         printBasic(propDecl, indent + 1u64)
         printModifiers(propDecl, indent)
-        printTypeOpt(propDecl.typeNode, indent + 1u64, "type")
+        printOptional(propDecl.typeNode, indent + 1u64, "type")
         for (setter in propDecl.setters) {
             PrintAstNode(setter, indent + 1u64, "")
         }
@@ -604,9 +535,9 @@ private class PrintState {
         open(indent, "VarWithPatternDecl")
         printBasic(varWithPatternDecl, indent + 1u64)
         printLine(indent + 1u64, if (varWithPatternDecl.isConst) { "Const" } else if (varWithPatternDecl.isVar) { "Var" } else { "Let" })
-        printPatternOpt(varWithPatternDecl.irrefutablePattern, indent + 1u64, "")
-        printTypeOpt(varWithPatternDecl.typeNode, indent + 1u64, "type")
-        printExprOpt(varWithPatternDecl.initializer, indent + 1u64, "initializer")
+        printOptional(varWithPatternDecl.irrefutablePattern, indent + 1u64, "")
+        printOptional(varWithPatternDecl.typeNode, indent + 1u64, "type")
+        printOptional(varWithPatternDecl.initializer, indent + 1u64, "initializer")
         close(indent)
     }
 
@@ -616,8 +547,8 @@ private class PrintState {
         printBasic(varDecl, indent + 1u64)
         printAnnotations(varDecl, indent + 1u64)
         printModifiers(varDecl, indent)
-        printTypeOpt(varDecl.typeNode, indent + 1u64, "type")
-        printExprOpt(varDecl.initializer, indent + 1u64, "initializer")
+        printOptional(varDecl.typeNode, indent + 1u64, "type")
+        printOptional(varDecl.initializer, indent + 1u64, "initializer")
         printLine(indent + 1u64, "parentPattern: " + nodePtrText(varDecl.parentPattern))
         close(indent)
     }
@@ -628,7 +559,7 @@ private class PrintState {
         if (let Some(generic) <- alias.generic) {
             printGeneric(generic, indent + 1u64)
         }
-        printTypeOpt(alias.typeNode, indent + 1u64, "type")
+        printOptional(alias.typeNode, indent + 1u64, "type")
         close(indent)
     }
 
@@ -708,7 +639,7 @@ private class PrintState {
     private func printExtendDecl(ed: ExtendDecl, indent: UInt64): Unit {
         open(indent, "ExtendDecl")
         printBasic(ed, indent + 1u64)
-        printTypeOpt(ed.extendedType, indent + 1u64, "extendedType")
+        printOptional(ed.extendedType, indent + 1u64, "extendedType")
         printLine(indent + 1u64, "inheritedTypes [")
         for (interfaceType in ed.inheritedTypes) {
             PrintAstNode(interfaceType, indent + 2u64, "")
@@ -751,10 +682,10 @@ private class PrintState {
     private func printIfExpr(expr: IfExpr, indent: UInt64): Unit {
         open(indent, "IfExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.condExpr, indent + 1u64, "condExpr")
-        printBlockOpt(expr.thenBody, indent + 1u64, "thenBody")
+        printOptional(expr.condExpr, indent + 1u64, "condExpr")
+        printOptional(expr.thenBody, indent + 1u64, "thenBody")
         if (expr.hasElse) {
-            printExprOpt(expr.elseBody, indent + 1u64, "elseBody")
+            printOptional(expr.elseBody, indent + 1u64, "elseBody")
         }
         close(indent)
     }
@@ -767,7 +698,7 @@ private class PrintState {
             PrintAstNode(pattern, indent + 2u64, "")
         }
         printLine(indent + 1u64, "}")
-        printExprOpt(mc.patternGuard, indent + 1u64, "patternGuard")
+        printOptional(mc.patternGuard, indent + 1u64, "patternGuard")
         printLine(indent + 1u64, "exprOrDecls [")
         if (let Some(block) <- mc.exprOrDecls) {
             for (item in block.body) {
@@ -781,8 +712,8 @@ private class PrintState {
     private func printMatchCaseOther(mc: MatchCaseOther, indent: UInt64): Unit {
         open(indent, "MatchCaseOther")
         printBasic(mc, indent + 1u64)
-        printExprOpt(mc.matchExpr, indent + 1u64, "matchExpr")
-        printBlockOpt(mc.exprOrDecls, indent + 1u64, "exprOrDecls")
+        printOptional(mc.matchExpr, indent + 1u64, "matchExpr")
+        printOptional(mc.exprOrDecls, indent + 1u64, "exprOrDecls")
         close(indent)
     }
 
@@ -791,7 +722,7 @@ private class PrintState {
         printBasic(expr, indent + 1u64)
         if (expr.matchMode) {
             printLine(indent + 1u64, "selector: {")
-            printExprOpt(expr.selector, indent + 2u64, "")
+            printOptional(expr.selector, indent + 2u64, "")
             printLine(indent + 1u64, "}")
             printLine(indent + 1u64, "matchCases: [")
             for (matchCase in expr.matchCases) {
@@ -801,7 +732,7 @@ private class PrintState {
         } else {
             for (matchCaseOther in expr.matchCaseOthers) {
                 printLine(indent + 1u64, "matchCases: {")
-                printExprOpt(matchCaseOther.matchExpr, indent + 2u64, "")
+                printOptional(matchCaseOther.matchExpr, indent + 2u64, "")
                 printLine(indent + 1u64, "}")
                 printLine(indent + 1u64, "exprOrDecls: [")
                 if (let Some(block) <- matchCaseOther.exprOrDecls) {
@@ -826,10 +757,9 @@ private class PrintState {
             printLine(indent + 1u64, "}")
         }
         printLine(indent + 1u64, "TryBlock {")
-        printBlockOpt(expr.tryBlock, indent + 2u64, "")
+        printOptional(expr.tryBlock, indent + 2u64, "")
         printLine(indent + 1u64, "}")
-        var idx: Int64 = 0
-        while (idx < expr.catchBlocks.size) {
+        for ((idx, block) in expr.catchBlocks.iterator().enumerate()) {
             printLine(indent + 1u64, "Catch {")
             printLine(indent + 2u64, "CatchPattern {")
             if (idx < expr.catchPatterns.size) {
@@ -837,34 +767,33 @@ private class PrintState {
             }
             printLine(indent + 2u64, "}")
             printLine(indent + 2u64, "CatchBlock {")
-            PrintAstNode(expr.catchBlocks[idx], indent + 3u64, "")
+            PrintAstNode(block, indent + 3u64, "")
             printLine(indent + 2u64, "}")
             printLine(indent + 1u64, "}")
-            idx++
         }
         for (handler in expr.handlers) {
             printLine(indent + 1u64, "Handle {")
             printLine(indent + 2u64, "HandlePattern {")
             printLine(indent + 3u64, "CommandTypePattern:")
-            printPatternOpt(handler.commandPattern, indent + 3u64, "")
+            printOptional(handler.commandPattern, indent + 3u64, "")
             printLine(indent + 2u64, "}")
             printLine(indent + 2u64, "HandleBlock {")
-            printBlockOpt(handler.block, indent + 3u64, "")
+            printOptional(handler.block, indent + 3u64, "")
             printLine(indent + 2u64, "}")
             printLine(indent + 2u64, "DesugaredLambda {")
-            printLambdaOpt(handler.desugaredLambda, indent + 3u64, "")
+            printOptional(handler.desugaredLambda, indent + 3u64, "")
             printLine(indent + 2u64, "}")
             printLine(indent + 1u64, "}")
         }
         printLine(indent + 1u64, "FinallyBlock {")
-        printBlockOpt(expr.finallyBlock, indent + 2u64, "")
+        printOptional(expr.finallyBlock, indent + 2u64, "")
         printLine(indent + 1u64, "}")
         if (!expr.handlers.isEmpty()) {
             printLine(indent + 1u64, "TryLambda {")
-            printLambdaOpt(expr.tryLambda, indent + 2u64, "")
+            printOptional(expr.tryLambda, indent + 2u64, "")
             printLine(indent + 1u64, "}")
             printLine(indent + 1u64, "FinallyLambda {")
-            printLambdaOpt(expr.finallyLambda, indent + 2u64, "")
+            printOptional(expr.finallyLambda, indent + 2u64, "")
             printLine(indent + 1u64, "}")
         }
         close(indent)
@@ -873,29 +802,29 @@ private class PrintState {
     private func printThrowExpr(expr: ThrowExpr, indent: UInt64): Unit {
         open(indent, "ThrowExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.expr, indent + 1u64, "expr")
+        printOptional(expr.expr, indent + 1u64, "expr")
         close(indent)
     }
 
     private func printPerformExpr(expr: PerformExpr, indent: UInt64): Unit {
         open(indent, "PerformExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.expr, indent + 1u64, "PerformExpr")
+        printOptional(expr.expr, indent + 1u64, "PerformExpr")
         close(indent)
     }
 
     private func printResumeExpr(expr: ResumeExpr, indent: UInt64): Unit {
         open(indent, "ResumeExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.withExpr, indent + 1u64, "WithExpr")
-        printExprOpt(expr.throwingExpr, indent + 1u64, "ThrowingExpr")
+        printOptional(expr.withExpr, indent + 1u64, "WithExpr")
+        printOptional(expr.throwingExpr, indent + 1u64, "ThrowingExpr")
         close(indent)
     }
 
     private func printReturnExpr(expr: ReturnExpr, indent: UInt64): Unit {
         open(indent, "ReturnExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.expr, indent + 1u64, "expr")
+        printOptional(expr.expr, indent + 1u64, "expr")
         close(indent)
     }
 
@@ -908,12 +837,12 @@ private class PrintState {
         open(indent, "ForInExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "pattern :")
-        printPatternOpt(expr.pattern, indent + 2u64, "")
+        printOptional(expr.pattern, indent + 2u64, "")
         printLine(indent + 1u64, "inExpression :")
-        printExprOpt(expr.inExpression, indent + 2u64, "")
+        printOptional(expr.inExpression, indent + 2u64, "")
         printLine(indent + 1u64, "patternGuard :")
-        printExprOpt(expr.patternGuard, indent + 2u64, "")
-        printBlockOpt(expr.body, indent + 1u64, "body")
+        printOptional(expr.patternGuard, indent + 2u64, "")
+        printOptional(expr.body, indent + 1u64, "body")
         close(indent)
     }
 
@@ -921,18 +850,18 @@ private class PrintState {
         open(indent, "WhileExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "condExpr {")
-        printExprOpt(expr.condExpr, indent + 2u64, "condition expr")
+        printOptional(expr.condExpr, indent + 2u64, "condition expr")
         printLine(indent + 1u64, "}")
-        printBlockOpt(expr.body, indent + 1u64, "While-Body")
+        printOptional(expr.body, indent + 1u64, "While-Body")
         close(indent)
     }
 
     private func printDoWhileExpr(expr: DoWhileExpr, indent: UInt64): Unit {
         open(indent, "DoWhileExpr")
         printBasic(expr, indent + 1u64)
-        printBlockOpt(expr.body, indent + 1u64, "DoWhile-Body")
+        printOptional(expr.body, indent + 1u64, "DoWhile-Body")
         printLine(indent + 1u64, "condExpr {")
-        printExprOpt(expr.condExpr, indent + 2u64, "")
+        printOptional(expr.condExpr, indent + 2u64, "")
         printLine(indent + 1u64, "}")
         close(indent)
     }
@@ -942,8 +871,8 @@ private class PrintState {
         printBasic(expr, indent + 1u64)
         let opText = assignOpText(expr.op)
         printLine(indent + 1u64, opText)
-        printExprOpt(expr.leftValue, indent + 1u64, "leftValue")
-        printExprOpt(expr.rightExpr, indent + 1u64, "rightExpr")
+        printOptional(expr.leftValue, indent + 1u64, "leftValue")
+        printOptional(expr.rightExpr, indent + 1u64, "rightExpr")
         printOverflow(expr, indent + 1u64)
         close(indent)
     }
@@ -952,7 +881,7 @@ private class PrintState {
         open(indent, "IncOrDecExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, if (expr.op == TokenKind.INCR) { "++" } else { "--" })
-        printExprOpt(expr.expr, indent + 1u64, "")
+        printOptional(expr.expr, indent + 1u64, "")
         printOverflow(expr, indent + 1u64)
         close(indent)
     }
@@ -960,7 +889,7 @@ private class PrintState {
     private func printUnaryExpr(expr: UnaryExpr, indent: UInt64): Unit {
         printLine(indent, "UnaryExpr { " + TokenKindText(expr.op))
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.expr, indent + 1u64, "")
+        printOptional(expr.expr, indent + 1u64, "")
         printOverflow(expr, indent + 1u64)
         close(indent)
     }
@@ -968,8 +897,8 @@ private class PrintState {
     private func printBinaryExpr(expr: BinaryExpr, indent: UInt64): Unit {
         printLine(indent, "BinaryExpr  " + TokenKindText(expr.op) + " {")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.leftExpr, indent + 1u64, "leftExpr:")
-        printExprOpt(expr.rightExpr, indent + 1u64, "rightExpr:")
+        printOptional(expr.leftExpr, indent + 1u64, "leftExpr:")
+        printOptional(expr.rightExpr, indent + 1u64, "rightExpr:")
         printOverflow(expr, indent + 1u64)
         close(indent)
     }
@@ -984,18 +913,18 @@ private class PrintState {
         open(indent, "RangeExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "Start:")
-        printExprOpt(expr.startExpr, indent + 2u64, "")
+        printOptional(expr.startExpr, indent + 2u64, "")
         printLine(indent + 1u64, "Stop:")
-        printExprOpt(expr.stopExpr, indent + 2u64, "")
+        printOptional(expr.stopExpr, indent + 2u64, "")
         printLine(indent + 1u64, "Step:")
-        printExprOpt(expr.stepExpr, indent + 2u64, "")
+        printOptional(expr.stepExpr, indent + 2u64, "")
         close(indent)
     }
 
     private func printSubscriptExpr(expr: SubscriptExpr, indent: UInt64): Unit {
         open(indent, "SubscriptExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.baseExpr, indent + 1u64, "baseExpr")
+        printOptional(expr.baseExpr, indent + 1u64, "baseExpr")
         printLine(indent + 1u64, "indexExprs [")
         for (indexExpr in expr.indexExprs) {
             PrintAstNode(indexExpr, indent + 2u64, "")
@@ -1007,7 +936,7 @@ private class PrintState {
     private func printMemberAccess(expr: MemberAccess, indent: UInt64): Unit {
         open(indent, "MemberAccess")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.baseExpr, indent + 1u64, "baseExpr")
+        printOptional(expr.baseExpr, indent + 1u64, "baseExpr")
         printLine(indent + 1u64, "field: " + expr.field.Val())
         printTypeArguments(expr.typeArguments, indent + 1u64)
         if (let Some(target) <- expr.target) {
@@ -1026,7 +955,7 @@ private class PrintState {
         if (expr.withInout) {
             printLine(indent + 1u64, "inout")
         }
-        printExprOpt(expr.expr, indent + 1u64, "")
+        printOptional(expr.expr, indent + 1u64, "")
         close(indent)
     }
 
@@ -1034,7 +963,7 @@ private class PrintState {
         open(indent, "CallExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "BaseFunc {")
-        printExprOpt(expr.baseFunc, indent + 2u64, "")
+        printOptional(expr.baseFunc, indent + 2u64, "")
         printLine(indent + 1u64, "}")
         if (expr.args.isEmpty()) {
             printLine(indent + 1u64, "// no arguments")
@@ -1054,7 +983,7 @@ private class PrintState {
     private func printParenExpr(expr: ParenExpr, indent: UInt64): Unit {
         open(indent, "ParenExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.expr, indent + 1u64, "")
+        printOptional(expr.expr, indent + 1u64, "")
         close(indent)
     }
 
@@ -1062,7 +991,7 @@ private class PrintState {
         open(indent, "LambdaExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "mangledName: " + expr.mangledName)
-        printFuncBodyOpt(expr.funcBody, indent + 1u64, "LambdaExpr-Body")
+        printOptional(expr.funcBody, indent + 1u64, "LambdaExpr-Body")
         close(indent)
     }
 
@@ -1078,7 +1007,7 @@ private class PrintState {
     private func printInterpolationExpr(expr: InterpolationExpr, indent: UInt64): Unit {
         open(indent, "InterpolationExpr: " + quoteText(expr.rawString))
         printBasic(expr, indent + 1u64)
-        printBlockOpt(expr.block, indent + 1u64, "block")
+        printOptional(expr.block, indent + 1u64, "block")
         close(indent)
     }
 
@@ -1121,7 +1050,7 @@ private class PrintState {
     private func printPointerExpr(expr: PointerExpr, indent: UInt64): Unit {
         open(indent, "PointerExpr")
         printBasic(expr, indent + 1u64)
-        printTypeOpt(expr.typeNode, indent + 1u64, "type")
+        printOptional(expr.typeNode, indent + 1u64, "type")
         if (let Some(arg) <- expr.arg) {
             PrintAstNode(arg, indent + 1u64, "arg")
         }
@@ -1141,9 +1070,9 @@ private class PrintState {
         open(indent, "TypeConvExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "// Convert Type:")
-        printTypeOpt(expr.typeNode, indent + 2u64, "")
+        printOptional(expr.typeNode, indent + 2u64, "")
         printLine(indent + 1u64, "// Expr:")
-        printExprOpt(expr.expr, indent + 2u64, "")
+        printOptional(expr.expr, indent + 2u64, "")
         close(indent)
     }
 
@@ -1162,7 +1091,7 @@ private class PrintState {
         open(indent, "OptionalExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "BaseExpr:")
-        printExprOpt(expr.baseExpr, indent + 1u64, "")
+        printOptional(expr.baseExpr, indent + 1u64, "")
         close(indent)
     }
 
@@ -1170,7 +1099,7 @@ private class PrintState {
         open(indent, "OptionalChainExpr")
         printBasic(expr, indent + 1u64)
         printLine(indent + 1u64, "Expr:")
-        printExprOpt(expr.expr, indent + 1u64, "")
+        printOptional(expr.expr, indent + 1u64, "")
         close(indent)
     }
 
@@ -1185,7 +1114,7 @@ private class PrintState {
         }
         printLine(indent + 1u64, "]")
         open(indent + 1u64, "Initializer:")
-        printExprOpt(expr.initializer, indent + 2u64, "")
+        printOptional(expr.initializer, indent + 2u64, "")
         close(indent + 1u64)
         close(indent)
     }
@@ -1200,16 +1129,16 @@ private class PrintState {
         if (let Some(futureObj) <- expr.futureObj) {
             PrintAstNode(futureObj, indent + 1u64, "")
         }
-        printExprOpt(expr.arg, indent + 1u64, "")
-        printExprOpt(expr.task, indent + 1u64, "")
+        printOptional(expr.arg, indent + 1u64, "")
+        printOptional(expr.task, indent + 1u64, "")
         close(indent)
     }
 
     private func printSynchronizedExpr(expr: SynchronizedExpr, indent: UInt64): Unit {
         open(indent, "SynchronizedExpr")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.mutex, indent + 2u64, "mutex")
-        printBlockOpt(expr.body, indent + 2u64, "body")
+        printOptional(expr.mutex, indent + 2u64, "mutex")
+        printOptional(expr.body, indent + 2u64, "body")
         close(indent)
     }
 
@@ -1221,8 +1150,8 @@ private class PrintState {
         } else {
             printLine(indent + 2u64, "// arg nullptr")
         }
-        printLambdaOpt(expr.GetLambda1(), indent + 2u64, "lambda1")
-        printLambdaOpt(expr.GetLambda2(), indent + 2u64, "lamdba2")
+        printOptional(expr.GetLambda1(), indent + 2u64, "lambda1")
+        printOptional(expr.GetLambda2(), indent + 2u64, "lamdba2")
         close(indent)
     }
 
@@ -1268,16 +1197,16 @@ private class PrintState {
     private func printIsExpr(expr: IsExpr, indent: UInt64): Unit {
         printLine(indent, "IsExpr :  {")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.leftExpr, indent + 1u64, "leftExpr")
-        printTypeOpt(expr.isType, indent + 1u64, "isType")
+        printOptional(expr.leftExpr, indent + 1u64, "leftExpr")
+        printOptional(expr.isType, indent + 1u64, "isType")
         close(indent)
     }
 
     private func printAsExpr(expr: AsExpr, indent: UInt64): Unit {
         open(indent, "AsExpr:")
         printBasic(expr, indent + 1u64)
-        printExprOpt(expr.leftExpr, indent + 1u64, "leftExpr")
-        printTypeOpt(expr.asType, indent + 1u64, "asType")
+        printOptional(expr.leftExpr, indent + 1u64, "leftExpr")
+        printOptional(expr.asType, indent + 1u64, "asType")
         close(indent)
     }
 
@@ -1299,203 +1228,6 @@ private class PrintState {
         open(indent, "MacroExpand: " + expr.invocation.macroCallDiagInfo.fullName)
         printBasic(expr, indent + 1u64)
         printMacroInvocation(expr.invocation, indent)
-        close(indent)
-    }
-
-    private func printRefType(typeNode: RefType, indent: UInt64): Unit {
-        open(indent, "RefType: " + typeNode.ref.identifier.Val())
-        printBasic(typeNode, indent + 1u64)
-        printTypeArguments(typeNode.typeArguments, indent + 1u64)
-        if (let Some(target) <- typeNode.ref.target) {
-            printTarget(indent + 1u64, target, "target")
-        }
-        printTargets(indent + 1u64, typeNode.ref.targets)
-        close(indent)
-    }
-
-    private func printTypeArguments(values: ArrayList<Type>, indent: UInt64): Unit {
-        if (values.isEmpty()) {
-            printLine(indent, "// no type arguments")
-        } else {
-            printLine(indent, "typeArguments [")
-            for (typeArg in values) {
-                PrintAstNode(typeArg, indent + 1u64, "")
-            }
-            printLine(indent, "]")
-        }
-    }
-
-    private func printParenType(typeNode: ParenType, indent: UInt64): Unit {
-        open(indent, "ParenType")
-        printBasic(typeNode, indent + 1u64)
-        printTypeOpt(typeNode.innerType, indent + 1u64, "")
-        close(indent)
-    }
-
-    private func printFuncType(typeNode: FuncType, indent: UInt64): Unit {
-        open(indent, "FuncType")
-        printBasic(typeNode, indent + 1u64)
-        printLine(indent + 1u64, "paramTypes [")
-        for (paramType in typeNode.paramTypes) {
-            PrintAstNode(paramType, indent + 2u64, "")
-        }
-        printLine(indent + 1u64, "]")
-        printTypeOpt(typeNode.retType, indent + 1u64, "retType")
-        printLine(indent + 1u64, "IsCFuncType: " + streamBoolText(typeNode.isC))
-        close(indent)
-    }
-
-    private func printTupleType(typeNode: TupleType, indent: UInt64): Unit {
-        open(indent, "TupleType")
-        printBasic(typeNode, indent + 1u64)
-        printLine(indent + 1u64, "fieldTypes [")
-        for (fieldType in typeNode.fieldTypes) {
-            PrintAstNode(fieldType, indent + 2u64, "")
-        }
-        printLine(indent + 1u64, "]")
-        close(indent)
-    }
-
-    private func printThisType(typeNode: ThisType, indent: UInt64): Unit {
-        open(indent, "ThisType")
-        printBasic(typeNode, indent + 1u64)
-        close(indent)
-    }
-
-    private func printPrimitiveType(typeNode: PrimitiveType, indent: UInt64): Unit {
-        open(indent, "PrimitiveType: " + typeNode.str)
-        printBasic(typeNode, indent + 1u64)
-        close(indent)
-    }
-
-    private func printOptionType(typeNode: OptionType, indent: UInt64): Unit {
-        open(indent, "OptionType")
-        printBasic(typeNode, indent + 1u64)
-        printLine(indent + 1u64, "BaseType:")
-        printTypeOpt(typeNode.componentType, indent + 2u64, "")
-        printLine(indent + 1u64, "QuestNums: ${typeNode.questNum}")
-        close(indent)
-    }
-
-    private func printVArrayType(typeNode: VArrayType, indent: UInt64): Unit {
-        open(indent, "VArrayType")
-        printBasic(typeNode, indent + 1u64)
-        printLine(indent + 1u64, "typeArguments:")
-        printTypeOpt(typeNode.typeArgument, indent + 2u64, "")
-        close(indent)
-    }
-
-    private func printQualifiedType(typeNode: QualifiedType, indent: UInt64): Unit {
-        open(indent, "QualifiedType")
-        printBasic(typeNode, indent + 1u64)
-        printTypeOpt(typeNode.baseType, indent + 1u64, "baseType")
-        printLine(indent + 1u64, "field: " + typeNode.field.Val())
-        if (let Some(target) <- typeNode.target) {
-            printTarget(indent + 1u64, target, "target")
-        }
-        close(indent)
-    }
-
-    private func printGenericConstraint(generic: GenericConstraint, indent: UInt64): Unit {
-        open(indent, "GenericConstraint")
-        if (let Some(refType) <- generic.refType) {
-            PrintAstNode(refType, indent + 1u64, "")
-        }
-        printLine(indent + 1u64, "upperBounds {")
-        for (upperBound in generic.upperBounds) {
-            PrintAstNode(upperBound, indent + 2u64, "")
-        }
-        printLine(indent + 1u64, "}")
-        close(indent)
-    }
-
-    private func printGenericNode(generic: Generic, indent: UInt64): Unit {
-        open(indent, "Generic")
-        printBasic(generic, indent + 1u64)
-        printGeneric(generic, indent + 1u64)
-        close(indent)
-    }
-
-    private func printInvalidType(_: InvalidType, indent: UInt64): Unit {
-        printLine(indent, "InvalidType: Need to be fixed!")
-    }
-
-    private func printConstPattern(pattern: ConstPattern, indent: UInt64): Unit {
-        open(indent, "ConstPattern")
-        printExprOpt(pattern.literal, indent + 1u64, "")
-        close(indent)
-    }
-
-    private func printTuplePattern(pattern: TuplePattern, indent: UInt64): Unit {
-        open(indent, "TuplePattern")
-        printLine(indent + 1u64, "patterns [")
-        for (subpattern in pattern.patterns) {
-            PrintAstNode(subpattern, indent + 1u64, "")
-        }
-        printLine(indent + 1u64, "]")
-        close(indent)
-    }
-
-    private func printTypePattern(pattern: TypePattern, indent: UInt64): Unit {
-        open(indent, "TypePattern")
-        printBasic(pattern, indent + 1u64)
-        printPatternOpt(pattern.pattern, indent + 1u64, "pattern")
-        printTypeOpt(pattern.typeNode, indent + 1u64, "type")
-        if (let Some(desugarVarPattern) <- pattern.desugarVarPattern) {
-            PrintAstNode(desugarVarPattern, indent + 1u64, "// desugarVarPattern")
-        }
-        close(indent)
-    }
-
-    private func printVarPattern(pattern: VarPattern, indent: UInt64): Unit {
-        let name = if (let Some(varDecl) <- pattern.varDecl) { varDecl.identifier.Val() } else { "" }
-        open(indent, "VarPattern: " + name)
-        printBasic(pattern, indent + 1u64)
-        if (let Some(varDecl) <- pattern.varDecl) {
-            PrintAstNode(varDecl, indent + 1u64, "varDecl")
-        }
-        close(indent)
-    }
-
-    private func printEnumPattern(pattern: EnumPattern, indent: UInt64): Unit {
-        open(indent, "EnumPattern")
-        printExprOpt(pattern.constructor, indent + 1u64, "")
-        for (subpattern in pattern.patterns) {
-            PrintAstNode(subpattern, indent + 1u64, "")
-        }
-        close(indent)
-    }
-
-    private func printExceptTypePattern(pattern: ExceptTypePattern, indent: UInt64): Unit {
-        open(indent, "ExceptTypePattern")
-        printPatternOpt(pattern.pattern, indent + 1u64, "")
-        for (typeNode in pattern.types) {
-            PrintAstNode(typeNode, indent + 1u64, "")
-        }
-        close(indent)
-    }
-
-    private func printVarOrEnumPattern(pattern: VarOrEnumPattern, indent: UInt64): Unit {
-        open(indent, "VarOrEnumPattern")
-        printLine(indent + 1u64, pattern.identifier.Val())
-        if (let Some(subpattern) <- pattern.pattern) {
-            open(indent + 1u64, "Subpatterns")
-            PrintAstNode(subpattern, indent + 2u64, "")
-            close(indent + 1u64)
-        }
-        close(indent)
-    }
-
-    private func printCommandTypePattern(pattern: CommandTypePattern, indent: UInt64): Unit {
-        printPatternOpt(pattern.pattern, indent + 1u64, "")
-        for (typeNode in pattern.types) {
-            PrintAstNode(typeNode, indent + 1u64, "")
-        }
-    }
-
-    private func printInvalidPattern(pattern: InvalidPattern, indent: UInt64): Unit {
-        open(indent, "InvalidPattern: Need to be fixed!")
-        printBasic(pattern, indent + 1u64)
         close(indent)
     }
 
@@ -1588,9 +1320,9 @@ private class PrintState {
             PrintAstNode(arg, indent + 2u64, "")
         }
         printLine(indent + 1u64, "]")
-        printExprOpt(annotation.condExpr, indent + 1u64, "condExpr")
+        printOptional(annotation.condExpr, indent + 1u64, "condExpr")
         printLine(indent + 1u64, "target: ${annotation.target}")
-        printExprOpt(annotation.baseExpr, indent + 1u64, "baseExpr")
+        printOptional(annotation.baseExpr, indent + 1u64, "baseExpr")
         close(indent)
     }
 

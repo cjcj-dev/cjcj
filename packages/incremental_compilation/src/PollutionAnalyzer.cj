@@ -490,8 +490,8 @@ public class PollutionAnalyzer {
     public func AddToPollutedDecls(decl: Decl): Unit {
         pollutedDecls.add(decl)
         if (let Some(funcDecl) <- (decl as FuncDecl)) {
-            if (IsImported(funcDecl) && funcDecl.funcBody.isSome()) {
-                for (param in funcDecl.funcBody.getOrThrow().paramLists[0].params) {
+            if (IsImported(funcDecl) && (let Some(body) <- funcDecl.funcBody)) {
+                for (param in body.paramLists[0].params) {
                     if (let Some(desugarDecl) <- param.desugarDecl) {
                         desugarDecl.rawMangleName = desugarDecl.mangledName
                         AddToPollutedDecls(desugarDecl)
@@ -566,15 +566,10 @@ public class PollutionAnalyzer {
 
     public func PollutionForAddedNonTypeDecl(decl: Decl): Unit {
         if (decl.TestAttr(Attribute.IMPORTED)) {
-            var srcImported = false
-            if (let Some(varDecl) <- (decl as VarDecl)) {
-                if (varDecl.TestAttr(Attribute.GLOBAL) && varDecl.initializer.isSome()) {
-                    srcImported = true
-                }
-            } else if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                if (funcDecl.funcBody.isSome() && funcDecl.funcBody.getOrThrow().body.isSome()) {
-                    srcImported = true
-                }
+            let srcImported = match (decl) {
+                case variable: VarDecl => variable.TestAttr(Attribute.GLOBAL) && variable.initializer.isSome()
+                case fn: FuncDecl => if (let Some(body) <- fn.funcBody) { body.body.isSome() } else { false }
+                case _ => false
             }
             let genericImported = IsInDeclWithAttribute(decl, Attribute.GENERIC)
             if (srcImported || genericImported) {
@@ -811,10 +806,8 @@ public class PollutionAnalyzer {
         PollutedGlobalChangeToPackageQualifiedUses(decl)
         PolluteGlobalChangeToQualifiedUses(decl)
         PollutedInstantiationChangeFromDecl(decl)
-        if (let Some(parent) <- decl.outerDecl) {
-            if (parent.astKind == ASTKind.EXTEND_DECL) {
-                AdditionPollutionAPIOfExtendDecl((parent as ExtendDecl).getOrThrow())
-            }
+        if (let Some(parent) <- decl.outerDecl && let Some(extendDecl) <- (parent as ExtendDecl)) {
+            AdditionPollutionAPIOfExtendDecl(extendDecl)
         }
     }
 
@@ -1087,21 +1080,19 @@ public class PollutionAnalyzer {
     }
 
     public func GetExtendedTypeRawMangleNameImpl(extendedType: Type): Option<String> {
-        let ty = extendedType.GetTy()
-        if (Ty.IsTyCorrect(ty)) {
-            return Some(GetTypeRawMangleName(ty.getOrThrow()))
+        if (let Some(ty) <- extendedType.GetTy() && Ty.IsTyCorrect(ty)) {
+            return Some(GetTypeRawMangleName(ty))
         }
         var typeId: Option<String> = None
-        if (extendedType.astKind == ASTKind.PRIMITIVE_TYPE) {
-            return Some(ASTMangler.ManglePrimitiveType((extendedType as PrimitiveType).getOrThrow()))
-        } else if (extendedType.astKind == ASTKind.REF_TYPE) {
-            let refType = (extendedType as RefType).getOrThrow()
+        if (let Some(primitive) <- (extendedType as PrimitiveType)) {
+            return Some(ASTMangler.ManglePrimitiveType(primitive))
+        } else if (let Some(refType) <- (extendedType as RefType)) {
             if (let Some(specialName) <- LookupSpecialBuiltinType(refType)) {
                 return Some(specialName)
             }
             typeId = Some(refType.ref.identifier.Val())
-        } else if (extendedType.astKind == ASTKind.QUALIFIED_TYPE) {
-            typeId = Some((extendedType as QualifiedType).getOrThrow().field.Val())
+        } else if (let Some(qualified) <- (extendedType as QualifiedType)) {
+            typeId = Some(qualified.field.Val())
         } else if (extendedType.astKind != ASTKind.OPTION_TYPE && extendedType.astKind != ASTKind.CONSTANT_TYPE &&
             extendedType.astKind != ASTKind.VARRAY_TYPE && extendedType.astKind != ASTKind.FUNC_TYPE &&
             extendedType.astKind != ASTKind.TUPLE_TYPE && extendedType.astKind != ASTKind.PAREN_TYPE &&

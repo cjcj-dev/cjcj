@@ -87,6 +87,27 @@ let WALKER_ORDER_GOLDEN = "<File <FuncDecl:main <FuncBody <ParamList <Param:argc
 @Test
 class WalkerOrderTest {
     @TestCase
+    func desugaredDeclarationsReplaceOriginalBodies(): Unit {
+        let mainDecl = MainDecl()
+        mainDecl.funcBody = FuncBody()
+        mainDecl.desugarDecl = FuncDecl()
+        let macroDecl = MacroDecl()
+        macroDecl.funcBody = FuncBody()
+        macroDecl.desugarDecl = FuncDecl()
+        let file = File()
+        file.decls.add(mainDecl)
+        file.decls.add(macroDecl)
+        let seen = ArrayList<Node>()
+        Walker(file, visitPre: { node: Node =>
+            seen.add(node)
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        @Assert(seen.size, 5)
+        @Expect(refEq(seen[2], mainDecl.desugarDecl.getOrThrow()))
+        @Expect(refEq(seen[4], macroDecl.desugarDecl.getOrThrow()))
+    }
+
+    @TestCase
     func preAndPostOrderTraceIsExact(): Unit {
         let actual = walkerOrderTrace(walkerOrderFixture())
         if (actual != WALKER_ORDER_GOLDEN) {

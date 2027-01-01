@@ -102,21 +102,23 @@ func CreateRelations(builder: FlatBufferBuilder,
     return result
 }
 
+func CachedStringAt(values: Vector<Offset<Any>>, index: UInt32): String {
+    let offset = (values.Get(index) as Int64).getOrThrow()
+    return FlatBufferString(values.data, offset).str()
+}
+
 func GetSetStrings(data: Option<Vector<Offset<Any>>>): HashSet<String> {
     let result = HashSet<String>()
     if (let Some(values) <- data) {
-        var idx: UInt32 = 0u32
-        while (idx < values.size()) {
-            result.add(FlatBufferString(values.data, (values.Get(idx) as Int64).getOrThrow()).str())
-            idx++
+        for (idx in 0u32..values.size()) {
+            result.add(CachedStringAt(values, idx))
         }
     }
     return result
 }
 
 func GetNameUsage(info: Option<CachedASTFormat_NameInfo>): NameUsage {
-    if (let None <- info) { return NameUsage() }
-    let nameInfo = info.getOrThrow()
+    let nameInfo = info ?? return NameUsage()
     let usage = NameUsage()
     for (parent in GetSetStrings(nameInfo.parentDecls())) { usage.parentDecls.add(parent) }
     for (qualifier in GetSetStrings(nameInfo.qualifiers())) { usage.packageQualifiers.add(qualifier) }
@@ -128,17 +130,14 @@ func GetNameUsage(info: Option<CachedASTFormat_NameInfo>): NameUsage {
 }
 
 func GetUseInfo(usage: Option<CachedASTFormat_UseInfo>): UseInfo {
-    if (let None <- usage) { return UseInfo() }
-    let cachedUsage = usage.getOrThrow()
+    let cachedUsage = usage ?? return UseInfo()
     let result = UseInfo()
     for (decl in GetSetStrings(cachedUsage.usedDecls())) { result.usedDecls.add(decl) }
     if (let Some(usedNames) <- cachedUsage.usedNames()) {
-        var idx: UInt32 = 0u32
-        while (idx < usedNames.size()) {
+        for (idx in 0u32..usedNames.size()) {
             let nameInfo = CachedASTFormat_NameInfo(usedNames.data,
                 (usedNames.Get(idx) as Int64).getOrThrow())
             result.usedNames[nameInfo.name().getOrThrow().str()] = GetNameUsage(Some(nameInfo))
-            idx++
         }
     }
     return result

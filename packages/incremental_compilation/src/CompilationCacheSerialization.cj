@@ -4,7 +4,7 @@ import std.collection.*
 import std.sort.*
 import cjcj::ast.*
 import cjcj::basic.CANGJIE_VERSION
-import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString, VerifierOptions, VerifierTemplate}
+import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, VerifierOptions, VerifierTemplate}
 import cjcj::modules.{FB_MAX_DEPTH, FB_MAX_TABLES}
 
 public class HashedASTWriter <: Resource {
@@ -151,18 +151,13 @@ public class HashedASTLoader {
         fileMap.clear()
         let cached = CompilationCache()
         if (let Some(args) <- packageInfo.compileOptionArgs()) {
-            var idx: UInt32 = 0u32
-            while (idx < args.size()) {
-                cached.compileArgs.add(FlatBufferString(args.data, (args.Get(idx) as Int64).getOrThrow()).str())
-                idx++
+            for (idx in 0u32..args.size()) {
+                cached.compileArgs.add(CachedStringAt(args, idx))
             }
         }
         if (let Some(files) <- packageInfo.bitcodeFilesName()) {
-            var idx: UInt32 = 0u32
-            while (idx < files.size()) {
-                cached.bitcodeFilesName.add(FlatBufferString(files.data,
-                    (files.Get(idx) as Int64).getOrThrow()).str())
-                idx++
+            for (idx in 0u32..files.size()) {
+                cached.bitcodeFilesName.add(CachedStringAt(files, idx))
             }
         }
         for ((mangle, value) in LoadCachedAST(packageInfo)) { cached.curPkgASTCache[mangle] = value }
@@ -184,8 +179,8 @@ public class HashedASTLoader {
         cached.stringLiteralCounter = packageInfo.strLitCounter()
         cached.semaInfo = LoadSemanticInfos(packageInfo, mangledName2DeclMap)
         LoadCHIROptInfo(packageInfo, mangledName2DeclMap, cached)
-        LoadVirtualFuncDep(packageInfo, cached)
-        LoadVarInitDep(packageInfo, cached)
+        LoadDependencyMap(packageInfo.virtualDep(), cached.virtualFuncDep)
+        LoadDependencyMap(packageInfo.varInitDep(), cached.varInitDepMap)
         LoadCCOutFunc(packageInfo, cached)
         return Some(cached)
     }
@@ -200,11 +195,9 @@ public class HashedASTLoader {
         result.gvid = GlobalVarIndex(gvid.file().getOrThrow().str(), Int64(gvid.id()))
         result.isGV = decl.isGV()
         if (let Some(members) <- decl.members()) {
-            var idx: UInt32 = 0u32
-            while (idx < members.size()) {
+            for (idx in 0u32..members.size()) {
                 result.members.add(Load(CachedASTFormat_MemberDecl(members.data,
                     (members.Get(idx) as Int64).getOrThrow())))
-                idx++
             }
         }
         result.rawMangle = decl.mangle().getOrThrow().str()
@@ -240,11 +233,9 @@ public class HashedASTLoader {
             result.isGV = decl.isGV()
         }
         if (let Some(members) <- decl.members()) {
-            var idx: UInt32 = 0u32
-            while (idx < members.size()) {
+            for (idx in 0u32..members.size()) {
                 result.members.add(Load(CachedASTFormat_MemberDecl(members.data,
                     (members.Get(idx) as Int64).getOrThrow())))
-                idx++
             }
             if (srcPkg) {
                 for (member in result.members) {
@@ -272,10 +263,8 @@ public class HashedASTLoader {
             }
         }
         if (let Some(extends) <- decl.extends()) {
-            var idx: UInt32 = 0u32
-            while (idx < extends.size()) {
-                result.extends.add(FlatBufferString(extends.data, (extends.Get(idx) as Int64).getOrThrow()).str())
-                idx++
+            for (idx in 0u32..extends.size()) {
+                result.extends.add(CachedStringAt(extends, idx))
             }
         }
         result.cgMangle = decl.cgMangle().getOrThrow().str()
@@ -285,20 +274,18 @@ public class HashedASTLoader {
     private func LoadCachedAST(packageInfo: CachedASTFormat_HashedPackage): ASTCache {
         let result = ASTCache()
         if (let Some(topDecls) <- packageInfo.topDecls()) {
-            var idx: UInt32 = 0u32
-            while (idx < topDecls.size()) {
+            for (idx in 0u32..topDecls.size()) {
                 let topDecl = CachedASTFormat_TopDecl(topDecls.data,
                     (topDecls.Get(idx) as Int64).getOrThrow())
                 let cache = Load(topDecl, true)
+                let mangle = topDecl.mangle().getOrThrow().str()
                 if (IsOOEAffectedDecl(cache) &&
                     !(cache.astKind == UInt8(ASTKindIndex(ASTKind.VAR_DECL)) && !cache.isGV)) {
-                    let gvid = topDecl.gvid().getOrThrow()
-                    let file = gvid.file().getOrThrow().str()
+                    let file = cache.gvid.file
                     if (!fileMap.contains(file)) { fileMap[file] = ArrayList<(RawMangledName, Int64)>() }
-                    fileMap[file].add((topDecl.mangle().getOrThrow().str(), Int64(gvid.id())))
+                    fileMap[file].add((mangle, cache.gvid.id))
                 }
-                result[topDecl.mangle().getOrThrow().str()] = cache
-                idx++
+                result[mangle] = cache
             }
         }
         return result
@@ -307,12 +294,10 @@ public class HashedASTLoader {
     private func LoadImported(packageInfo: CachedASTFormat_HashedPackage): ASTCache {
         let result = ASTCache()
         if (let Some(topDecls) <- packageInfo.importedDecls()) {
-            var idx: UInt32 = 0u32
-            while (idx < topDecls.size()) {
+            for (idx in 0u32..topDecls.size()) {
                 let topDecl = CachedASTFormat_TopDecl(topDecls.data,
                     (topDecls.Get(idx) as Int64).getOrThrow())
                 result[topDecl.mangle().getOrThrow().str()] = Load(topDecl, false)
-                idx++
             }
         }
         return result
@@ -321,11 +306,9 @@ public class HashedASTLoader {
     private static func LoadSemanticInfos(packageInfo: CachedASTFormat_HashedPackage,
         mangledName2DeclMap: RawMangled2DeclMap): SemanticInfo {
         let info = SemanticInfo()
-        if (let None <- packageInfo.semanticInfo()) { return info }
-        let semaInfo = packageInfo.semanticInfo().getOrThrow()
+        let semaInfo = packageInfo.semanticInfo() ?? return info
         if (let Some(usages) <- semaInfo.usages()) {
-            var idx: UInt32 = 0u32
-            while (idx < usages.size()) {
+            for (idx in 0u32..usages.size()) {
                 let usageOff = CachedASTFormat_Usage(usages.data,
                     (usages.Get(idx) as Int64).getOrThrow())
                 let definition = usageOff.definition().getOrThrow().str()
@@ -338,12 +321,10 @@ public class HashedASTLoader {
                     }
                     info.usages[decl] = usage
                 }
-                idx++
             }
         }
         if (let Some(relations) <- semaInfo.relations()) {
-            var idx: UInt32 = 0u32
-            while (idx < relations.size()) {
+            for (idx in 0u32..relations.size()) {
                 let relationOff = CachedASTFormat_Relation(relations.data,
                     (relations.Get(idx) as Int64).getOrThrow())
                 let relation = SemaRelation()
@@ -353,12 +334,10 @@ public class HashedASTLoader {
                     relation.extendedInterfaces.add(mangle)
                 }
                 info.relations[relationOff.definition().getOrThrow().str()] = relation
-                idx++
             }
         }
         if (let Some(relations) <- semaInfo.builtInTypeRelations()) {
-            var idx: UInt32 = 0u32
-            while (idx < relations.size()) {
+            for (idx in 0u32..relations.size()) {
                 let relationOff = CachedASTFormat_Relation(relations.data,
                     (relations.Get(idx) as Int64).getOrThrow())
                 let relation = SemaRelation()
@@ -367,17 +346,14 @@ public class HashedASTLoader {
                     relation.extendedInterfaces.add(mangle)
                 }
                 info.builtInTypeRelations[relationOff.definition().getOrThrow().str()] = relation
-                idx++
             }
         }
         if (let Some(relations) <- semaInfo.compilerAddedUsages()) {
-            var idx: UInt32 = 0u32
-            while (idx < relations.size()) {
+            for (idx in 0u32..relations.size()) {
                 let relationOff = CachedASTFormat_CompilerAddedUsage(relations.data,
                     (relations.Get(idx) as Int64).getOrThrow())
                 info.compilerAddedUsages[relationOff.definition().getOrThrow().str()] =
                     GetSetStrings(relationOff.related())
-                idx++
             }
         }
         return info

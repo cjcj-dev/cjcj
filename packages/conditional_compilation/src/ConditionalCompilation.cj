@@ -10,7 +10,7 @@ import cjcj::option.BackendToString
 import cjcj::option.GlobalOptions
 import cjcj::option.OSType
 import cjcj::option.TripleInfo
-import cjcj::utils.{DynamicCast, EraseIf as UtilsEraseIf}
+import cjcj::utils.EraseIf as UtilsEraseIf
 import std.collection.*
 
 let BACKEND_STR: String = "backend"
@@ -132,15 +132,11 @@ public class ConditionalCompilation {
     }
 
     private func EvalConditionExpr(condition: Expr): Bool {
-        match (condition.astKind) {
-            case ASTKind.BINARY_EXPR =>
-                return EvalBinaryExpr((condition as BinaryExpr).getOrThrow())
-            case ASTKind.UNARY_EXPR =>
-                return EvalUnaryExpr((condition as UnaryExpr).getOrThrow())
-            case ASTKind.REF_EXPR =>
-                return EvalRefExpr((condition as RefExpr).getOrThrow())
-            case ASTKind.PAREN_EXPR =>
-                return EvalParenExpr((condition as ParenExpr).getOrThrow())
+        match (condition) {
+            case binary: BinaryExpr => EvalBinaryExpr(binary)
+            case unary: UnaryExpr => EvalUnaryExpr(unary)
+            case refExpr: RefExpr => EvalRefExpr(refExpr)
+            case paren: ParenExpr => EvalParenExpr(paren)
             case _ =>
                 diag.DiagnoseRefactor(
                     BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, condition.begin).Emit()
@@ -169,15 +165,11 @@ public class ConditionalCompilation {
     }
 
     private func CheckConditionExpr(condition: Expr): Bool {
-        match (condition.astKind) {
-            case ASTKind.BINARY_EXPR =>
-                return CheckBinaryExpr((condition as BinaryExpr).getOrThrow())
-            case ASTKind.UNARY_EXPR =>
-                return CheckUnaryExpr((condition as UnaryExpr).getOrThrow())
-            case ASTKind.REF_EXPR =>
-                return CheckRefExpr((condition as RefExpr).getOrThrow())
-            case ASTKind.PAREN_EXPR =>
-                return CheckParenExpr((condition as ParenExpr).getOrThrow())
+        match (condition) {
+            case binary: BinaryExpr => CheckBinaryExpr(binary)
+            case unary: UnaryExpr => CheckUnaryExpr(unary)
+            case refExpr: RefExpr => CheckRefExpr(refExpr)
+            case paren: ParenExpr => CheckParenExpr(paren)
             case _ =>
                 diag.DiagnoseRefactor(
                     BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, condition.begin).Emit()
@@ -196,53 +188,47 @@ public class ConditionalCompilation {
 
     private func CheckUnexpectedCfgNames(condition: Expr): Unit {
         if (!checkUnexpectedCfgNames) { return }
-        match (condition.astKind) {
-            case ASTKind.BINARY_EXPR =>
-                let binary = (condition as BinaryExpr).getOrThrow()
+        match (condition) {
+            case binary: BinaryExpr =>
                 if (let Some(left) <- binary.leftExpr) { CheckUnexpectedCfgNames(left) }
                 if (let Some(right) <- binary.rightExpr) { CheckUnexpectedCfgNames(right) }
-            case ASTKind.UNARY_EXPR =>
-                let unary = (condition as UnaryExpr).getOrThrow()
+            case unary: UnaryExpr =>
                 if (let Some(expr) <- unary.expr) { CheckUnexpectedCfgNames(expr) }
-            case ASTKind.REF_EXPR => CheckUnexpectedCfgName((condition as RefExpr).getOrThrow())
-            case ASTKind.PAREN_EXPR =>
-                let paren = (condition as ParenExpr).getOrThrow()
+            case refExpr: RefExpr => CheckUnexpectedCfgName(refExpr)
+            case paren: ParenExpr =>
                 if (let Some(expr) <- paren.expr) { CheckUnexpectedCfgNames(expr) }
             case _ => ()
         }
     }
 
     private func EvalBinaryExpr(be: BinaryExpr): Bool {
+        let left = be.leftExpr ?? return false
+        let right = be.rightExpr ?? return false
         if (IsLogicBinaryExpr(be.op)) {
-            return EvalLogicBinaryExpr(be)
+            if (be.op == TokenKind.AND) { return EvalConditionExpr(left) && EvalConditionExpr(right) }
+            return EvalConditionExpr(left) || EvalConditionExpr(right)
         }
         if (IsJudgeBinaryExpr(be.op) || IsRangeBinaryExpr(be.op)) {
-            return EvalJudgeBinaryExpr(be)
+            let info = GetJudgeConditionInfo(be, left, right) ?? return false
+            return EvalJudgeBinaryExpr(be, info)
         }
         diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, be.begin).Emit()
         return false
     }
 
-    private func EvalLogicBinaryExpr(be: BinaryExpr): Bool {
-        if (be.op == TokenKind.AND) {
-            return EvalConditionExpr(be.leftExpr.getOrThrow()) && EvalConditionExpr(be.rightExpr.getOrThrow())
-        } else {
-            return EvalConditionExpr(be.leftExpr.getOrThrow()) || EvalConditionExpr(be.rightExpr.getOrThrow())
-        }
-    }
-
     private func CheckBinaryExpr(be: BinaryExpr): Bool {
-        if (be.leftExpr.isNone() || be.rightExpr.isNone()) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, be.begin).Emit()
-            return false
-        }
-        if (IsLogicBinaryExpr(be.op)) {
-            let leftValid = CheckConditionExpr(be.leftExpr.getOrThrow())
-            let rightValid = CheckConditionExpr(be.rightExpr.getOrThrow())
-            return leftValid && rightValid
-        }
-        if (IsJudgeBinaryExpr(be.op) || IsRangeBinaryExpr(be.op)) {
-            return CheckJudgeConditionExpr(be)
+        if ((let Some(left) <- be.leftExpr) && (let Some(right) <- be.rightExpr)) {
+            if (IsLogicBinaryExpr(be.op)) {
+                // Diagnose both operands even when the first is invalid.
+                let leftValid = CheckConditionExpr(left)
+                let rightValid = CheckConditionExpr(right)
+                return leftValid && rightValid
+            }
+            if (IsJudgeBinaryExpr(be.op) || IsRangeBinaryExpr(be.op)) {
+                let info = GetJudgeConditionInfo(be, left, right) ?? return false
+                return ConditionCheck(info.conditionStr, be.begin, info.rightValue) &&
+                    info.relatedInfo.isSome() && CheckConditionOp(be, info.conditionStr)
+            }
         }
         diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, be.begin).Emit()
         return false
@@ -256,35 +242,18 @@ public class ConditionalCompilation {
         return false
     }
 
-    private func CheckJudgeBinaryExpr(be: BinaryExpr): Bool {
-        if (be.leftExpr.isNone() || be.rightExpr.isNone()) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, be.begin).Emit()
-            return false
-        }
-        let leftExpr = be.leftExpr.getOrThrow()
-        let rightExpr = be.rightExpr.getOrThrow()
-        if (leftExpr.astKind != ASTKind.REF_EXPR) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, be.begin).Emit()
-            return false
-        }
-        if (rightExpr.astKind != ASTKind.LIT_CONST_EXPR) {
+    private func GetJudgeConditionInfo(be: BinaryExpr, leftExpr: Expr, rightExpr: Expr): ?JudgeConditionInfo {
+        if (let Some(left) <- (leftExpr as RefExpr)) {
+            if ((let Some(right) <- (rightExpr as LitConstExpr)) && right.kind == LitConstKind.STRING &&
+                right.siExpr.isNone()) {
+                return ResolveJudgeCondition(left.ref.identifier.Val(), right.stringValue)
+            }
             diag.DiagnoseRefactor(
                 BasicDiagKindRefactor.conditional_compilation_invalid_condition_value, rightExpr.begin).Emit()
-            return false
+        } else {
+            diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, be.begin).Emit()
         }
-        let right = (rightExpr as LitConstExpr).getOrThrow()
-        if (right.kind != LitConstKind.STRING || right.siExpr.isSome()) {
-            diag.DiagnoseRefactor(
-                BasicDiagKindRefactor.conditional_compilation_invalid_condition_value, rightExpr.begin).Emit()
-            return false
-        }
-        return true
-    }
-
-    private func GetJudgeConditionInfo(be: BinaryExpr): JudgeConditionInfo {
-        let right = (be.rightExpr.getOrThrow() as LitConstExpr).getOrThrow()
-        let left = (be.leftExpr.getOrThrow() as RefExpr).getOrThrow()
-        return ResolveJudgeCondition(left.ref.identifier.Val(), right.stringValue)
+        return None
     }
 
     internal func ResolveJudgeCondition(conditionStr: String, rightValue: String): JudgeConditionInfo {
@@ -296,15 +265,7 @@ public class ConditionalCompilation {
         return JudgeConditionInfo(conditionStr, rightValue, GetRelatedInfo(conditionStr))
     }
 
-    private func CheckJudgeConditionExpr(be: BinaryExpr): Bool {
-        if (!CheckJudgeBinaryExpr(be)) { return false }
-        let info = GetJudgeConditionInfo(be)
-        return ConditionCheck(info.conditionStr, be.begin, info.rightValue) &&
-            info.relatedInfo.isSome() && CheckConditionOp(be, info.conditionStr)
-    }
-
-    private func EvalJudgeBinaryExpr(be: BinaryExpr): Bool {
-        let conditionInfo = GetJudgeConditionInfo(be)
+    private func EvalJudgeBinaryExpr(be: BinaryExpr, conditionInfo: JudgeConditionInfo): Bool {
         let cacheKey = MakeJudgeConditionCacheKey(conditionInfo.conditionStr, be.op, conditionInfo.rightValue)
         if (let Some(cached) <- judgeConditionCache.get(cacheKey)) {
             return cached
@@ -347,15 +308,13 @@ public class ConditionalCompilation {
     }
 
     private func CheckAndGetUnaryCondition(ue: UnaryExpr): ?String {
-        if (ue.expr.isNone() || ue.expr.getOrThrow().astKind != ASTKind.REF_EXPR) {
+        let conditionExpr = if ((let Some(expr) <- ue.expr) && (let Some(re) <- (expr as RefExpr))) {
+            re
+        } else {
             diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, ue.begin).Emit()
             return None
         }
-        let conditionExpr = (ue.expr.getOrThrow() as RefExpr).getOrThrow()
-        let relatedInfo = GetBooleanCondition(conditionExpr, ue.begin)
-        if (relatedInfo.isNone()) {
-            return None
-        }
+        let relatedInfo = GetBooleanCondition(conditionExpr, ue.begin) ?? return None
         if (ue.op != TokenKind.NOT) {
             let builder = diag.DiagnoseRefactor(
                 BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, ue.begin)
@@ -457,55 +416,44 @@ public class ConditionalCompilation {
 
     /// File entrance used by the package pass and by macro expansion.
     public func HandleFileConditionalCompilation(file: File): Unit {
-        let pred = { node: Node =>
-            if (let Some(decl) <- DynamicCast<Decl>(node)) {
-                return EvalNodeCondition(decl.annotations)
-            } else if (let Some(importSpec) <- DynamicCast<ImportSpec>(node)) {
-                return EvalNodeCondition(importSpec.annotations)
-            } else if (let Some(macroExpr) <- DynamicCast<MacroExpandExpr>(node)) {
-                return EvalNodeCondition(macroExpr.annotations)
-            }
-            return true
-        }
         let action = { curNode: Node =>
-            match (curNode.astKind) {
-                case ASTKind.FILE =>
-                    let fileNode = (curNode as File).getOrThrow()
-                    EraseConditionalIf<ImportSpec>(fileNode.imports, { node => !pred(node) })
-                    EraseConditionalIf<Decl>(fileNode.decls, { node => !pred(node) })
-                case ASTKind.INTERFACE_BODY =>
-                    let body = (curNode as InterfaceBody).getOrThrow()
-                    EraseConditionalIf<Decl>(body.decls, { node => !pred(node) })
-                case ASTKind.CLASS_BODY =>
-                    let body = (curNode as ClassBody).getOrThrow()
-                    EraseConditionalIf<Decl>(body.decls, { node => !pred(node) })
-                case ASTKind.STRUCT_BODY =>
-                    let body = (curNode as StructBody).getOrThrow()
-                    EraseConditionalIf<Decl>(body.decls, { node => !pred(node) })
-                case ASTKind.ENUM_DECL =>
-                    let enumDecl = (curNode as EnumDecl).getOrThrow()
-                    EraseConditionalIf<Decl>(enumDecl.members, { node => !pred(node) })
-                    EraseConditionalIf<Decl>(enumDecl.constructors, { node => !pred(node) })
-                case ASTKind.EXTEND_DECL =>
-                    let extendDecl = (curNode as ExtendDecl).getOrThrow()
-                    EraseConditionalIf<Decl>(extendDecl.members, { node => !pred(node) })
-                case ASTKind.PROP_DECL =>
-                    let propDecl = (curNode as PropDecl).getOrThrow()
-                    EraseConditionalIf<FuncDecl>(propDecl.setters, { node => !pred(node) })
-                    EraseConditionalIf<FuncDecl>(propDecl.getters, { node => !pred(node) })
-                case ASTKind.FUNC_PARAM_LIST =>
-                    let paramList = (curNode as FuncParamList).getOrThrow()
-                    EraseConditionalIf<FuncParam>(paramList.params, { node => !pred(node) })
-                case ASTKind.BLOCK =>
-                    let block = (curNode as Block).getOrThrow()
-                    EraseConditionalIf<Node>(block.body, { node => !pred(node) })
-                case ASTKind.MACRO_EXPAND_DECL | ASTKind.MACRO_EXPAND_EXPR | ASTKind.MACRO_EXPAND_PARAM =>
-                    return VisitAction.SKIP_CHILDREN
+            match (curNode) {
+                case fileNode: File =>
+                    FilterNodes(fileNode.imports)
+                    FilterNodes(fileNode.decls)
+                case body: InterfaceBody => FilterNodes(body.decls)
+                case body: ClassBody => FilterNodes(body.decls)
+                case body: StructBody => FilterNodes(body.decls)
+                case enumDecl: EnumDecl =>
+                    FilterNodes(enumDecl.members)
+                    FilterNodes(enumDecl.constructors)
+                case extendDecl: ExtendDecl => FilterNodes(extendDecl.members)
+                case propDecl: PropDecl =>
+                    FilterNodes(propDecl.setters)
+                    FilterNodes(propDecl.getters)
+                case paramList: FuncParamList => FilterNodes(paramList.params)
+                case block: Block => FilterNodes(block.body)
+                case _: MacroExpandDecl => return VisitAction.SKIP_CHILDREN
+                case _: MacroExpandExpr => return VisitAction.SKIP_CHILDREN
+                case _: MacroExpandParam => return VisitAction.SKIP_CHILDREN
                 case _ => ()
             }
             return VisitAction.WALK_CHILDREN
         }
         Walker(file, visitPre: action).Walk()
+    }
+
+    private func FilterNodes<T>(nodes: ArrayList<T>): Unit where T <: Node {
+        UtilsEraseIf<T>(nodes, { node => !KeepNode(node) })
+    }
+
+    private func KeepNode(node: Node): Bool {
+        match (node) {
+            case decl: Decl => EvalNodeCondition(decl.annotations)
+            case spec: ImportSpec => EvalNodeCondition(spec.annotations)
+            case expr: MacroExpandExpr => EvalNodeCondition(expr.annotations)
+            case _ => true
+        }
     }
 
     private func EvalNodeCondition(annotations: ArrayList<Annotation>): Bool {
@@ -539,17 +487,6 @@ public class ConditionalCompilation {
     }
 }
 
-func EraseConditionalIf<T>(container: ArrayList<T>, pred: (T) -> Bool): Unit {
-    var idx: Int64 = 0
-    while (idx < container.size) {
-        if (pred(container[idx])) {
-            container.remove(at: idx)
-        } else {
-            idx++
-        }
-    }
-}
-
 private func IsCJCVersionLiteral(value: String): Bool {
     let parts = SplitString(value, ".")
     if (parts.size != 3) {
@@ -559,12 +496,10 @@ private func IsCJCVersionLiteral(value: String): Bool {
         if (part.isEmpty() || part.size > 2) {
             return false
         }
-        var idx: Int64 = 0
-        while (idx < part.size) {
+        for (idx in 0..part.size) {
             if (part[idx] < b'0' || part[idx] > b'9') {
                 return false
             }
-            idx++
         }
     }
     return true
@@ -575,13 +510,11 @@ private func ParseVersionNumber(version: String, begin: Int64, end: Int64): Opti
         return None
     }
     var value = 0u32
-    var idx = begin
-    while (idx < end) {
+    for (idx in begin..end) {
         value = value * 10u32 + UInt32(version[idx] - b'0')
         if (value > 99u32) {
             return None
         }
-        idx++
     }
     return Some(value)
 }

@@ -1,7 +1,5 @@
 package cjcj::ast
 
-import cjcj::utils.CJC_ASSERT
-import cjcj::utils.CJC_NULLPTR_CHECK
 import std.collection.*
 import std.sync.AtomicOptionReference
 
@@ -260,8 +258,7 @@ public class ParenType <: Type {
     }
 
     public override func ToString(): String {
-        CJC_ASSERT(innerType.isSome())
-        return "(" + innerType.getOrThrow().ToString() + ")"
+        return "(" + requireSyntax(innerType).ToString() + ")"
     }
 }
 
@@ -352,8 +349,7 @@ public class QualifiedType <: Type {
     }
 
     public override func ToString(): String {
-        CJC_ASSERT(baseType.isSome())
-        var out = baseType.getOrThrow().ToString()
+        var out = requireSyntax(baseType).ToString()
         out += "."
         out += field.GetRawText()
         if ((let Some(typeArgs) <- GetTypeArgumentsOrNone()) && !typeArgs.isEmpty()) {
@@ -386,13 +382,10 @@ public class OptionType <: Type {
     public override func ToString(): String {
         var out = ""
         let count = if (questNum > 0u64) { questNum } else { UInt64(questVector.size) }
-        var idx: UInt64 = 0u64
-        while (idx < count) {
+        for (_ in 0u64..count) {
             out += "?"
-            idx++
         }
-        CJC_ASSERT(componentType.isSome())
-        return out + componentType.getOrThrow().ToString()
+        return out + requireSyntax(componentType).ToString()
     }
 }
 
@@ -411,8 +404,7 @@ public class ConstantType <: Type {
     }
 
     public override func ToString(): String {
-        CJC_ASSERT(constantExpr.isSome())
-        return "$" + constantExpr.getOrThrow().ToString()
+        return "$" + requireSyntax(constantExpr).ToString()
     }
 }
 
@@ -435,8 +427,7 @@ public class VArrayType <: Type {
     }
 
     public override func ToString(): String {
-        CJC_ASSERT(typeArgument.isSome())
-        var out = "VArray<" + typeArgument.getOrThrow().ToString()
+        var out = "VArray<" + requireSyntax(typeArgument).ToString()
         if (let Some(value) <- constantType) {
             out += ", " + value.ToString()
         }
@@ -533,8 +524,7 @@ public class GenericConstraint <: Node {
         for (bound in upperBounds) {
             bounds.add(bound.ToString())
         }
-        CJC_NULLPTR_CHECK(refType)
-        let lhs = refType.getOrThrow().ToString()
+        let lhs = requireSyntax(refType).ToString()
         if (bounds.isEmpty()) {
             return lhs
         }

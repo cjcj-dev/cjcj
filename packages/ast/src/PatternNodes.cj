@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import cjcj::utils.{CJC_ABORT, CJC_NULLPTR_CHECK}
+import cjcj::utils.CJC_ABORT
 
 private func joinPatternStrings(values: ArrayList<Pattern>, delimiter: String): String {
     let parts = ArrayList<String>()
@@ -66,8 +66,7 @@ public class ConstPattern <: Pattern {
     }
 
     public override func ToString(): String {
-        CJC_NULLPTR_CHECK(literal)
-        return literal.getOrThrow().ToString()
+        return requireSyntax(literal).ToString()
     }
 }
 
@@ -206,13 +205,11 @@ public class TypePattern <: Pattern {
     }
 
     public override func ToString(): String {
-        CJC_NULLPTR_CHECK(pattern)
-        CJC_NULLPTR_CHECK(typeNode)
-        var out = pattern.getOrThrow().ToString()
+        var out = requireSyntax(pattern).ToString()
         if (!out.isEmpty()) {
             out += ": "
         }
-        out += typeNode.getOrThrow().ToString()
+        out += requireSyntax(typeNode).ToString()
         return out
     }
 }
@@ -243,8 +240,7 @@ public class EnumPattern <: Pattern {
     }
 
     public override func ToString(): String {
-        CJC_NULLPTR_CHECK(constructor)
-        var out = constructor.getOrThrow().ToString()
+        var out = requireSyntax(constructor).ToString()
         if (!patterns.isEmpty()) {
             out += "(" + joinPatternStrings(patterns, ", ") + ")"
         }
@@ -287,8 +283,7 @@ public class ExceptTypePattern <: Pattern {
     }
 
     public override func ToString(): String {
-        CJC_NULLPTR_CHECK(pattern)
-        var out = pattern.getOrThrow().ToString()
+        var out = requireSyntax(pattern).ToString()
         if (!types.isEmpty()) {
             if (!out.isEmpty()) {
                 out += ": "
@@ -311,8 +306,7 @@ public class CommandTypePattern <: Pattern {
     }
 
     public override func ToString(): String {
-        CJC_NULLPTR_CHECK(pattern)
-        var out = pattern.getOrThrow().ToString()
+        var out = requireSyntax(pattern).ToString()
         if (!types.isEmpty()) {
             if (!out.isEmpty()) {
                 out += ": "

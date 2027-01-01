@@ -33,6 +33,27 @@ private func disjunction(left: String, right: String): FuncDecl {
 @Test
 class ConditionalCompilationTest {
     @TestCase
+    func invalidLogicalOperandsAreBothDiagnosed(): Unit {
+        let config = ConditionalCompilationConfig()
+        config.diag.SetIsEmitter(false)
+        let expr = BinaryExpr()
+        expr.op = TokenKind.AND
+        let left = UnaryExpr()
+        let right = BinaryExpr()
+        left.begin = Position(1, 1, 1)
+        right.begin = Position(1, 2, 1)
+        expr.leftExpr = left
+        expr.rightExpr = right
+        let decl = FuncDecl()
+        decl.annotations.add(whenAnnotation(expr))
+        let file = File()
+        file.decls.add(decl)
+        ConditionalCompilation(config).HandleFileConditionalCompilation(file)
+        @Expect(config.diag.GetErrorCount(), 2u64)
+        @Expect(file.decls.isEmpty())
+    }
+
+    @TestCase
     func embeddedNulCannotShiftTheBoundaryBetweenSubexpressions(): Unit {
         let config = ConditionalCompilationConfig()
         config.passedCondition.add("x", "a")

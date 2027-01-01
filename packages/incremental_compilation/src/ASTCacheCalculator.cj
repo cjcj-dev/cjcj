@@ -84,14 +84,11 @@ private class FileASTCacheWorker {
         invp = false
         let result = FileASTCacheResult(GetTrimmedPath(Some(file)))
         curResult = Some(result)
-        var idx: Int64 = 0
-        while (idx < file.decls.size) {
-            let decl = file.decls[idx]
-            if (idx == 0 && (decl as VarDeclAbstract).isSome()) {
+        for ((idx, decl) in file.decls.iterator().enumerate()) {
+            if (idx == 0 && decl is VarDeclAbstract) {
                 gid--
             }
             WalkDecl(decl)
-            idx++
         }
         curResult = None
         return result
@@ -256,19 +253,19 @@ private class FileASTCacheWorker {
 
     private func VisitTopLevelImpl1(decl: Decl, result: TopLevelDeclCache): Unit {
         let out = curResult.getOrThrow()
-        if (decl.astKind == ASTKind.ENUM_DECL) {
-            result.instVarHash = VisitEnumConstructors((decl as EnumDecl).getOrThrow())
+        if (let Some(enumDecl) <- (decl as EnumDecl)) {
+            result.instVarHash = VisitEnumConstructors(enumDecl)
         } else if (decl.astKind == ASTKind.INTERFACE_DECL) {
             result.virtHash = VirtualHashOfInterface(decl)
-        } else if (decl.astKind == ASTKind.CLASS_DECL) {
-            result.virtHash = ASTHasher.VirtualHash((decl as ClassDecl).getOrThrow())
+        } else if (let Some(classDecl) <- (decl as ClassDecl)) {
+            result.virtHash = ASTHasher.VirtualHash(classDecl)
             result.instVarHash = VisitMemberVariables(decl)
         } else if (decl.astKind == ASTKind.STRUCT_DECL) {
             result.instVarHash = VisitMemberVariables(decl)
-        } else if (decl.astKind == ASTKind.VAR_WITH_PATTERN_DECL) {
+        } else if (let Some(pattern) <- (decl as VarWithPatternDecl)) {
             gid++
             invp = true
-            VisitVarWithPattern((decl as VarWithPatternDecl).getOrThrow())
+            VisitVarWithPattern(pattern)
             invp = false
             result.isGV = true
             CJC_ASSERT(IsOOEAffectedDecl(decl))

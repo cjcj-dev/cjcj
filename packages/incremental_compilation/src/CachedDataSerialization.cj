@@ -2,7 +2,7 @@ package cjcj::incremental_compilation
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString}
+import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, Offset, Vector}
 import cjcj::utils.FileUtil
 
 private func Write(builder: FlatBufferBuilder, decl: MemberDeclCache): FlatBufferOffset {
@@ -69,88 +69,59 @@ func WriteImported(builder: FlatBufferBuilder, imports: ASTCache): FlatBufferOff
 
 private func GetDepRelationAsDecl(declMangle: RawMangledName, dependencies: ArrayList<String>,
     mangledName2DeclMap: RawMangled2DeclMap): Option<(Decl, ArrayList<Decl>)> {
-    if (let None <- mangledName2DeclMap.get(declMangle)) { return None }
+    let source = mangledName2DeclMap.get(declMangle) ?? return None
     let deps = ArrayList<Decl>()
     for (dependency in dependencies) {
         if (let Some(decl) <- mangledName2DeclMap.get(dependency)) { deps.add(decl) }
     }
-    return Some((mangledName2DeclMap[declMangle], deps))
+    return Some((source, deps))
 }
 
 func LoadCHIROptInfo(packageInfo: CachedASTFormat_HashedPackage,
     mangledName2DeclMap: RawMangled2DeclMap, cached: CompilationCache): Unit {
     if (let Some(varAndFunc) <- packageInfo.varAndFunc()) {
-        var idx: UInt32 = 0u32
-        while (idx < varAndFunc.size()) {
+        for (idx in 0u32..varAndFunc.size()) {
             let declDep = CachedASTFormat_DeclDep(varAndFunc.data,
                 (varAndFunc.Get(idx) as Int64).getOrThrow())
             let dependencies = ArrayList<String>()
             if (let Some(dependencyVector) <- declDep.dependency()) {
-                var depIdx: UInt32 = 0u32
-                while (depIdx < dependencyVector.size()) {
-                    dependencies.add(FlatBufferString(dependencyVector.data,
-                        (dependencyVector.Get(depIdx) as Int64).getOrThrow()).str())
-                    depIdx++
+                for (depIdx in 0u32..dependencyVector.size()) {
+                    dependencies.add(CachedStringAt(dependencyVector, depIdx))
                 }
                 if (let Some(relation) <- GetDepRelationAsDecl(declDep.decl().getOrThrow().str(), dependencies,
                     mangledName2DeclMap)) {
                     cached.varAndFuncDep.add(relation)
                 }
             }
-            idx++
         }
     }
     if (let Some(chirOptInfo) <- packageInfo.chirOptInfo()) {
-        var idx: UInt32 = 0u32
-        while (idx < chirOptInfo.size()) {
+        for (idx in 0u32..chirOptInfo.size()) {
             let effectMap = CachedASTFormat_EffectMap(chirOptInfo.data,
                 (chirOptInfo.Get(idx) as Int64).getOrThrow())
             if (let Some(effectedDecls) <- effectMap.effectedDecls()) {
                 let srcDecl = effectMap.srcDecl().getOrThrow().str()
                 if (!cached.chirOptInfo.contains(srcDecl)) { cached.chirOptInfo[srcDecl] = HashSet<String>() }
-                var effectIdx: UInt32 = 0u32
-                while (effectIdx < effectedDecls.size()) {
-                    cached.chirOptInfo[srcDecl].add(FlatBufferString(effectedDecls.data,
-                        (effectedDecls.Get(effectIdx) as Int64).getOrThrow()).str())
-                    effectIdx++
+                for (effectIdx in 0u32..effectedDecls.size()) {
+                    cached.chirOptInfo[srcDecl].add(CachedStringAt(effectedDecls, effectIdx))
                 }
             }
-            idx++
         }
     }
 }
 
-func LoadVirtualFuncDep(packageInfo: CachedASTFormat_HashedPackage, cached: CompilationCache): Unit {
-    if (let Some(dependencies) <- packageInfo.virtualDep()) {
-        var idx: UInt32 = 0u32
-        while (idx < dependencies.size()) {
-            let dependency = CachedASTFormat_VirtualDep(dependencies.data,
-                (dependencies.Get(idx) as Int64).getOrThrow())
-            cached.virtualFuncDep[dependency.raw().getOrThrow().str()] = dependency.wrapper().getOrThrow().str()
-            idx++
-        }
-    }
-}
-
-func LoadVarInitDep(packageInfo: CachedASTFormat_HashedPackage, cached: CompilationCache): Unit {
-    if (let Some(dependencies) <- packageInfo.varInitDep()) {
-        var idx: UInt32 = 0u32
-        while (idx < dependencies.size()) {
-            let dependency = CachedASTFormat_VirtualDep(dependencies.data,
-                (dependencies.Get(idx) as Int64).getOrThrow())
-            cached.varInitDepMap[dependency.raw().getOrThrow().str()] = dependency.wrapper().getOrThrow().str()
-            idx++
-        }
+func LoadDependencyMap(data: Option<Vector<Offset<Any>>>, target: HashMap<RawMangledName, String>): Unit {
+    let dependencies = data ?? return ()
+    for (idx in 0u32..dependencies.size()) {
+        let dependency = CachedASTFormat_VirtualDep(dependencies.data, (dependencies.Get(idx) as Int64).getOrThrow())
+        target[dependency.raw().getOrThrow().str()] = dependency.wrapper().getOrThrow().str()
     }
 }
 
 func LoadCCOutFunc(packageInfo: CachedASTFormat_HashedPackage, cached: CompilationCache): Unit {
     if (let Some(functions) <- packageInfo.ccOutFuncs()) {
-        var idx: UInt32 = 0u32
-        while (idx < functions.size()) {
-            cached.ccOutFuncs.add(FlatBufferString(functions.data,
-                (functions.Get(idx) as Int64).getOrThrow()).str())
-            idx++
+        for (idx in 0u32..functions.size()) {
+            cached.ccOutFuncs.add(CachedStringAt(functions, idx))
         }
     }
 }
