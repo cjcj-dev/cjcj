@@ -897,7 +897,7 @@ class Demangler {
             if (!isValid) {
                 return Reject("mangle name is invalid")
             }
-            if (IsGeneric(mangledName[currentIndex])) {
+            if (let Some(genericPrefix) <- PeekChar() && IsGeneric(genericPrefix)) {
                 SkipChar(b'I')
                 let generic = DemangleGenericTypes().GetFullName(scopeResolution)
                 curDi.genericTypes = genericTypefilter(generic)
@@ -1013,6 +1013,9 @@ class Demangler {
     }
 
     private func DemangleCommonDecl(isClass!: Bool = false): DemangleInfo {
+        if (currentIndex >= mangledName.size) {
+            return Reject(ERROR_EXCEED_THE_INPUT_STRING_LENGTH)
+        }
         var isGlobalVariableInitPrefix = false
         if (mangledName[currentIndex] == b'N') {
             SkipString(MANGLE_NESTED_PREFIX)

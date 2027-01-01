@@ -157,4 +157,39 @@ public class DemangleTest {
         // Overflowing base62 ordinal is rejected cleanly instead of overflowing Int64.
         @Expect(DemangleType("Vzzzzzzzzzzzz_i").IsValid(), false)
     }
+
+    @TestCase
+    public func TruncatedSymbolsNeverReadPastTheInput(): Unit {
+        for (symbol in [
+            "_CN7default3Box2pApgHWuEv",
+            "_CN7default5probeHD",
+            "_CN7default3fooK0_",
+            "_CN7default3fooK0_IlEHlE",
+            "_CNat5ArrayIlE4sizeHv",
+            "_CGP7defaultiiHv"
+        ]) {
+            for (length in 0..=symbol.size) {
+                let prefix = symbol[0..length]
+                Demangle(prefix)
+                DemangleType(prefix)
+                DeCompression(prefix).CJMangledDeCompression()
+            }
+        }
+        @Expect(Demangler("N").Demangle().IsValid(), false)
+        @Expect(Demangle("_C").IsValid(), false)
+        @Expect(Demangle("_CN7default5probeHD").IsValid(), false)
+    }
+
+    @TestCase
+    public func DecompressionNamesStayInsideTheInput(): Unit {
+        let decompression = DeCompression("")
+        for ((name, end) in [("3foo", 4), ("3foobar", 4), ("12abcdefghijkl", 14), ("4foo", 0),
+            ("99999999999999999999foo", 0), ("foo", 0)]) {
+            @Expect(decompression.ForwardName(StringRef(name)), end)
+        }
+        // A prefix that runs off either string is a mismatch, not a match.
+        @Expect(decompression.IsSamePrefix(StringRef("_C"), "_C", 0), true)
+        @Expect(decompression.IsSamePrefix(StringRef("_"), "_C", 0), false)
+        @Expect(decompression.IsSamePrefix(StringRef("_C"), "_", 0), false)
+    }
 }

@@ -166,7 +166,7 @@ class DeCompression {
     func IsSamePrefix(first: StringRef, second: String, idx: Int64): Bool {
         var i = idx
         while (i < idx + PREFIX_LEN) {
-            if (i < first.value.size && i < second.size && first.value[i] != second[i]) {
+            if (i >= first.value.size || i >= second.size || first.value[i] != second[i]) {
                 return false
             }
             i++
@@ -396,29 +396,22 @@ class DeCompression {
         if (IsOperatorName(mangled.value, idx) || IsPropName(mangled.value, idx)) {
             return idx + MANGLE_SPECIAL_NAME_LEN
         }
-        if (!IsDigit(mangled.value[idx])) {
-            return idx
-        }
         if (mangled.value[idx] == MANGLE_ANONYMOUS_PREFIX) {
             return idx + MANGLE_CHAR_LEN
         }
-        var numberLen: Int64 = 0
-        while (idx + numberLen < mangled.value.size && IsDigit(mangled.value[idx + numberLen])) {
-            numberLen++
-        }
-        var number: Int64 = 0
-        var numberIdx: Int64 = 0
-        while (numberIdx < numberLen) {
-            number = number * 10 + Int64(mangled.value[idx + numberIdx] - b'0')
-            if (number > 4294967295) {
+        let end = mangled.value.size
+        var pos = idx
+        var length: Int64 = 0
+        while (pos < end && IsDigit(mangled.value[pos])) {
+            let digit = Int64(mangled.value[pos] - b'0')
+            pos++
+            let remaining = end - pos
+            if (digit > remaining || length > (remaining - digit) / 10) {
                 return idx
             }
-            numberIdx++
+            length = length * 10 + digit
         }
-        if (idx + numberLen + number > mangled.value.size) {
-            return idx
-        }
-        return idx + numberLen + number
+        return pos + length
     }
 
     func TreeIdMapPop(from: IntRef, to: Int64): Unit {
@@ -574,7 +567,7 @@ class DeCompression {
         let updateRes = UpdateCompressedName(StringRef(this.decompressed), idx)
         this.decompressed = updateRes[2]
         let change = updateRes[0]
-        if (this.decompressed.size > 0 && IsDigit(this.decompressed[idx])) {
+        if (idx < this.decompressed.size && IsDigit(this.decompressed[idx])) {
             let decompressedRef = StringRef(this.decompressed)
             idx = ForwardName(decompressedRef, idx: idx)
             this.decompressed = decompressedRef.value
@@ -588,7 +581,7 @@ class DeCompression {
 
     func SpanningFuncDeclTree(): Unit {
         var idx = this.currentIndex
-        if (this.decompressed.size == 0 || (this.decompressed.size > 0 && this.decompressed[idx] == b'L')) {
+        if (idx >= this.decompressed.size || this.decompressed[idx] == b'L') {
             return
         }
         this.isRecord = true
@@ -597,7 +590,8 @@ class DeCompression {
         this.decompressed = decompressedRef.value
         var change = updateRes[0]
         decompressedRef = StringRef(this.decompressed)
-        if (IsDigit(this.decompressed[idx]) || IsOperatorName(this.decompressed, idx) || IsPropName(this.decompressed, idx)) {
+        if (idx < this.decompressed.size &&
+            (IsDigit(this.decompressed[idx]) || IsOperatorName(this.decompressed, idx) || IsPropName(this.decompressed, idx))) {
             idx = ForwardName(decompressedRef, idx: idx)
             this.decompressed = decompressedRef.value
             if (idx != this.currentIndex && change == 0) {
