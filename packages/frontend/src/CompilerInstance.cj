@@ -121,6 +121,7 @@ public class CompilerInstance <: CompilerStages {
     public var order: ArrayList<Decl> = ArrayList<Decl>()
     public let chirInfo: CHIRInfo = CHIRInfo()
     let plugins = CompilerPlugins()
+    let astDump = ASTDumpSession()
     public prop pluginsSupportIncremental: Bool { get() { plugins.incremental } }
     public let metaTransformPluginBuilder: MetaTransformPluginBuilder = MetaTransformPluginBuilder()
     public let sm: SourceManager = SourceManager()
@@ -309,7 +310,7 @@ public class CompilerInstance <: CompilerStages {
                 IncrementalCompilationLogger.GetInstance().WriteBuffToFile()
             }
             if (globalOpts.NeedDumpASTToFile()) {
-                DumpAST(GetSourcePackages(), globalOpts.output, "parse")
+                astDump.Write(GetSourcePackages(), globalOpts.output, "parse")
             }
         }
         return ret
@@ -318,7 +319,7 @@ public class CompilerInstance <: CompilerStages {
     public func PerformConditionCompile(): Bool {
         let ret = getCompileStrategy().ConditionCompile() && SynthesizePluginEntry(this)
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "condcomp")
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "condcomp")
         }
         return ret
     }
@@ -330,7 +331,7 @@ public class CompilerInstance <: CompilerStages {
             LinkPluginSDK(this)
         }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "import")
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "import")
         }
         return ret
     }
@@ -349,7 +350,7 @@ public class CompilerInstance <: CompilerStages {
             PrintTestOnlySourceFiles(srcPkgs)
         }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "macroexp")
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "macroexp")
         }
         return ret
     }
@@ -407,7 +408,7 @@ public class CompilerInstance <: CompilerStages {
         hasTypeCheckerFlag = true
         let realSemaOk = ret && RunRealSema() && plugins.sema(this)
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "sema")
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "sema")
         }
         if (realSemaOk) {
             FreeIdleMemoryToOS(phase: "sema")
@@ -423,7 +424,7 @@ public class CompilerInstance <: CompilerStages {
             tests.PrepareToMock(GetSourcePackages())
         }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "desugar")
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "desugar")
         }
         return true
     }
@@ -471,7 +472,7 @@ public class CompilerInstance <: CompilerStages {
             ProfileRecorder.RecordCodeInfo("GI ASTCloner calls", ASTCloner.GetCloneCount() - beforeClones)
         }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "genericinst")
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "genericinst")
         }
         return true
     }
@@ -482,7 +483,7 @@ public class CompilerInstance <: CompilerStages {
         }
         let _ = getCompileStrategy().OverflowStrategy()
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "overflow")
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "overflow")
         }
         return true
     }
@@ -499,7 +500,7 @@ public class CompilerInstance <: CompilerStages {
         cachedInfo.lambdaCounter = UInt64(mangler.lambdaCounter)
         mangler.ClearManglerCtxTable()
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpAST()) {
-            DumpAST(GetSourcePackages(), invocation.globalOptions.output, "mangle", dumpToScreen: invocation.globalOptions.dumpToScreen)
+            astDump.Write(GetSourcePackages(), invocation.globalOptions.output, "mangle", dumpToScreen: invocation.globalOptions.dumpToScreen)
         }
         return true
     }
@@ -1201,44 +1202,46 @@ private func PrintTestOnlySourceFiles(srcPkgs: ArrayList<Package>): Unit {
     println("}")
 }
 
-private var astDumpDir: String = ""
-private var astDumpDirInitialized: Bool = false
-private var astDumpFileNum: Int64 = 0
-
 func DumpASTToScreen(srcPkgs: ArrayList<Package>): Unit {
     for (pkg in srcPkgs) {
         print(PrintNode(pkg))
     }
 }
 
-private func DumpAST(srcPkgs: ArrayList<Package>, outputOfProduct: String, prefix: String, dumpToScreen!: Bool = false): Unit {
-    if (srcPkgs.isEmpty()) {
-        return
-    }
-    if (dumpToScreen) {
-        DumpASTToScreen(srcPkgs)
-        return
-    }
-    let pkgName = srcPkgs[0].fullPackageName
-    if (!astDumpDirInitialized) {
-        astDumpDir = if (IsDir(outputOfProduct)) {
+// The AST dumps of one compilation. The directory is cleared when that compilation first writes to it.
+class ASTDumpSession {
+    private var directory: Option<String> = None
+    private var fileNum: Int64 = 0
+
+    private func OpenDirectory(outputOfProduct: String, pkgName: String): Option<String> {
+        if (directory.isSome()) { return directory }
+        let path = if (IsDir(outputOfProduct)) {
             JoinPath(outputOfProduct, pkgName + "_AST")
         } else {
             GetFileBase(outputOfProduct) + "_AST"
         }
-        if (FileExist(astDumpDir)) {
-            let _ = RemoveDirectoryRecursively(astDumpDir)
+        if (FileExist(path)) {
+            let _ = RemoveDirectoryRecursively(path)
         }
-        if (!CreateDirs(astDumpDir + DIR_SEPARATOR)) {
+        if (!CreateDirs(path + DIR_SEPARATOR)) { return None }
+        directory = path
+        return directory
+    }
+
+    func Write(srcPkgs: ArrayList<Package>, outputOfProduct: String, prefix: String, dumpToScreen!: Bool = false): Unit {
+        if (srcPkgs.isEmpty()) {
             return
         }
-        astDumpDirInitialized = true
-        astDumpFileNum = 0
-    }
-    let realDirPath = GetAbsPath(astDumpDir) ?? return ()
-    let dumpPath = JoinPath(realDirPath, astDumpFileNum.toString() + "_" + prefix + "_ast.txt")
-    let rendered = PrintNode(srcPkgs[0])
-    if (WriteFileContent(dumpPath, rendered)) {
-        astDumpFileNum++
+        if (dumpToScreen) {
+            DumpASTToScreen(srcPkgs)
+            return
+        }
+        let path = OpenDirectory(outputOfProduct, srcPkgs[0].fullPackageName) ?? return
+        let realDirPath = GetAbsPath(path) ?? return
+        let dumpPath = JoinPath(realDirPath, fileNum.toString() + "_" + prefix + "_ast.txt")
+        let rendered = PrintNode(srcPkgs[0])
+        if (WriteFileContent(dumpPath, rendered)) {
+            fileNum++
+        }
     }
 }

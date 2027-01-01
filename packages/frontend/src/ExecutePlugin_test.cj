@@ -245,6 +245,30 @@ class ExecutePluginTest {
     }
 
     @TestCase
+    func astDumpDirectoryBelongsToOneCompilation(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let packages = ArrayList<ASTPackage>([ASTPackage("demo")])
+            let staleA = Leave(root + "/a_AST", "stale")
+            let staleB = Leave(root + "/b_AST", "stale")
+            let a = DumpInstance(root + "/a.cjo")
+            let b = DumpInstance(root + "/b.cjo")
+            a.astDump.Write(packages, root + "/a.cjo", "parse")
+            b.astDump.Write(packages, root + "/b.cjo", "parse")
+            a.astDump.Write(packages, root + "/a.cjo", "sema")
+            @Expect(!exists(staleA) && !exists(staleB))
+            @Expect(exists(root + "/a_AST/0_parse_ast.txt") && exists(root + "/a_AST/1_sema_ast.txt"))
+            @Expect(exists(root + "/b_AST/0_parse_ast.txt") && !exists(root + "/b_AST/1_sema_ast.txt"))
+
+            // A later compilation in this process clears the directory and numbers its dumps from zero.
+            DumpInstance(root + "/a.cjo").astDump.Write(packages, root + "/a.cjo", "parse")
+            @Expect(exists(root + "/a_AST/0_parse_ast.txt") && !exists(root + "/a_AST/1_sema_ast.txt"))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
     func functionPluginEditsPrivateBodyAndPublishesFrozenResult(): Unit {
         let root = Directory.createTemp(".").toString()
         let instance = RawPluginInstance(root)
