@@ -792,10 +792,9 @@ private func ArenaOwnerBindings(types: ChirTypeInterner, ty: ChirTypeId): HashMa
 
 // Push in reverse so depth-first traversal visits each bound in source order.
 private func ArenaPushBounds(types: ChirTypeReader, ty: ChirTypeId, work: ArrayList<ChirTypeId>): Unit {
-    var i = types.ReadType(ty).auxLen
-    while (i > 0) {
-        i--
-        work.add(StripAllRefs(types, types.TypeAuxiliary(ty, i)))
+    let count = types.ReadType(ty).auxLen
+    for (offset in 0..count) {
+        work.add(StripAllRefs(types, types.TypeAuxiliary(ty, count - 1 - offset)))
     }
 }
 
@@ -809,22 +808,16 @@ public func ArenaGetDefInstMap(types: ChirTypeInterner, def: DefSlot): HashMap<C
     if (def.extendedType == ARENA_INVALID_ID) {
         return ArenaGetInstMap(types, def.typeId)
     }
-    let roots = ArrayList<ChirTypeId>()
     let parents = ArenaTypeHierarchy(types).DirectParents(def, HashMap<ChirTypeId, ChirTypeId>())
-    for (ty in parents) { roots.add(StripAllRefs(types, ty)) }
-    roots.add(StripAllRefs(types, def.extendedType))
-    return ArenaCollectInstMap(types, roots.toArray())
+    parents.add(def.extendedType)
+    return ArenaCollectInstMap(types, parents.toArray().map({ ty => StripAllRefs(types, ty) }))
 }
 
 private func ArenaCollectInstMap(types: ChirTypeInterner, roots: Array<ChirTypeId>): HashMap<ChirTypeId, ChirTypeId> {
     let result = HashMap<ChirTypeId, ChirTypeId>()
     let seen = HashSet<ChirTypeId>()
     let work = ArrayList<ChirTypeId>()
-    var idx = roots.size
-    while (idx > 0) {
-        idx--
-        work.add(roots[idx])
-    }
+    for (idx in roots.size..0 : -1) { work.add(roots[idx - 1]) }
     let hierarchy = ArenaTypeHierarchy(types)
     while (!work.isEmpty()) {
         let ty = work.remove(at: work.size - 1)
@@ -910,10 +903,8 @@ private func ArenaFindMember(types: ChirTypeInterner, root: ChirTypeId, name: St
         if (defId == ARENA_INVALID_ID || !seen.add(defId)) { break }
         let def = types.ReadDefinition(defId)
         let bindings = ArenaOwnerBindings(types, owner)
-        var i = def.members.len
-        while (i > 0) {
-            i--
-            let member = types.ReadMember(types.DeclarationIdAt(def.members, i))
+        for (offset in 0..def.members.len) {
+            let member = types.ReadMember(types.DeclarationIdAt(def.members, def.members.len - 1 - offset))
             if (types.ReadString(member.name) != name) { continue }
             return ArenaMemberView(types, member, bindings, modal)
         }

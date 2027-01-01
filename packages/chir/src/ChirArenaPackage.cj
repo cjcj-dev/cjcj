@@ -59,10 +59,8 @@ public class ChirArenaPackage {
     // used by declaration projection and let the last annotation win.
     private func DeclarationAnnotation(extra: Option<WireDeclExtra>, kind: UInt8): Option<ArenaAnnotationSlot> {
         let span = (extra ?? return None).annotations
-        var i = span.len
-        while (i > 0) {
-            i--
-            let entry = wireMetadata.annotations[span.start + i]
+        for (offset in 0..span.len) {
+            let entry = wireMetadata.annotations[span.start + (span.len - 1 - offset)]
             if (entry.kind == kind) { return entry }
         }
         return None
@@ -213,9 +211,9 @@ public class ChirArenaPackage {
         copy.literalImportsInitFunc = literalImportsInitFunc
         copy.dependentInitPackages.add(all: dependentInitPackages)
         for ((k, v) in maybeUnreachable) { copy.maybeUnreachable[k] = v }
-        copy.wireGlobalIds = wireGlobalIds.map({ ids => ids.clone() })
-        copy.wireFuncIds = wireFuncIds.map({ ids => ids.clone() })
-        copy.wireDeclIds = wireDeclIds.map({ ids => ids.clone() })
+        copy.wireGlobalIds = wireGlobalIds?.clone()
+        copy.wireFuncIds = wireFuncIds?.clone()
+        copy.wireDeclIds = wireDeclIds?.clone()
         copy.wireMetadata = wireMetadata.Clone()
         if (let Some(refParams) <- reflectionParameters) {
             let clonedRef = HashMap<FuncId, Array<ArenaParameterMetadata>>()
@@ -223,9 +221,8 @@ public class ChirArenaPackage {
             copy.reflectionParameters = Some(clonedRef)
         }
         copy.reflectionReleased = reflectionReleased
-        let snapshot = SnapshotBodies()
-        for (i in 0..snapshot.size) {
-            if (let Some(body) <- snapshot[i]) {
+        for ((i, slot) in SnapshotBodies().enumerate()) {
+            if (let Some(body) <- slot) {
                 copy.AddFunctionBody(UInt32(i), body.Clone(clonedTypes))
             }
         }
@@ -521,8 +518,8 @@ public class ChirArenaPackage {
                 }
             })
             // Publish occurrences in the same function, expression and operand order as the serial walk.
-            for (i in 0..rows.size) {
-                if (let Some(uses) <- rows[i]) {
+            for ((i, row) in rows.enumerate()) {
+                if (let Some(uses) <- row) {
                     for ((isFunction, symbol, expr) in uses) { RecordUse(isFunction, symbol, UInt32(i), expr) }
                 }
             }

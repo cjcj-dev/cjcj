@@ -204,13 +204,13 @@ public class ArenaRulesChecking {
         let successes = if (warnings) { Some(HashSet<UInt64>()) } else { None<HashSet<UInt64>> }
         analysis.VisitExpressions({ e, kind, row =>
             CheckExpression(body, analysis, e, PlainExprKind(kind), row, out)
-            if (!warnings) { return }
+            let matched = successes ?? return
             let selected = analysis.Selected(e, kind)
             if (kind == ExprKind.BRANCH && selected != 1) {
                 let (_, failure) = NextPattern(body, body.ReadLink(e).parent)
                 let yes = body.ReadValue(body.Operand(e, 1)).meta
                 if (failure != ARENA_INVALID_ID && analysis.IsReachable(yes)) {
-                    successes.getOrThrow().add((UInt64(failure) << 32) | UInt64(yes))
+                    matched.add((UInt64(failure) << 32) | UInt64(yes))
                 }
             }
             if (selected != ARENA_INVALID_ID) { branches.add((e, selected)) }

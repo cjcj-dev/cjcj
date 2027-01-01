@@ -3,83 +3,9 @@ package cjcj::chir
 import std.collection.*
 import std.sync.{AtomicBool, AtomicInt64, AtomicOptionReference}
 
-let ARENA_ATTACHED: UInt16 = 1
-let ARENA_CONNECTED: UInt16 = 2
-let ARENA_DELETED: UInt16 = 4
-let ARENA_WIDE: UInt16 = 8
-let ARENA_EXPR_METADATA: UInt16 = 16
-let ARENA_DETACHED_PARAMETER: UInt32 = UInt32.Max - 1
-public let ARENA_LANDING_PAD: UInt16 = 1
-
-public struct ExprSlot {
-    public var packedLoc: UInt64 = 0
-    public var op0: ValId = ARENA_INVALID_ID
-    public var op1: ValId = ARENA_INVALID_ID
-    public var extraOpStart: UInt32 = 0
-    public var result: ValId = ARENA_INVALID_ID
-    public var payloadIdx: UInt32 = ARENA_INVALID_ID
-    public var extraOpLen: UInt16 = 0
-    public var flags: UInt16 = 0
-    public var firstSuccessor: UInt16 = 0
-    public var kind: UInt8 = 0
-    public var inlineCount: UInt8 = 0
-}
-
-public struct ExprLink {
-    public var parent: BlockId = ARENA_INVALID_ID
-    public var prev: ExprId = ARENA_INVALID_ID
-    public var next: ExprId = ARENA_INVALID_ID
-}
-
-public struct BlockSlot {
-    public var loc: UInt64 = 0
-    public var firstExpr: ExprId = ARENA_INVALID_ID
-    public var lastExpr: ExprId = ARENA_INVALID_ID
-    public var exprCount: UInt32 = 0
-    public var predStart: UInt32 = 0
-    public var predLen: UInt32 = 0
-    public var group: GroupId = ARENA_INVALID_ID
-    public var value: ValId = ARENA_INVALID_ID
-    public var flags: UInt16 = 0
-}
-
-public struct ValSlot {
-    public var attrBits: UInt64 = 0
-    public var typeId: ChirTypeId = ARENA_INVALID_ID
-    public var defExpr: ExprId = ARENA_INVALID_ID
-    public var singleUser: ExprId = ARENA_INVALID_ID
-    public var extraUserStart: UInt32 = 0
-    public var userLen: UInt32 = 0
-    public var meta: UInt32 = ARENA_INVALID_ID
-}
-
-public struct GroupSlot {
-    public var loc: UInt64 = 0
-    public var entry: BlockId = ARENA_INVALID_ID
-    public var blockStart: UInt32 = 0
-    public var blockLen: UInt32 = 0
-    public var ownerExpr: ExprId = ARENA_INVALID_ID
-    public var paramStart: UInt32 = 0
-    public var paramLen: UInt32 = 0
-    public var returnValue: ValId = ARENA_INVALID_ID
-    public var value: ValId = ARENA_INVALID_ID
-    public var name: StrId = ARENA_INVALID_ID
-    public var flags: UInt32 = 0
-}
-
-private struct ArenaLocationSlot {
-    var file: UInt32 = 0
-    var path: StrId = ARENA_INVALID_ID
-    var firstLine: UInt32 = 0
-    var firstColumn: UInt32 = 0
-    var lastLine: UInt32 = 0
-    var lastColumn: UInt32 = 0
-    var scope: ArenaSpan = ArenaSpan()
-}
-
 // Editable spans store capacity in the word before the first element. An empty
 // span has length zero. Its storage can be reused if the span later grows.
-private func AppendArenaEntry(pool: ArenaBuffer<UInt32>, start: UInt32, len: UInt32,
+func AppendArenaEntry(pool: ArenaBuffer<UInt32>, start: UInt32, len: UInt32,
     value: UInt32): UInt32 {
     var destination = start
     let capacity = if (start == 0) { 0u32 } else { pool[start - 1] }
@@ -89,163 +15,14 @@ private func AppendArenaEntry(pool: ArenaBuffer<UInt32>, start: UInt32, len: UIn
         let header = pool.Reserve(UInt32(grown) + 1)
         pool[header] = UInt32(grown)
         destination = header + 1
-        for (i in 0..Int64(len)) { pool[destination + UInt32(i)] = pool[start + UInt32(i)] }
+        for (i in 0..len) { pool[destination + i] = pool[start + i] }
     }
     pool[destination + len] = value
     return destination
 }
 
-private func SparseGet<T>(table: Option<HashMap<UInt32, T>>, key: UInt32): Option<T> {
-    if (let Some(map) <- table) { return map.get(key) }
-    return None
-}
-
-// Each body and the declaration table own their location pools. Paths share the type arena's string table.
-class ArenaLocationTable {
-    private let strings: ChirStringTable
-    private var fullLocations = ArenaBuffer<ArenaLocationSlot>(ArenaLocationSlot())
-    private var scopes = ArenaBuffer<Int64>(0)
-    // Most functions use one file. Keep that pair inline, including worker-local
-    // provisional IDs. Only inlining across files needs the overflow map.
-    private var firstFile: UInt32 = 0
-    private var firstPath: StrId = ARENA_INVALID_ID
-    private var filePaths: Option<HashMap<UInt32, StrId>> = None
-
-    init(strings: ChirStringTable) { this.strings = strings }
-
-    func Clone(newStrings: ChirStringTable): ArenaLocationTable {
-        let copy = ArenaLocationTable(newStrings)
-        copy.fullLocations = fullLocations.Clone()
-        copy.scopes = scopes.Clone()
-        copy.firstFile = firstFile
-        copy.firstPath = firstPath
-        if (let Some(paths) <- filePaths) {
-            let cloned = HashMap<UInt32, StrId>()
-            for ((k, v) in paths) { cloned[k] = v }
-            copy.filePaths = Some(cloned)
-        }
-        return copy
-    }
-
-    func RegisterFilePath(file: UInt32, path: String): Unit {
-        ArenaRequire(RegisterPath(file, strings.Intern(path)), "arena file path already registered")
-    }
-
-    private func RegisterPath(file: UInt32, path: StrId): Bool {
-        if (firstPath == ARENA_INVALID_ID) {
-            firstFile = file
-            firstPath = path
-            return true
-        }
-        if (file == firstFile) { return firstPath == path }
-        if (let Some(previous) <- SparseGet(filePaths, file)) { return previous == path }
-        let table = filePaths ?? HashMap<UInt32, StrId>()
-        table[file] = path
-        filePaths = Some(table)
-        return true
-    }
-
-    func CopyFrom(source: ArenaLocationTable, packed: UInt64): UInt64 {
-        if (packed == 0 || refEq(this, source)) { return packed }
-        if ((packed >> 62) == 1) {
-            let file = UInt32((packed >> 48) & 0x3FFFu64)
-            if (RegisterPath(file, source.CompactPath(file))) { return packed }
-            // The same numeric file ID can refer to a different imported path.
-            return Encode(source.Decode(packed), internedPath: source.CompactPath(file))
-        }
-        var row = source.fullLocations[source.FullLocationIndex(packed)]
-        let span = row.scope
-        let start = scopes.Reserve(span.len)
-        for (i in 0..span.len) { scopes[start + i] = source.scopes[span.start + i] }
-        row.scope = ArenaSpan(start: start, len: span.len)
-        return (2u64 << 62) | UInt64(fullLocations.Add(row))
-    }
-
-    func Encode(loc: DebugLocation, internedPath!: Option<StrId> = None): UInt64 {
-        if (loc == INVALID_LOCATION) { return 0 }
-        let file = loc.GetFileID()
-        let begin = loc.GetBeginPos()
-        let end = loc.GetEndPos()
-        let scope = loc.GetStoredScope()
-        let pathId = internedPath ?? strings.Intern(loc.GetAbsPath())
-        if ((let Some(entries) <- scope) && entries.size == 1 && entries[0] == 0 &&
-            file < (1u32 << 14) && begin.line == end.line && begin.line < (1u32 << 24) &&
-            begin.column < (1u32 << 12) && end.column < (1u32 << 12)) {
-            if (RegisterPath(file, pathId)) {
-                return (1u64 << 62) | (UInt64(file) << 48) | (UInt64(begin.line) << 24) |
-                    (UInt64(begin.column) << 12) | UInt64(end.column)
-            }
-        }
-        var row = ArenaLocationSlot()
-        row.file = file
-        row.path = pathId
-        row.firstLine = begin.line
-        row.firstColumn = begin.column
-        row.lastLine = end.line
-        row.lastColumn = end.column
-        if (let Some(entries) <- scope) {
-            row.scope = scopes.Append(Array<Int64>(entries.size, { i => entries[i] }))
-        }
-        return (2u64 << 62) | UInt64(fullLocations.Add(row))
-    }
-
-    func PatchPaths(mapping: Array<StrId>): Unit {
-        firstPath = ArenaRemapId(firstPath, mapping)
-        if (let Some(paths) <- filePaths) {
-            for (file in paths.keys().toArray()) { paths[file] = ArenaRemapId(paths[file], mapping) }
-        }
-        for (i in 0..fullLocations.size) {
-            var row = fullLocations[i]
-            row.path = ArenaRemapId(row.path, mapping)
-            fullLocations[i] = row
-        }
-    }
-
-    private func CompactPath(file: UInt32): StrId {
-        if (file == firstFile && firstPath != ARENA_INVALID_ID) { return firstPath }
-        let path = SparseGet(filePaths, file)
-        ArenaRequire(path.isSome(), "unregistered compact arena location file")
-        return path.getOrThrow()
-    }
-
-    private func FullLocationIndex(packed: UInt64): UInt32 {
-        ArenaRequire((packed & 0x3FFF_FFFF_0000_0000u64) == 0, "invalid full arena location")
-        let index = UInt32(packed & 0xFFFF_FFFFu64)
-        ArenaIndex(index, fullLocations.size)
-        return index
-    }
-
-    func Validate(packed: UInt64): Unit {
-        match (packed >> 62) {
-            case 0 => ArenaRequire(packed == 0, "invalid absent arena location")
-            case 1 => CompactPath(UInt32((packed >> 48) & 0x3FFFu64)); ()
-            case 2 => FullLocationIndex(packed); ()
-            case _ => throw IllegalArgumentException("invalid arena location tag")
-        }
-    }
-
-    func Decode(packed: UInt64): DebugLocation { Decode(packed, { id => strings.Read(id) }) }
-
-    func Decode(packed: UInt64, readString: (StrId) -> String): DebugLocation {
-        return match (packed >> 62) {
-            case 0 =>
-                ArenaRequire(packed == 0, "invalid absent arena location")
-                INVALID_LOCATION
-            case 1 =>
-                let file = UInt32((packed >> 48) & 0x3FFFu64)
-                let line = UInt32((packed >> 24) & 0xFFFFFFu64)
-                let begin = Position(line, UInt32((packed >> 12) & 0xFFFu64))
-                let end = Position(line, UInt32(packed & 0xFFFu64))
-                DebugLocation(readString(CompactPath(file)), file, begin, end)
-            case 2 =>
-                let row = fullLocations[FullLocationIndex(packed)]
-                let scope = ArrayList<Int64>(Int64(row.scope.len))
-                for (i in 0..Int64(row.scope.len)) { scope.add(scopes[row.scope.start + UInt32(i)]) }
-                DebugLocation(readString(row.path), row.file, Position(row.firstLine, row.firstColumn),
-                    Position(row.lastLine, row.lastColumn), scopeInfo: scope)
-            case _ => throw IllegalArgumentException("invalid arena location tag")
-        }
-    }
+func SparseGet<T>(table: Option<HashMap<UInt32, T>>, key: UInt32): Option<T> {
+    table.flatMap({ map => map.get(key) })
 }
 
 public class ChirFuncArena <: ChirBodyReader {
@@ -274,23 +51,23 @@ public class ChirFuncArena <: ChirBodyReader {
     private let globalUsesDirtyFlag = AtomicOptionReference<AtomicBool>()
     private let secondaryUseIndexes = AtomicInt64(0)
     private var mutationEpoch: UInt64 = 0
-    private var removedOperands: Option<ArenaBuffer<ExprId>> = None
-    private var exprs = ArenaBuffer<ExprSlot>(ExprSlot())
-    private var links = ArenaBuffer<ExprLink>(ExprLink())
-    private var blocks = ArenaBuffer<BlockSlot>(BlockSlot())
-    private var vals = ArenaBuffer<ValSlot>(ValSlot())
+    var removedOperands: Option<ArenaBuffer<ExprId>> = None
+    var exprs = ArenaBuffer<ExprSlot>(ExprSlot())
+    var links = ArenaBuffer<ExprLink>(ExprLink())
+    var blocks = ArenaBuffer<BlockSlot>(BlockSlot())
+    var vals = ArenaBuffer<ValSlot>(ValSlot())
     // Bits 0..2 hold the tag. Above them store a name ID plus one, with
     // bit 30 for provisional strings or bit 31 for a source ordinal.
     private var tags = ArenaBuffer<UInt32>(7)
     private var bodyNames: Option<ArenaBodyNames> = None
     private var groups = ArenaBuffer<GroupSlot>(GroupSlot())
-    private var opPool = ArenaBuffer<ValId>(ARENA_INVALID_ID)
-    private var userPool = ArenaBuffer<ExprId>(ARENA_INVALID_ID)
-    private var extraData = ArenaBuffer<UInt64>(0)
-    private var idPool = ArenaBuffer<UInt32>(ARENA_INVALID_ID)
+    var opPool = ArenaBuffer<ValId>(ARENA_INVALID_ID)
+    var userPool = ArenaBuffer<ExprId>(ARENA_INVALID_ID)
+    var extraData = ArenaBuffer<UInt64>(0)
+    var idPool = ArenaBuffer<UInt32>(ARENA_INVALID_ID)
 
     private var valueHigh: Option<HashMap<ValId, UInt64>> = None
-    private var exprAttrs: Option<HashMap<ExprId, (UInt64, UInt64)>> = None
+    var exprAttrs: Option<HashMap<ExprId, (UInt64, UInt64)>> = None
     private var valueNames: Option<HashMap<ValId, UInt64>> = None
     private var valueLocs: Option<HashMap<ValId, UInt64>> = None
     private var defaults: Option<HashMap<ValId, ValId>> = None
@@ -298,10 +75,10 @@ public class ChirFuncArena <: ChirBodyReader {
     private var ownedGroups: Option<HashMap<ExprId, UInt64>> = None
     private var annotations = ArenaBuffer<ArenaAnnotationSlot>(ArenaAnnotationSlot(0, 0))
     private var annotationSpans: Option<HashMap<UInt32, UInt64>> = None
-    private var exprAnnotationSpans: Option<HashMap<UInt32, UInt64>> = None
+    var exprAnnotationSpans: Option<HashMap<UInt32, UInt64>> = None
     // Conservative through deletion. Import and cloning use Insert and SetExprAttributes.
-    private var mayHaveNestedExclave = false
-    private let locations: ArenaLocationTable
+    var mayHaveNestedExclave = false
+    let locations: ArenaLocationTable
 
     public init(types: ChirTypeArena, functionId!: FuncId = ARENA_INVALID_ID) {
         typeArena = types
@@ -335,7 +112,7 @@ public class ChirFuncArena <: ChirBodyReader {
 
     public func ValueIdAt(index: UInt32): ValId { ((tags[index] & 7) << 29) | index }
 
-    private func CheckedValueIndex(id: ValId): UInt32 {
+    func CheckedValueIndex(id: ValId): UInt32 {
         let i = ArenaValueIndex(id)
         if (id == ARENA_INVALID_ID || i >= vals.size || (tags[i] & 7) != UInt32(ArenaValueTag(id))) {
             throw IllegalArgumentException("invalid arena value ID")
@@ -513,11 +290,10 @@ public class ChirFuncArena <: ChirBodyReader {
     }
 
     public func GetDebugExpr(id: ValId): ExprId {
-        var index = ReadValue(id).userLen
+        let count = ReadValue(id).userLen
         let debugKind = UInt8(ExprKindIndex(ExprKind.DEBUGEXPR))
-        while (index > 0) {
-            index--
-            let expr = User(id, index)
+        for (offset in 0..count) {
+            let expr = User(id, count - 1 - offset)
             if (exprs[expr].kind == debugKind) { return expr }
         }
         return ARENA_INVALID_ID
@@ -547,7 +323,7 @@ public class ChirFuncArena <: ChirBodyReader {
         let parameters = HashSet<ValId>()
         let group = groups[body]
         let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
-        for (i in 0..Int64(params.len)) { parameters.add(IdAt(params, UInt32(i))) }
+        for (i in 0..params.len) { parameters.add(IdAt(params, i)) }
 
         let captured = ArrayList<ValId>()
         CollectCaptures(body, body, exprs[lambdaExpr].result, parameters, HashSet<ValId>(), captured)
@@ -558,11 +334,11 @@ public class ChirFuncArena <: ChirBodyReader {
         seen: HashSet<ValId>, captured: ArrayList<ValId>): Unit {
         let row = groups[group]
         let blockIds = ArenaSpan(start: row.blockStart, len: row.blockLen)
-        for (i in 0..Int64(blockIds.len)) {
-            var expr = blocks[IdAt(blockIds, UInt32(i))].firstExpr
+        for (i in 0..blockIds.len) {
+            var expr = blocks[IdAt(blockIds, i)].firstExpr
             while (expr != ARENA_INVALID_ID) {
-                for (index in 0..Int64(FirstSuccessor(expr))) {
-                    let operand = Operand(expr, UInt32(index))
+                for (index in 0..FirstSuccessor(expr)) {
+                    let operand = Operand(expr, index)
                     if (operand != result && IsExternalCapture(operand, body, parameters) && !seen.contains(operand)) {
                         seen.add(operand)
                         captured.add(operand)
@@ -570,8 +346,8 @@ public class ChirFuncArena <: ChirBodyReader {
                 }
                 if (ArenaExprKind(exprs[expr].kind) != ExprKind.LAMBDA) {
                     let children = OwnedGroups(expr)
-                    for (index in 0..Int64(children.len)) {
-                        CollectCaptures(IdAt(children, UInt32(index)), body, result, parameters, seen, captured)
+                    for (index in 0..children.len) {
+                        CollectCaptures(IdAt(children, index), body, result, parameters, seen, captured)
                     }
                 }
                 expr = links[expr].next
@@ -613,7 +389,7 @@ public class ChirFuncArena <: ChirBodyReader {
         return false
     }
 
-    private func Mutable(): Unit {
+    func Mutable(): Unit {
         if (frozen) { throw IllegalStateException("arena is frozen") }
         if ((let Some(flag) <- globalUsesDirtyFlag.load()) && !flag.load()) { flag.store(true) }
         if (secondaryUseIndexes.load() != 0) { typeArena.MarkSharedUsesDirty() }
@@ -644,7 +420,7 @@ public class ChirFuncArena <: ChirBodyReader {
         return id
     }
 
-    private func LiveGroup(id: GroupId): GroupSlot {
+    func LiveGroup(id: GroupId): GroupSlot {
         let row = groups[id]
         ArenaRequire((row.flags & ARENA_GROUP_FLAG_DELETED) == 0, "arena group is deleted")
         return row
@@ -708,10 +484,7 @@ public class ChirFuncArena <: ChirBodyReader {
         while (index < span.len && IdAt(span, index) != block) { index++ }
         ArenaRequire(index < span.len, "block missing from its group")
         owner.blockLen--
-        while (index < owner.blockLen) {
-            idPool[span.start + index] = IdAt(span, index + 1)
-            index++
-        }
+        for (i in index..owner.blockLen) { idPool[span.start + i] = IdAt(span, i + 1) }
         if (owner.entry == block) { owner.entry = ARENA_INVALID_ID }
         groups[row.group] = owner
         var detached = BlockSlot()
@@ -815,8 +588,8 @@ public class ChirFuncArena <: ChirBodyReader {
         }
         let old = OwnedGroups(expr)
         let updated = idPool.Append(children)
-        for (i in 0..Int64(old.len)) {
-            let id = IdAt(old, UInt32(i))
+        for (i in 0..old.len) {
+            let id = IdAt(old, i)
             var row = groups[id]
             row.ownerExpr = ARENA_INVALID_ID
             groups[id] = row
@@ -960,8 +733,8 @@ public class ChirFuncArena <: ChirBodyReader {
     private func StoreTypedIds(ids: Array<UInt32>, stringIds: Option<Bool>): ArenaSpan {
         Mutable()
         let span = idPool.Append(ids)
-        for (i in 0..ids.size) {
-            if (ArenaIsProvisionalId(ids[i])) {
+        for ((i, id) in ids.enumerate()) {
+            if (ArenaIsProvisionalId(id)) {
                 let fixups = spanFixups ?? HashMap<UInt32, Option<Bool>>()
                 fixups[span.start + UInt32(i)] = stringIds
                 spanFixups = Some(fixups)
@@ -998,267 +771,13 @@ public class ChirFuncArena <: ChirBodyReader {
         return locations.Decode(packed, { id => pool.ReadString(id) })
     }
 
-    private func Active(id: ExprId): ExprSlot {
+    func Active(id: ExprId): ExprSlot {
         let row = exprs[id]
         ArenaRequire((row.flags & (ARENA_ATTACHED | ARENA_DELETED)) == ARENA_ATTACHED, "expression is not attached")
         return row
     }
 
-    private func AppendUser(value: ValId, expr: ExprId): Unit {
-        let index = ArenaValueIndex(value)
-        var row = vals[index]
-        if (row.userLen == 0) {
-            row.singleUser = expr
-        } else {
-            row.extraUserStart = AppendArenaEntry(userPool, row.extraUserStart, row.userLen - 1, expr)
-        }
-        row.userLen++
-        vals[index] = row
-    }
-
-    // Compact in visit order and remove just the first matching occurrence for
-    // operand edits. Disconnecting an entire expression removes all its entries.
-    private func RemoveUsers(value: ValId, expr: ExprId, all: Bool): Unit {
-        let index = ArenaValueIndex(value)
-        var row = vals[index]
-        var written: UInt32 = 0
-        var removed = false
-        for (i in 0..Int64(row.userLen)) {
-            let j = UInt32(i)
-            let user = if (j == 0) { row.singleUser } else { userPool[row.extraUserStart + (j - 1)] }
-            if (user == expr && (all || !removed)) {
-                removed = true
-            } else {
-                if (written != j) {
-                    if (written == 0) { row.singleUser = user }
-                    else { userPool[row.extraUserStart + (written - 1)] = user }
-                }
-                written++
-            }
-        }
-        ArenaRequire(removed, "missing reverse use")
-        if (written == 0) { row.singleUser = ARENA_INVALID_ID }
-        row.userLen = written
-        vals[index] = row
-    }
-
-    private func AddPredecessor(block: BlockId, source: BlockId): Unit {
-        var row = blocks[block]
-        row.predStart = AppendArenaEntry(idPool, row.predStart, row.predLen, source)
-        row.predLen++
-        blocks[block] = row
-    }
-
-    private func RemovePredecessor(block: BlockId, source: BlockId): Unit {
-        var row = blocks[block]
-        var i: UInt32 = 0
-        while (i < row.predLen && idPool[row.predStart + i] != source) { i++ }
-        ArenaRequire(i < row.predLen, "missing predecessor")
-        row.predLen--
-        while (i < row.predLen) {
-            idPool[row.predStart + i] = idPool[row.predStart + i + 1]
-            i++
-        }
-        blocks[block] = row
-    }
-
-    private func HasSuccessor(expr: ExprId, value: ValId): Bool {
-        for (i in Int64(FirstSuccessor(expr))..Int64(OperandCount(expr))) {
-            if (Operand(expr, UInt32(i)) == value) { return true }
-        }
-        return false
-    }
-
-    private func UpdateEdges(id: ExprId, block: BlockId, adding: Bool): Unit {
-        let first = FirstSuccessor(id)
-        let count = OperandCount(id)
-        if (first == count) { return }
-        if (count - first <= 2) {
-            let target = ReadValue(Operand(id, first)).meta
-            if (adding) { AddPredecessor(target, block) } else { RemovePredecessor(target, block) }
-            if (count - first == 2) {
-                let other = ReadValue(Operand(id, first + 1)).meta
-                if (other != target) {
-                    if (adding) { AddPredecessor(other, block) } else { RemovePredecessor(other, block) }
-                }
-            }
-            return
-        }
-        let seen = HashSet<BlockId>()
-        for (i in Int64(first)..Int64(count)) {
-            let target = ReadValue(Operand(id, UInt32(i))).meta
-            if (!seen.contains(target)) {
-                if (adding) { AddPredecessor(target, block) } else { RemovePredecessor(target, block) }
-                seen.add(target)
-            }
-        }
-    }
-
-    private func CheckPosition(block: BlockId, before: ExprId, term: Bool, moving: ExprId): Unit {
-        let row = blocks[block]
-        ArenaRequire(row.group != ARENA_INVALID_ID, "block is detached")
-        if (before != ARENA_INVALID_ID) {
-            Active(before)
-            ArenaRequire(links[before].parent == block && !term, "invalid insertion before an expression")
-        } else {
-            let tail = if (row.lastExpr == moving && moving != ARENA_INVALID_ID) { links[moving].prev }
-                else { row.lastExpr }
-            ArenaRequire(tail == ARENA_INVALID_ID || !IsTerminator(tail), "expression after a terminator")
-        }
-    }
-
-    private func Attach(id: ExprId, block: BlockId, before: ExprId): Unit {
-        var target = blocks[block]
-        let prev = if (before == ARENA_INVALID_ID) { target.lastExpr } else { links[before].prev }
-        var link = ExprLink()
-        link.parent = block
-        link.prev = prev
-        link.next = before
-        links[id] = link
-        if (prev == ARENA_INVALID_ID) {
-            target.firstExpr = id
-        } else {
-            var previous = links[prev]
-            previous.next = id
-            links[prev] = previous
-        }
-        if (before == ARENA_INVALID_ID) {
-            target.lastExpr = id
-        } else {
-            var next = links[before]
-            next.prev = id
-            links[before] = next
-        }
-        target.exprCount++
-        blocks[block] = target
-    }
-
-    private func Detach(id: ExprId): Unit {
-        let link = links[id]
-        var row = blocks[link.parent]
-        if (link.prev == ARENA_INVALID_ID) {
-            row.firstExpr = link.next
-        } else {
-            var previous = links[link.prev]
-            previous.next = link.next
-            links[link.prev] = previous
-        }
-        if (link.next == ARENA_INVALID_ID) {
-            row.lastExpr = link.prev
-        } else {
-            var next = links[link.next]
-            next.prev = link.prev
-            links[link.next] = next
-        }
-        row.exprCount--
-        blocks[link.parent] = row
-        links[id] = ExprLink()
-    }
-
-    public func AppendExpr(block: BlockId, kind: ExprKind, operands: Array<ValId>,
-        result!: ValId = ARENA_INVALID_ID, payload!: Array<UInt64> = [], loc!: UInt64 = 0): ExprId {
-        return Insert(block, ARENA_INVALID_ID, kind, operands, result, payload, loc)
-    }
-
-    public func InsertBefore(before: ExprId, kind: ExprKind, operands: Array<ValId>,
-        result!: ValId = ARENA_INVALID_ID, payload!: Array<UInt64> = [], loc!: UInt64 = 0): ExprId {
-        Active(before)
-        return Insert(links[before].parent, before, kind, operands, result, payload, loc)
-    }
-
-    private func Insert(block: BlockId, before: ExprId, kind: ExprKind, operands: Array<ValId>,
-        result: ValId, payload: Array<UInt64>, loc: UInt64): ExprId {
-        Mutable()
-        ArenaRequire(operands.size < Int64(ARENA_INVALID_ID) && payload.size < Int64(ARENA_INVALID_ID),
-            "arena expression is too large")
-        let ordinal = UInt8(ExprKindIndex(kind))
-        ArenaRequire(ordinal != 0, "invalid arena opcode")
-        CheckPosition(block, before, ArenaOpcodeIsTerminator(ordinal), ARENA_INVALID_ID)
-        let group = blocks[block].group
-        let count = UInt32(operands.size)
-        var first = count
-        for (i in 0..operands.size) {
-            let operand = operands[i]
-            let value = ReadValue(operand)
-            if (ArenaValueTag(operand) == ARENA_GROUP) { LiveGroup(value.meta) }
-            if (ArenaValueTag(operand) == ARENA_BLOCK) {
-                first = min(first, UInt32(i))
-                ArenaRequire(blocks[value.meta].group == group && blocks[value.meta].value == operand,
-                    "successor belongs to another group or is invalid")
-            } else {
-                ArenaRequire(first == count, "successor operands must form a suffix")
-            }
-        }
-        ArenaRequire(ArenaOpcodeAllowsSuccessors(ordinal, count - first), "invalid successor count")
-        if (result != ARENA_INVALID_ID) {
-            ArenaRequire(ArenaValueTag(result) == ARENA_LOCAL && ReadValue(result).defExpr == ARENA_INVALID_ID,
-                "expression result already has a definition or is not local")
-        }
-        var row = ExprSlot()
-        if (loc != 0) { locations.Validate(loc) }
-        row.kind = ordinal
-        row.packedLoc = loc
-        row.result = result
-        row.flags = ARENA_ATTACHED | ARENA_CONNECTED
-        row = EncodeOperands(row, operands, first, payload)
-        let id = exprs.Add(row)
-        TrackPayload(kind, Payload(id))
-        if (kind == ExprKind.EXCLAVE) { mayHaveNestedExclave = true }
-        links.Add(ExprLink())
-        Attach(id, block, before)
-        if (result != ARENA_INVALID_ID) {
-            let index = ArenaValueIndex(result)
-            var value = vals[index]
-            value.defExpr = id
-            vals[index] = value
-        }
-        for (operand in operands) { AppendUser(operand, id) }
-        UpdateEdges(id, block, true)
-        return id
-    }
-
-    private func EncodeOperands(old: ExprSlot, operands: Array<ValId>, first: UInt32,
-        payload: Array<UInt64>): ExprSlot {
-        var row = old
-        let count = UInt32(operands.size)
-        row.inlineCount = UInt8(min(count, 2u32))
-        if (count >= 1) { row.op0 = operands[0] }
-        if (count >= 2) { row.op1 = operands[1] }
-        let overflow = count - UInt32(row.inlineCount)
-        row.extraOpStart = opPool.Reserve(overflow)
-        for (i in 0..Int64(overflow)) { opPool[row.extraOpStart + UInt32(i)] = operands[i + 2] }
-        row.flags &= UInt16.Max ^ ARENA_WIDE
-        let wide = count >= UInt32(UInt16.Max)
-        row.extraOpLen = if (wide) { UInt16.Max } else { UInt16(overflow) }
-        row.firstSuccessor = UInt16(min(first, UInt32(UInt16.Max)))
-        if (wide) { row.flags |= ARENA_WIDE }
-        row.payloadIdx = StorePayload(payload, wide, count, first)
-        return row
-    }
-
-    // Preserve the expression/result IDs, exception edges, annotations and location.
-    public func RewriteApply(id: ExprId, callee: ValId, args: Array<ValId>): Unit {
-        Mutable()
-        let row = Active(id)
-        let kind = ArenaExprKind(row.kind)
-        ArenaRequire(kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY, "expected direct call")
-        let first = FirstSuccessor(id)
-        let n = OperandCount(id)
-        let next = [callee].concat(args)
-        for (v in next) {
-            ReadValue(v)
-            ArenaRequire(ArenaValueTag(v) != ARENA_BLOCK && ArenaValueTag(v) != ARENA_GROUP, "invalid call operand")
-        }
-        let edges = Array<ValId>(Int64(n - first), { i => Operand(id, first + UInt32(i)) })
-        let words = Payload(id)
-        let payload = Array<UInt64>(Int64(words.len), { i => WordAt(words, UInt32(i)) })
-        for (i in 0..first) { RemoveUsers(Operand(id, i), id, false) }
-        exprs[id] = EncodeOperands(row, next.concat(edges), UInt32(next.size), payload)
-        for (v in next) { AppendUser(v, id) }
-        TrackPayload(kind, Payload(id))
-    }
-
-    private func StoreOperand(id: ExprId, index: UInt32, value: ValId): Unit {
+    func StoreOperand(id: ExprId, index: UInt32, value: ValId): Unit {
         var row = exprs[id]
         match (index) {
             case 0 =>
@@ -1290,18 +809,6 @@ public class ChirFuncArena <: ChirBodyReader {
         }
     }
 
-    public func SetExprPayload(id: ExprId, payload: Array<UInt64>): Unit {
-        Mutable()
-        var row = Active(id)
-        ArenaRequire(payload.size < Int64(ARENA_INVALID_ID), "arena payload is too large")
-        let wide = (row.flags & ARENA_WIDE) != 0
-        let count = OperandCount(id)
-        let first = FirstSuccessor(id)
-        row.payloadIdx = StorePayload(payload, wide, count, first)
-        exprs[id] = row
-        TrackPayload(ArenaExprKind(row.kind), Payload(id))
-    }
-
     private func TrackWord(words: ArenaSpan, i: UInt32, stringId: Bool): Unit {
         if (i >= words.len) { return }
         let offset = words.start + i
@@ -1314,8 +821,8 @@ public class ChirFuncArena <: ChirBodyReader {
     }
 
     private func TrackSpan(words: ArenaSpan, i: UInt32, stringIds: Bool): Unit {
-        if (i >= words.len || spanFixups.isNone()) { return }
-        let fixups = spanFixups.getOrThrow()
+        if (i >= words.len) { return }
+        let fixups = spanFixups ?? return
         let span = ArenaSpan.Unpack(extraData[words.start + i])
         if (UInt64(span.start) + UInt64(span.len) > UInt64(idPool.size)) { return }
         // A raw span can be shared by two payloads. If their ID domains
@@ -1333,7 +840,7 @@ public class ChirFuncArena <: ChirBodyReader {
         }
     }
 
-    private func TrackPayload(kind: ExprKind, words: ArenaSpan): Unit {
+    func TrackPayload(kind: ExprKind, words: ArenaSpan): Unit {
         if (words.len == 0) { return }
         match (ArenaOpcodePayload(kind)) {
             case ArenaPayloadFormat.Type => TrackWord(words, 0, false)
@@ -1436,26 +943,6 @@ public class ChirFuncArena <: ChirBodyReader {
         provisional = false
     }
 
-    private func StorePayload(payload: Array<UInt64>, wide: Bool, count: UInt32, first: UInt32): UInt32 {
-        if (!wide && payload.isEmpty()) { return ARENA_INVALID_ID }
-        let index = extraData.size
-        if (wide) {
-            extraData.Add(UInt64(count))
-            extraData.Add(UInt64(first))
-        }
-        extraData.Add(UInt64(payload.size))
-        extraData.Append(payload)
-        return index
-    }
-
-    public func SetExprLocation(id: ExprId, loc: UInt64): Unit {
-        Mutable()
-        var row = Active(id)
-        locations.Validate(loc)
-        row.packedLoc = loc
-        exprs[id] = row
-    }
-
     func SetApplyThisType(expr: ExprId, typeId: ChirTypeId): Unit {
         Mutable()
         let kind = ArenaExprKind(Active(expr).kind)
@@ -1463,194 +950,6 @@ public class ChirFuncArena <: ChirBodyReader {
         let payload = Payload(expr)
         extraData[payload.start + ARENA_CALL_RECEIVER] = UInt64(typeId)
         TrackWord(payload, ARENA_CALL_RECEIVER, false)
-    }
-
-    func RedirectExit(expr: ExprId, target: BlockId): Unit {
-        Mutable()
-        var row = Active(expr)
-        let parent = links[expr].parent
-        let dest = blocks[target]
-        ArenaRequire(row.kind == UInt8(ExprKindIndex(ExprKind.EXIT)) && OperandCount(expr) <= 1 &&
-            row.result == ARENA_INVALID_ID && dest.group == blocks[parent].group, "invalid loop exit")
-        if (row.inlineCount != 0) { RemoveUsers(row.op0, expr, true) }
-        row.kind = UInt8(ExprKindIndex(ExprKind.GOTO))
-        row.op0 = dest.value
-        row.inlineCount = 1
-        row.firstSuccessor = 0
-        exprs[expr] = row
-        AppendUser(dest.value, expr)
-        AddPredecessor(target, parent)
-    }
-
-    private func CheckReplacement(expr: ExprId, old: ValId, value: ValId): Unit {
-        let replacement = ReadValue(value)
-        if (ArenaValueTag(value) == ARENA_GROUP) { LiveGroup(replacement.meta) }
-        let successor = ArenaValueTag(old) == ARENA_BLOCK
-        ArenaRequire(successor == (ArenaValueTag(value) == ARENA_BLOCK), "operand and successor domains differ")
-        if (successor) {
-            let target = blocks[replacement.meta]
-            ArenaRequire(target.value == value && target.group == blocks[links[expr].parent].group,
-                "successor belongs to another group or is invalid")
-        }
-    }
-
-    public func ReplaceOperand(expr: ExprId, index: UInt32, value: ValId): Unit {
-        Mutable()
-        Active(expr)
-        let old = Operand(expr, index)
-        if (old == value) { return }
-        CheckReplacement(expr, old, value)
-        let successor = ArenaValueTag(old) == ARENA_BLOCK
-        let addEdge = successor && !HasSuccessor(expr, value)
-        RemoveUsers(old, expr, false)
-        StoreOperand(expr, index, value)
-        AppendUser(value, expr)
-        if (successor) {
-            let parent = links[expr].parent
-            if (!HasSuccessor(expr, old)) { RemovePredecessor(ReadValue(old).meta, parent) }
-            if (addEdge) { AddPredecessor(ReadValue(value).meta, parent) }
-        }
-    }
-
-    // Successor indices are relative to the start of the successor suffix.
-    public func ReplaceSuccessor(expr: ExprId, index: UInt32, block: BlockId): Unit {
-        let first = FirstSuccessor(expr)
-        ArenaIndex(index, OperandCount(expr) - first)
-        ReplaceOperand(expr, first + index, blocks[block].value)
-    }
-
-    public func ReplaceUses(from: ValId, to: ValId): Unit {
-        Mutable()
-        let index = CheckedValueIndex(from)
-        CheckedValueIndex(to)
-        if (from == to) { return }
-        var source = vals[index]
-        if (ArenaValueTag(from) == ARENA_LOCAL) {
-            // Local rewrites never touch successor slots. The source span stays
-            // stable while destination occurrences are appended.
-            if (source.userLen == 0) { return }
-            ArenaRequire(ArenaValueTag(to) != ARENA_BLOCK, "operand and successor domains differ")
-            if (ArenaValueTag(to) == ARENA_GROUP) { LiveGroup(vals[ArenaValueIndex(to)].meta) }
-            var last = ARENA_INVALID_ID
-            for (i in 0..Int64(source.userLen)) {
-                let expr = User(from, UInt32(i))
-                if (expr != last) {
-                    for (j in 0..Int64(FirstSuccessor(expr))) {
-                        if (Operand(expr, UInt32(j)) == from) { StoreOperand(expr, UInt32(j), to) }
-                    }
-                    last = expr
-                }
-                AppendUser(to, expr)
-            }
-            source.singleUser = ARENA_INVALID_ID
-            source.userLen = 0
-            vals[index] = source
-            return
-        }
-        let users = Array<ExprId>(Int64(source.userLen), { i => User(from, UInt32(i)) })
-        let seen = HashSet<ExprId>()
-        let unique = ArrayList<ExprId>()
-        for (expr in users) {
-            if (!seen.contains(expr)) {
-                CheckReplacement(expr, from, to)
-                seen.add(expr)
-                unique.add(expr)
-            }
-        }
-        let successor = ArenaValueTag(from) == ARENA_BLOCK
-        for (expr in unique) {
-            let addEdge = successor && !HasSuccessor(expr, to)
-            for (i in 0..Int64(OperandCount(expr))) {
-                if (Operand(expr, UInt32(i)) == from) { StoreOperand(expr, UInt32(i), to) }
-            }
-            if (successor) {
-                let parent = links[expr].parent
-                RemovePredecessor(ReadValue(from).meta, parent)
-                if (addEdge) { AddPredecessor(ReadValue(to).meta, parent) }
-            }
-        }
-        // Reproduce the source list order, including interleaved occurrences.
-        for (expr in users) { AppendUser(to, expr) }
-        source.singleUser = ARENA_INVALID_ID
-        source.userLen = 0
-        vals[index] = source
-    }
-
-    public func MoveExpr(expr: ExprId, block: BlockId, before!: ExprId = ARENA_INVALID_ID): Unit {
-        Mutable()
-        Active(expr)
-        let link = links[expr]
-        if (block == link.parent && (before == expr || before == link.next)) { return }
-        CheckPosition(block, before, IsTerminator(expr), expr)
-        if (block != link.parent) {
-            let group = blocks[block].group
-            for (i in Int64(FirstSuccessor(expr))..Int64(OperandCount(expr))) {
-                let target = ReadValue(Operand(expr, UInt32(i))).meta
-                ArenaRequire(blocks[target].group == group, "moving expression would cross a CFG group")
-            }
-            var ancestor = group
-            while (ancestor != ARENA_INVALID_ID) {
-                let owner = groups[ancestor].ownerExpr
-                ArenaRequire(owner != expr, "moving expression would create cyclic group ownership")
-                ancestor = if (owner == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { blocks[links[owner].parent].group }
-            }
-            UpdateEdges(expr, link.parent, false)
-        }
-        Detach(expr)
-        Attach(expr, block, before)
-        if (block != link.parent) { UpdateEdges(expr, block, true) }
-    }
-
-    public func RemoveExpr(expr: ExprId): Unit {
-        Mutable()
-        var row = Active(expr)
-        ArenaRequire(OwnedGroups(expr).len == 0, "detach or transfer child groups before removing their owner")
-        if (row.result != ARENA_INVALID_ID) {
-            let value = ReadValue(row.result)
-            for (i in 0..Int64(value.userLen)) {
-                ArenaRequire(User(row.result, UInt32(i)) == expr, "expression result still has users")
-            }
-        }
-        UpdateEdges(expr, links[expr].parent, false)
-        let count = OperandCount(expr)
-        if (count <= 2) {
-            // Inline operands need no scratch storage.
-            if (count > 0) { RemoveUsers(row.op0, expr, true) }
-            if (count == 2 && row.op1 != row.op0) { RemoveUsers(row.op1, expr, true) }
-        } else if (count <= 8) {
-            for (i in 0..count) {
-                let operand = Operand(expr, i)
-                var j = 0u32
-                while (j < i && Operand(expr, j) != operand) { j++ }
-                if (j == i) { RemoveUsers(operand, expr, true) }
-            }
-        } else {
-            // Stamp each value once even for wide calls or repeated switch
-            // destinations. Each removed expression ID is used once.
-            let seen = removedOperands ?? ArenaBuffer<ExprId>(ARENA_INVALID_ID)
-            seen.Reserve(vals.size - seen.size)
-            removedOperands = Some(seen)
-            for (i in 0..Int64(count)) {
-                let operand = Operand(expr, UInt32(i))
-                let index = ArenaValueIndex(operand)
-                if (seen[index] != expr) {
-                    seen[index] = expr
-                    RemoveUsers(operand, expr, true)
-                }
-            }
-        }
-        Detach(expr)
-        if (row.result != ARENA_INVALID_ID) {
-            let index = ArenaValueIndex(row.result)
-            var value = vals[index]
-            value.defExpr = ARENA_INVALID_ID
-            vals[index] = value
-        }
-        row = ExprSlot()
-        row.flags = ARENA_DELETED
-        exprs[expr] = row
-        exprAttrs?.remove(expr)
-        exprAnnotationSpans?.remove(expr)
     }
 
     // All external body IDs expire on success. Package passes use CompactBodies
@@ -1948,13 +1247,6 @@ public class ChirFuncArena <: ChirBodyReader {
         verified = false
     }
 
-    private static func CloneMap<K, V>(src: Option<HashMap<K, V>>): Option<HashMap<K, V>> where K <: Hashable & Equatable<K> {
-        let map = src ?? return None
-        let copy = HashMap<K, V>()
-        for ((k, v) in map) { copy[k] = v }
-        return Some(copy)
-    }
-
     public func Clone(newTypes: ChirTypeArena): ChirFuncArena {
         ArenaRequire(!provisional, "cannot clone arena body with uncommitted provisional IDs")
         let copy = ChirFuncArena(newTypes, functionId, locations.Clone(newTypes.strings))
@@ -1966,64 +1258,23 @@ public class ChirFuncArena <: ChirBodyReader {
         copy.blocks = blocks.Clone()
         copy.vals = vals.Clone()
         copy.tags = tags.Clone()
-        copy.bodyNames = if (bodyNames.isSome()) { Some(ArenaBodyNames(newTypes)) } else { None }
+        copy.bodyNames = bodyNames.map({ _ => ArenaBodyNames(newTypes) })
         copy.groups = groups.Clone()
         copy.opPool = opPool.Clone()
         copy.userPool = userPool.Clone()
         copy.extraData = extraData.Clone()
         copy.idPool = idPool.Clone()
-        copy.valueHigh = CloneMap(valueHigh)
-        copy.exprAttrs = CloneMap(exprAttrs)
-        copy.valueNames = CloneMap(valueNames)
-        copy.valueLocs = CloneMap(valueLocs)
-        copy.defaults = CloneMap(defaults)
-        copy.catches = CloneMap(catches)
-        copy.ownedGroups = CloneMap(ownedGroups)
+        copy.valueHigh = valueHigh?.clone()
+        copy.exprAttrs = exprAttrs?.clone()
+        copy.valueNames = valueNames?.clone()
+        copy.valueLocs = valueLocs?.clone()
+        copy.defaults = defaults?.clone()
+        copy.catches = catches?.clone()
+        copy.ownedGroups = ownedGroups?.clone()
         copy.annotations = annotations.Clone()
-        copy.annotationSpans = CloneMap(annotationSpans)
-        copy.exprAnnotationSpans = CloneMap(exprAnnotationSpans)
+        copy.annotationSpans = annotationSpans?.clone()
+        copy.exprAnnotationSpans = exprAnnotationSpans?.clone()
         copy.mayHaveNestedExclave = mayHaveNestedExclave
         return copy
     }
-}
-
-public func ArenaOpcodeIsTerminator(kind: UInt8): Bool {
-    (kind >= UInt8(ExprKindIndex(ExprKind.GOTO)) && kind <= UInt8(ExprKindIndex(ExprKind.TRY_RAW_ARRAY_ALLOCATE))) ||
-        kind == UInt8(ExprKindIndex(ExprKind.EXCLAVE))
-}
-
-func ArenaOpcodeAllowsSuccessors(kind: UInt8, count: UInt32): Bool {
-    return match (kind) {
-        case 1 => count == 1
-        case 3 => count >= 1
-        case 8 => count <= 1
-        case _ =>
-            if (kind == 2 || (kind >= 5 && kind <= 22)) { count == 2 }
-            else { count == 0 }
-    }
-}
-
-private let arenaExprKinds: Array<ExprKind> = [
-    ExprKind.INVALID, ExprKind.GOTO, ExprKind.BRANCH, ExprKind.MULTIBRANCH, ExprKind.EXIT,
-    ExprKind.TRY_APPLY, ExprKind.TRY_INVOKE, ExprKind.TRY_INVOKESTATIC, ExprKind.RAISE_EXCEPTION, ExprKind.TRY_NEG,
-    ExprKind.TRY_ADD, ExprKind.TRY_SUB, ExprKind.TRY_MUL, ExprKind.TRY_DIV, ExprKind.TRY_MOD,
-    ExprKind.TRY_EXP, ExprKind.TRY_LSHIFT, ExprKind.TRY_RSHIFT, ExprKind.TRY_SPAWN, ExprKind.TRY_NUMERIC_CAST,
-    ExprKind.TRY_INTRINSIC, ExprKind.TRY_ALLOCATE, ExprKind.TRY_RAW_ARRAY_ALLOCATE, ExprKind.NEG, ExprKind.NOT,
-    ExprKind.BITNOT, ExprKind.ADD, ExprKind.SUB, ExprKind.MUL, ExprKind.DIV,
-    ExprKind.MOD, ExprKind.EXP, ExprKind.LSHIFT, ExprKind.RSHIFT, ExprKind.BITAND,
-    ExprKind.BITOR, ExprKind.BITXOR, ExprKind.LT, ExprKind.GT, ExprKind.LE,
-    ExprKind.GE, ExprKind.EQUAL, ExprKind.NOTEQUAL, ExprKind.AND, ExprKind.OR,
-    ExprKind.ALLOCATE, ExprKind.LOAD, ExprKind.STORE, ExprKind.GET_ELEMENT_REF, ExprKind.GET_ELEMENT_BY_NAME,
-    ExprKind.STORE_ELEMENT_REF, ExprKind.STORE_ELEMENT_BY_NAME, ExprKind.FORIN_RANGE, ExprKind.FORIN_ITER, ExprKind.FORIN_CLOSED_RANGE,
-    ExprKind.LAMBDA, ExprKind.CONSTANT, ExprKind.DEBUGEXPR, ExprKind.TUPLE, ExprKind.FIELD,
-    ExprKind.FIELD_BY_NAME, ExprKind.APPLY, ExprKind.INVOKE, ExprKind.INVOKESTATIC, ExprKind.INSTANCEOF,
-    ExprKind.CLASS_STATIC_CAST, ExprKind.NUMERIC_CAST, ExprKind.GET_EXCEPTION, ExprKind.RAW_ARRAY_ALLOCATE, ExprKind.RAW_ARRAY_LITERAL_INIT,
-    ExprKind.RAW_ARRAY_INIT_BY_VALUE, ExprKind.VARRAY, ExprKind.VARRAY_BUILDER, ExprKind.INTRINSIC, ExprKind.SPAWN,
-    ExprKind.GET_INSTANTIATE_VALUE, ExprKind.BOX, ExprKind.UNBOX_TO_VALUE, ExprKind.CAST_TO_GENERIC, ExprKind.CAST_TO_CONCRETE,
-    ExprKind.UNBOX_TO_REF, ExprKind.GET_RTTI, ExprKind.GET_RTTI_STATIC, ExprKind.START_REGION, ExprKind.END_REGION,
-    ExprKind.EXCLAVE, ExprKind.INLINE_ASM
-]
-
-public func ArenaExprKind(ordinal: UInt8): ExprKind {
-    arenaExprKinds[ArenaIndex(UInt32(ordinal), UInt32(arenaExprKinds.size))]
 }

@@ -186,8 +186,7 @@ extend Translator {
         }
         let originLoc = TranslateLocation(matchExpr)
         let sourceExpr = TranslatorAST.GetSourceExprByMatchExpr(matchExpr)
-        var caseIdx: Int64 = 0
-        while (caseIdx < caseNum) {
+        for (caseIdx in 0..caseNum) {
             if (needScope) {
                 scopeInfo[scopeInfo.size - 1] = scopeInfo[scopeInfo.size - 1] + 1
             }
@@ -209,9 +208,9 @@ extend Translator {
             } else {
                 TranslateOrPattern(current.patterns, selectorVal, originLoc, sourceExpr: caseSourceExpr)
             }
-            if (sourceExpr != SourceExpr.QUEST && matchedBlockLoc.isSome() && current.patterns.size > 1) {
-                SetBlockLocation(patternEntry, matchedBlockLoc.getOrThrow())
-                SetBlockLocation(matchedBlock, matchedBlockLoc.getOrThrow())
+            if (sourceExpr != SourceExpr.QUEST && (let Some(loc) <- matchedBlockLoc) && current.patterns.size > 1) {
+                SetBlockLocation(patternEntry, loc)
+                SetBlockLocation(matchedBlock, loc)
             }
             let trueBlock = TranslatePatternGuard(current, falseBlock, matchedBlock, caseSourceExpr, originLoc)
             if (sourceExpr == SourceExpr.QUEST && caseIdx == 0) {
@@ -240,7 +239,6 @@ extend Translator {
             } else {
                 currentBlock = falseBlock
             }
-            caseIdx++
         }
         if (needScope) {
             scopeInfo.remove(at: scopeInfo.size - 1)
@@ -408,24 +406,19 @@ extend Translator {
         if (!enumDecl.hasArguments) {
             return CreateWrappedTypeCast(selectorType, GetDerefedValue(selectorVal), CurrentBlock())
         }
-        let path = ArrayList<UInt64>()
-        path.add(0u64)
-        return emit.CreateField(selectorType, selectorVal, path.toArray(), CurrentBlock())
+        return emit.CreateField(selectorType, selectorVal, [0u64], CurrentBlock())
     }
 
     private func TranslateConstantMultiOr(values: ArrayList<UInt64>, value: IrVal,
         sourceExpr!: SourceExpr = SourceExpr.MATCH_EXPR): (BlockId, BlockId) {
         let falseBlock = CreateBlock()
         let trueBlock = CreateBlock()
-        let succs = ArrayList<BlockId>()
-        for (_ in values) {
-            succs.add(trueBlock)
-        }
+        let succs = Array<BlockId>(values.size, repeat: trueBlock)
         if (TranslatorAST.IsMatchSource(sourceExpr)) {
             AppendAttrs(emit.body.ReadBlock(CurrentBlock()).value, ArenaAttr(Attribute.MATCH_PATTERN), 0)
         }
         let branch = emit.CreateMultiBranch(TypeCastOrBoxIfNeeded(value, pool.GetUInt64Ty(), ValueLocation(value),
-            needCheck: false), falseBlock, values.toArray(), succs.toArray(), CurrentBlock())
+            needCheck: false), falseBlock, values.toArray(), succs, CurrentBlock())
 
         SetBranchSource(branch, sourceExpr)
         return (falseBlock, trueBlock)
@@ -549,12 +542,10 @@ extend Translator {
             patternTy.typeArgs
         }
         CJC_ASSERT(typeArgs.size == patterns.size)
-        var index: Int64 = 0
-        while (index < patterns.size) {
+        for ((index, pattern) in patterns.iterator().enumerate()) {
             indexes.add(UInt64(index + offset))
-            collectRecursively(patterns[index], typeArgs[index], value, queue, indexes, isEnumField)
+            collectRecursively(pattern, typeArgs[index], value, queue, indexes, isEnumField)
             indexes.remove(at: indexes.size - 1)
-            index++
         }
     }
 
@@ -564,22 +555,16 @@ extend Translator {
             queue.add((pattern, value))
             return
         }
-        let tuplePattern = pattern as AstTuplePattern
-        if (tuplePattern.isNone() || isEnumField) {
-            let elementTy = TranslateType(ty)
-            let elementVal = emit.CreateField(elementTy, value, indexes.toArray(), CurrentBlock())
-            queue.add((pattern, elementVal))
+        if (!isEnumField && (let Some(tuple) <- (pattern as AstTuplePattern))) {
+            for ((idx, child) in tuple.patterns.iterator().enumerate()) {
+                indexes.add(UInt64(idx))
+                collectRecursively(child, RequireAstTy(tuple).typeArgs[idx], value, queue, indexes, isEnumField)
+                indexes.remove(at: indexes.size - 1)
+            }
             return
         }
-        let realTuplePattern = tuplePattern.getOrThrow()
-        var idx: Int64 = 0
-        while (idx < realTuplePattern.patterns.size) {
-            indexes.add(UInt64(idx))
-            collectRecursively(realTuplePattern.patterns[idx], RequireAstTy(realTuplePattern).typeArgs[idx], value,
-                queue, indexes, isEnumField)
-            indexes.remove(at: indexes.size - 1)
-            idx++
-        }
+        let elementVal = emit.CreateField(TranslateType(ty), value, indexes.toArray(), CurrentBlock())
+        queue.add((pattern, elementVal))
     }
 
     private func HandleVarPattern(varPattern: AstVarPattern, value: IrVal, trueBlock: BlockId): Unit {
@@ -649,18 +634,15 @@ extend Translator {
     }
 
     private func HandleConstPattern(constPattern: AstConstPattern, value: IrVal, originLoc: DebugLocation): IrVal {
-        if (constPattern.operatorCallExpr.isNone()) {
-            let litVal = TranslateExprArg(TranslatorAST.RequireExpr(constPattern.literal, "const pattern literal"))
-            SetSkipPrintWarning(litVal)
-            let cond = emit.CreateBinaryExpression(ExprKind.EQUAL, pool.GetBoolTy(), value,
-                litVal, CurrentBlock())
-            SetExpressionLocation(cond, originLoc)
-            return cond
+        if (let Some(call) <- constPattern.operatorCallExpr) {
+            SetExprValue(TranslatorAST.ConstPatternOperatorBase(call), value)
+            return TranslateExprArg(call)
         }
-        let operatorCallExpr = constPattern.operatorCallExpr.getOrThrow()
-        let base = TranslatorAST.ConstPatternOperatorBase(operatorCallExpr)
-        SetExprValue(base, value)
-        return TranslateExprArg(operatorCallExpr)
+        let litVal = TranslateExprArg(TranslatorAST.RequireExpr(constPattern.literal, "const pattern literal"))
+        SetSkipPrintWarning(litVal)
+        let cond = emit.CreateBinaryExpression(ExprKind.EQUAL, pool.GetBoolTy(), value, litVal, CurrentBlock())
+        SetExpressionLocation(cond, originLoc)
+        return cond
     }
 
     internal func TypePatternFlags(pattern: AstTypePattern): (Bool, Bool) {
@@ -709,17 +691,13 @@ extend Translator {
         var isStillReachable = true
         let caseSize = matchExpr.matchCaseOthers.size
         scopeInfo.add(-1)
-        var idx: Int64 = 0
-        while (idx < caseSize) {
+        for (idx in 0..caseSize) {
             scopeInfo[scopeInfo.size - 1] = scopeInfo[scopeInfo.size - 1] + 1
             let current = matchExpr.matchCaseOthers[idx]
             let baseBlock = CurrentBlock()
             let currentBody = TranslateMatchCaseBody(TranslatorAST.RequireBlock(current.exprOrDecls, "condition match body"),
                 retVal, endBlock)
-            if (!isStillReachable) {
-                idx++
-                continue
-            }
+            if (!isStillReachable) { continue }
             let matchCaseExpr = TranslatorAST.RequireExpr(current.matchExpr, "condition match expr")
             if (matchCaseExpr.astKind == ASTKind.WILDCARD_EXPR) {
                 emit.CreateGoTo(currentBody, baseBlock)
@@ -735,7 +713,6 @@ extend Translator {
                     AppendAttrs(emit.body.ReadBlock(CurrentBlock()).value, ArenaAttr(Attribute.UNREACHABLE), 0)
                 }
             }
-            idx++
         }
         scopeInfo.remove(at: scopeInfo.size - 1)
         currentBlock = endBlock
@@ -781,17 +758,11 @@ extend Translator {
         let selectorVal = Translator.TranslateASTNode(TranslatorAST.RequireExpr(matchExpr.selector, "match selector"), this) ??
             throw IllegalStateException("faithful AST2CHIR match selector produced no value")
         SetSkipPrintWarning(selectorVal)
-        var enumDecl: Option<AstEnumDecl> = None
-        if (let Some(decl) <- AstTy.GetDeclOfTy(Some(selectorTy))) {
-            enumDecl = decl as AstEnumDecl
-        }
-        if (let None <- enumDecl) {
-            TranslateTrivialMatchAsTable(matchExpr, selectorVal, retVal, 0)
-        } else if (!enumDecl.getOrThrow().hasArguments || TranslatorAST.WithoutEnumSubPattern(matchExpr)) {
-            TranslateTrivialMatchAsTable(matchExpr, GetEnumIDValue(selectorTy, selectorVal), retVal,
-                enumDecl.getOrThrow().constructors.size)
-        } else {
-            TranslateEnumPatternMatchAsTable(matchExpr, selectorVal, retVal)
+        match (AstTy.GetDeclOfTy(Some(selectorTy)).flatMap({ decl => decl as AstEnumDecl })) {
+            case None => TranslateTrivialMatchAsTable(matchExpr, selectorVal, retVal, 0)
+            case Some(decl) where !decl.hasArguments || TranslatorAST.WithoutEnumSubPattern(matchExpr) =>
+                TranslateTrivialMatchAsTable(matchExpr, GetEnumIDValue(selectorTy, selectorVal), retVal, decl.constructors.size)
+            case Some(_) => TranslateEnumPatternMatchAsTable(matchExpr, selectorVal, retVal)
         }
     }
 
@@ -833,13 +804,7 @@ extend Translator {
             }
         }
         scopeInfo.remove(at: scopeInfo.size - 1)
-        let indexes = ArrayList<UInt64>()
-        let blocks = ArrayList<BlockId>()
-        for (key in indexToBodies.keys()) {
-            indexes.add(key)
-            blocks.add(indexToBodies.get(key).getOrThrow())
-        }
-        if ((defaultBlock == endBlock)) {
+        if (defaultBlock == endBlock) {
             defaultBlock = CreateUnreachableMatchDefaultBlock()
         }
         currentBlock = baseBlock
@@ -851,7 +816,8 @@ extend Translator {
         }
         let castedVal = TypeCastOrBoxIfNeeded(selectorVal, targetType, ValueLocation(selectorVal),
             needCheck: false)
-        let term = emit.CreateMultiBranch(castedVal, defaultBlock, indexes.toArray(), blocks.toArray(), baseBlock)
+        let term = emit.CreateMultiBranch(castedVal, defaultBlock, indexToBodies.keys().toArray(),
+            indexToBodies.values().toArray(), baseBlock)
         SetExpressionLocation(term, TranslateLocation(matchExpr))
         SetBranchSource(term, SourceExpr.MATCH_EXPR)
         currentBlock = endBlock
@@ -875,15 +841,10 @@ extend Translator {
         let matchInfo = ArenaEnumMatchInfo()
         var wildcardIdx = matchExpr.matchCases.size
         scopeInfo.add(-1)
-        var idx: Int64 = 0
-        while (idx < matchExpr.matchCases.size) {
+        for ((idx, matchCase) in matchExpr.matchCases.iterator().enumerate()) {
             scopeInfo[scopeInfo.size - 1] = scopeInfo[scopeInfo.size - 1] + 1
-            let matchCase = matchExpr.matchCases[idx]
             CJC_ASSERT(!matchCase.patterns.isEmpty())
-            if (!isStillReachable) {
-                idx++
-                continue
-            }
+            if (!isStillReachable) { continue }
             if (matchCase.patterns[0].astKind == ASTKind.WILDCARD_PATTERN) {
                 isStillReachable = false
                 firstDefaultBlock = TranslateMatchCaseBody(TranslatorAST.RequireBlock(matchCase.exprOrDecls, "match case body"),
@@ -892,44 +853,31 @@ extend Translator {
                     matchCase.patterns[0].end))
                 SetSkipDceWarning(matchCase, firstDefaultBlock)
                 wildcardIdx = idx
-                idx++
                 continue
             }
             for (pattern in matchCase.patterns) {
                 CollectEnumPatternInfo(pattern, matchInfo, idx)
             }
-            idx++
         }
         scopeInfo.remove(at: scopeInfo.size - 1)
-        let indexes = ArrayList<UInt64>()
-        let blocks = ArrayList<BlockId>()
-        for (key in matchInfo.firstSwitchBlocks.keys()) {
-            indexes.add(key)
-            blocks.add(matchInfo.firstSwitchBlocks.get(key).getOrThrow())
-        }
-        if ((firstDefaultBlock == endBlock)) {
+        if (firstDefaultBlock == endBlock) {
             firstDefaultBlock = CreateUnreachableMatchDefaultBlock()
         }
         currentBlock = baseBlock
-        let firstBranch = emit.CreateMultiBranch(firstSelectorVal, firstDefaultBlock, indexes.toArray(), blocks.toArray(), baseBlock)
+        let targets = matchInfo.firstSwitchBlocks
+        let firstBranch = emit.CreateMultiBranch(firstSelectorVal, firstDefaultBlock, targets.keys().toArray(),
+            targets.values().toArray(), baseBlock)
         SetBranchSource(firstBranch, SourceExpr.MATCH_EXPR)
         let branchInfos = TranslateSecondLevelAsTable(matchInfo, enumVal, firstDefaultBlock,
             sourceExpr: SourceExpr.MATCH_CASE)
-        var caseIdx: Int64 = 0
-        while (caseIdx < matchExpr.matchCases.size) {
-            if (caseIdx >= wildcardIdx || (branchInfos.get(caseIdx).map({ blocks => blocks.isEmpty() }) ?? true)) {
-                caseIdx++
-                continue
-            }
-            let bodyBlock = TranslateMatchCaseBody(TranslatorAST.RequireBlock(matchExpr.matchCases[caseIdx].exprOrDecls,
+        for (caseIdx in 0..wildcardIdx) {
+            let branchBlocks = branchInfos.get(caseIdx) ?? continue
+            if (branchBlocks.isEmpty()) { continue }
+            let matchCase = matchExpr.matchCases[caseIdx]
+            let bodyBlock = TranslateMatchCaseBody(TranslatorAST.RequireBlock(matchCase.exprOrDecls,
                 "match case body"), retVal, endBlock)
-            SetSkipDceWarning(matchExpr.matchCases[caseIdx], bodyBlock)
-            if (let Some(branchBlocks) <- branchInfos.get(caseIdx)) {
-                for (block in branchBlocks) {
-                    emit.CreateGoTo(bodyBlock, block)
-                }
-            }
-            caseIdx++
+            SetSkipDceWarning(matchCase, bodyBlock)
+            for (block in branchBlocks) { emit.CreateGoTo(bodyBlock, block) }
         }
         currentBlock = endBlock
     }
@@ -948,101 +896,77 @@ extend Translator {
         if (!info.indexToBodies.contains(patternVal)) {
             info.indexToBodies[patternVal] = TreeMap<UInt64, ArrayList<SecondSwitchInfo>>()
         }
-        let secondSwitchMap = info.indexToBodies.get(patternVal).getOrThrow()
-        if (enumPattern.patterns.isEmpty()) {
-            if (!info.innerDefaultInfos.contains(patternVal)) {
-                info.innerDefaultInfos[patternVal] = ArrayList<SecondSwitchInfo>()
-            }
-            info.innerDefaultInfos.get(patternVal).getOrThrow().add(switchInfo)
+        // Once a default exists, later constants must follow it in source order.
+        if (let Some(defaults) <- info.innerDefaultInfos.get(patternVal)) {
+            defaults.add(switchInfo)
             return
         }
+        if (enumPattern.patterns.isEmpty() || enumPattern.patterns[0].astKind == ASTKind.WILDCARD_PATTERN) {
+            info.innerDefaultInfos[patternVal] = ArrayList<SecondSwitchInfo>([switchInfo])
+            return
+        }
+        let secondSwitchMap = info.indexToBodies[patternVal]
         let secondValPattern = enumPattern.patterns[0]
-        if (secondValPattern.astKind == ASTKind.WILDCARD_PATTERN) {
-            if (!info.innerDefaultInfos.contains(patternVal)) {
-                info.innerDefaultInfos[patternVal] = ArrayList<SecondSwitchInfo>()
-            }
-            info.innerDefaultInfos.get(patternVal).getOrThrow().add(switchInfo)
-        } else if (info.innerDefaultInfos.contains(patternVal)) {
-            info.innerDefaultInfos.get(patternVal).getOrThrow().add(switchInfo)
+        CJC_ASSERT(secondValPattern.astKind == ASTKind.CONST_PATTERN)
+        let secondVal = GetConstPatternVal((secondValPattern as AstConstPattern) ??
+            throw IllegalStateException("faithful AST2CHIR expected const second pattern"))
+        if (let Some(cases) <- secondSwitchMap.get(secondVal)) {
+            cases.add(switchInfo)
         } else {
-            CJC_ASSERT(secondValPattern.astKind == ASTKind.CONST_PATTERN)
-            let secondVal = GetConstPatternVal((secondValPattern as AstConstPattern) ??
-                throw IllegalStateException("faithful AST2CHIR expected const second pattern"))
-            if (!secondSwitchMap.contains(secondVal)) {
-                secondSwitchMap[secondVal] = ArrayList<SecondSwitchInfo>()
-            }
-            secondSwitchMap.get(secondVal).getOrThrow().add(switchInfo)
+            secondSwitchMap[secondVal] = ArrayList<SecondSwitchInfo>([switchInfo])
+        }
+    }
+
+    private func AddCaseBranch(branches: HashMap<Int64, ArrayList<BlockId>>, caseId: Int64, block: BlockId): Unit {
+        if (let Some(blocks) <- branches.get(caseId)) {
+            blocks.add(block)
+        } else {
+            branches[caseId] = ArrayList<BlockId>([block])
         }
     }
 
     internal func TranslateSecondLevelAsTable(info: ArenaEnumMatchInfo, enumVal: IrVal,
         firstDefaultBlock: BlockId, sourceExpr!: SourceExpr = SourceExpr.MATCH_EXPR): HashMap<Int64, ArrayList<BlockId>> {
         let blockBranchInfos = HashMap<Int64, ArrayList<BlockId>>()
-        for (firstIdx in info.indexToBodies.keys()) {
-            let secondMap = info.indexToBodies.get(firstIdx).getOrThrow()
+        for ((firstIdx, secondMap) in info.indexToBodies) {
             let firstLevelBlock = info.firstSwitchBlocks.get(firstIdx).getOrThrow()
             AppendAttrs(emit.body.ReadBlock(firstLevelBlock).value, ArenaAttr(Attribute.MATCH_PATTERN), 0)
-            let found = info.innerDefaultInfos.get(firstIdx)
-            let fallbackCaseId = if (let Some(defaults) <- found) {
-                if (!defaults.isEmpty()) { Some(defaults[0].caseId) } else { None<Int64> }
-            } else {
-                None<Int64>
-            }
+            var fallbackCaseId: Option<Int64> = None
             var secondDefaultBlock = firstDefaultBlock
-            if (let None <- found) {
-                secondDefaultBlock = firstDefaultBlock
-            } else if (!found.getOrThrow().isEmpty() && found.getOrThrow()[0].ep.patterns.isEmpty()) {
-                let caseId = found.getOrThrow()[0].caseId
-                if (!blockBranchInfos.contains(caseId)) {
-                    blockBranchInfos[caseId] = ArrayList<BlockId>()
+            if (let Some(defaults) <- info.innerDefaultInfos.get(firstIdx)) {
+                if (!defaults.isEmpty()) { fallbackCaseId = Some(defaults[0].caseId) }
+                if (!defaults.isEmpty() && defaults[0].ep.patterns.isEmpty()) {
+                    AddCaseBranch(blockBranchInfos, defaults[0].caseId, firstLevelBlock)
+                } else {
+                    secondDefaultBlock = if (secondMap.isEmpty()) { firstLevelBlock } else { CreateBlock() }
+                    TranslateSecondLevelTable(firstDefaultBlock, secondDefaultBlock, enumVal, defaults,
+                        blockBranchInfos, sourceExpr, fallbackCaseId)
                 }
-                blockBranchInfos.get(caseId).getOrThrow().add(firstLevelBlock)
-            } else {
-                secondDefaultBlock = if (secondMap.isEmpty()) { firstLevelBlock } else { CreateBlock() }
-                TranslateSecondLevelTable(firstDefaultBlock, secondDefaultBlock, enumVal, found.getOrThrow(),
-                    blockBranchInfos, sourceExpr, fallbackCaseId)
             }
-            if (secondMap.isEmpty()) {
-                continue
-            }
+            let firstCases = secondMap.values().iterator().next() ?? continue
             currentBlock = firstLevelBlock
-            var firstSecondKey = 0u64
-            var hasFirstSecondKey = false
-            for (secondKey in secondMap.keys()) {
-                firstSecondKey = secondKey
-                hasFirstSecondKey = true
-                break
-            }
-            CJC_ASSERT(hasFirstSecondKey)
-            CJC_ASSERT(!secondMap.get(firstSecondKey).getOrThrow().isEmpty())
-            let enumPattern = secondMap.get(firstSecondKey).getOrThrow()[0].ep
+            CJC_ASSERT(!firstCases.isEmpty())
+            let enumPattern = firstCases[0].ep
             CJC_ASSERT(!enumPattern.patterns.isEmpty())
             let firstPattern = enumPattern.patterns[0]
             TranslatorAST.PrintDebugMessage(opts.chirDebugOptimizer, enumPattern)
             CJC_ASSERT(RequireAstTy(firstPattern).IsInteger() || RequireAstTy(firstPattern).IsRune())
             let selectorTy = TranslateType(firstPattern)
             let enumValueTuple = CastEnumValueToConstructorTupleType(enumVal, enumPattern)
-            let secondPath = ArrayList<UInt64>()
-            secondPath.add(1u64)
-            let secondSelectVar = emit.CreateField(selectorTy, enumValueTuple, secondPath.toArray(),
-                CurrentBlock())
+            let secondSelectVar = emit.CreateField(selectorTy, enumValueTuple, [1u64], CurrentBlock())
             let indexes = ArrayList<UInt64>()
             let blocks = ArrayList<BlockId>()
-            for (index in secondMap.keys()) {
+            for ((index, cases) in secondMap) {
                 indexes.add(index)
                 let block = CreateBlock()
                 blocks.add(block)
-                TranslateSecondLevelTable(secondDefaultBlock, block, enumVal, secondMap.get(index).getOrThrow(),
+                TranslateSecondLevelTable(secondDefaultBlock, block, enumVal, cases,
                     blockBranchInfos, sourceExpr, fallbackCaseId)
             }
             currentBlock = firstLevelBlock
             let firstCaseId = BlockCaseId(firstLevelBlock)
-            let tableSourceExpr = if (let Some(fallback) <- fallbackCaseId) {
-                if (let Some(first) <- firstCaseId) {
-                    if (fallback == first) { SourceExpr.MATCH_EXPR } else { sourceExpr }
-                } else {
-                    sourceExpr
-                }
+            let tableSourceExpr = if ((let Some(fallback) <- fallbackCaseId) && firstCaseId == Some(fallback)) {
+                SourceExpr.MATCH_EXPR
             } else {
                 sourceExpr
             }
@@ -1064,9 +988,7 @@ extend Translator {
         CJC_ASSERT(!infos.isEmpty())
         CJC_ASSERT(!infos[0].ep.patterns.isEmpty())
         let isWildcardPattern = infos[0].ep.patterns[0].astKind == ASTKind.WILDCARD_PATTERN
-        var idx: Int64 = 0
-        while (idx < infos.size) {
-            let current = infos[idx]
+        for ((idx, current) in infos.iterator().enumerate()) {
             SetBlockLocation(CurrentBlock(), current.loc)
             AppendAttrs(emit.body.ReadBlock(CurrentBlock()).value, ArenaAttr(Attribute.MATCH_PATTERN), 0)
             SetBlockAnnotation(CurrentBlock(), CHIRFB_ANNOTATION_MATCH_CASE_ID, UInt64(current.caseId))
@@ -1083,8 +1005,7 @@ extend Translator {
             let payloadTypes = EnumPatternPayloadTypes(current.ep)
             let start: Int64 = if (isWildcardPattern &&
                 current.ep.patterns[0].astKind != ASTKind.WILDCARD_PATTERN) { 0 } else { 1 }
-            var patternIdx = start
-            while (patternIdx < current.ep.patterns.size) {
+            for (patternIdx in start..current.ep.patterns.size) {
                 let elementTy = if (patternIdx < payloadTypes.size) {
                     payloadTypes[patternIdx]
                 } else {
@@ -1094,11 +1015,8 @@ extend Translator {
                     TranslateEnumPatternPayloadType(current.ep, elementTys.paramTys[patternIdx])
                 }
                 let enumValueTuple = CastEnumValueToConstructorTupleType(enumVal, current.ep)
-                let path = ArrayList<UInt64>()
-                path.add(UInt64(1 + patternIdx))
-                let elementVal = emit.CreateField(elementTy, enumValueTuple, path.toArray(), CurrentBlock())
+                let elementVal = emit.CreateField(elementTy, enumValueTuple, [UInt64(1 + patternIdx)], CurrentBlock())
                 queue.add((current.ep.patterns[patternIdx], elementVal))
-                patternIdx++
             }
             var newBlock = CreateBlock()
             while (!queue.isEmpty()) {
@@ -1124,14 +1042,10 @@ extend Translator {
             if (CurrentBlock() != trueBlock && (lastExpr == ARENA_INVALID_ID || !emit.body.IsTerminator(lastExpr))) {
                 emit.CreateGoTo(trueBlock, CurrentBlock())
             }
-            if (!blockBranchInfos.contains(current.caseId)) {
-                blockBranchInfos[current.caseId] = ArrayList<BlockId>()
-            }
-            blockBranchInfos.get(current.caseId).getOrThrow().add(trueBlock)
+            AddCaseBranch(blockBranchInfos, current.caseId, trueBlock)
             if (idx + 1 < infos.size) {
                 currentBlock = falseBlock
             }
-            idx++
         }
     }
 }

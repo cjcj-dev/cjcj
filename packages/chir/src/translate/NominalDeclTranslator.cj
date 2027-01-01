@@ -127,12 +127,10 @@ class NominalDeclTranslator {
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateAnnotation.cpp:70-80.
     public func TranslateAnnotationsArraySig(annotations: AstArrayLit, funcDef: FuncId): ArrayList<GlobalId> {
         let result = ArrayList<GlobalId>()
-        var index: Int64 = 0
-        for (child in annotations.children) {
+        for ((index, child) in annotations.children.iterator().enumerate()) {
             if (!(isComputingAnnos && child.TestAttr(AstAttribute.NO_REFLECT_INFO))) {
                 result.add(TranslateCustomAnnoInstanceSig(child, funcDef, index))
             }
-            index++
         }
         return result
     }
@@ -228,10 +226,8 @@ class NominalDeclTranslator {
         }
         SaveAnnotations(arena, arena.wireMetadata.funcs, funcDef, CreateAnnoFactoryFuncSig(annotatedDecl, parent))
         let offset: Int64 = if (params.size == Int64(types.ReadFunction(funcDef).defaultHelpers.len)) { 0 } else { 1 }
-        var index: Int64 = 0
-        while (index < params.size) {
-            driver.SaveParamAnnotations(funcDef, UInt32(index + offset), CreateAnnoFactoryFuncSig(params[index], parent))
-            index++
+        for ((index, param) in params.iterator().enumerate()) {
+            driver.SaveParamAnnotations(funcDef, UInt32(index + offset), CreateAnnoFactoryFuncSig(param, parent))
         }
     }
 

@@ -391,7 +391,7 @@ public class ArenaCFFIFuncWrapper {
                 pkg.EnsureGlobalUses(jobs: jobs)
                 funcUses = Some(pkg.funcUses)
             }
-            let uses = funcUses.getOrThrow().get(id) ?? ArrayList<(FuncId, ExprId)>()
+            let uses = funcUses.flatMap({ index => index.get(id) }) ?? ArrayList<(FuncId, ExprId)>()
             let allApply = uses.all({ use => IsDirectCall(bodies[use[0]], use[1], id) })
             if (local && !external && allApply) { continue }
             let isForeign = !local && (row.attrBits & ArenaAttr(Attribute.FOREIGN)) != 0
