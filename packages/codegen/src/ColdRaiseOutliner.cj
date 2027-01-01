@@ -527,23 +527,11 @@ private func IsManagedBasePointerType(ty: LLVMTypeRef): Bool {
     return ty.toUIntNative() == canonical.toUIntNative()
 }
 
-private func FindParamIndex(rawFunction: LLVMValueRef, value: LLVMValueRef): Int64 {
-    let count = unsafe { LLVMCountParams(rawFunction) }
-    var idx: UInt32 = 0u32
-    while (idx < count) {
-        if (unsafe { LLVMGetParam(rawFunction, idx) }.toUIntNative() == value.toUIntNative()) {
-            return Int64(idx)
-        }
-        idx++
-    }
-    return -1
-}
-
-private func IsRecordMutThisParam(rawFunction: LLVMValueRef, paramIdx: Int64): Bool {
+private func IsRecordMutThisParam(rawFunction: LLVMValueRef, paramIdx: UInt32): Bool {
     if (!HasAttributeAtIndex(rawFunction, UInt32.Max, STRUCT_MUT_FUNC_ATTR)) {
         return false
     }
-    let thisIdx: Int64 = if (HasAttributeAtIndex(rawFunction, 1u32, "sret")) { 1 } else { 0 }
+    let thisIdx: UInt32 = if (HasAttributeAtIndex(rawFunction, 1u32, "sret")) { 1 } else { 0 }
     return paramIdx == thisIdx
 }
 
@@ -582,11 +570,8 @@ private func IsTransferableLiveIn(cgCtx: CGContext, rawFunction: LLVMValueRef, v
         if (!isArgument) {
             return false
         }
-        let paramIdx = FindParamIndex(rawFunction, value)
-        if (paramIdx < 0) {
-            return false
-        }
-        let attrIdx = UInt32(paramIdx) + 1u32
+        let paramIdx = FindParamIndex(rawFunction, value) ?? return false
+        let attrIdx = paramIdx + 1u32
         return !HasAttributeAtIndex(rawFunction, attrIdx, "sret") &&
             !HasAttributeAtIndex(rawFunction, attrIdx, "byval")
     }
@@ -600,8 +585,8 @@ private func IsTransferableLiveIn(cgCtx: CGContext, rawFunction: LLVMValueRef, v
         return false
     }
     if (isArgument) {
-        let paramIdx = FindParamIndex(rawFunction, value)
-        return paramIdx >= 0 && !IsRecordMutThisParam(rawFunction, paramIdx)
+        let paramIdx = FindParamIndex(rawFunction, value) ?? return false
+        return !IsRecordMutThisParam(rawFunction, paramIdx)
     }
     // Loads and calls produce base references; GEP/cast results may be derived.
     let opcode = unsafe { LLVMGetInstructionOpcode(value) }
@@ -993,7 +978,8 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
             continue
         }
         // IsTransferableLiveIn already checked that this is a parent parameter.
-        let parentParamIdx = UInt32(FindParamIndex(rawFunction, liveIn))
+        let parentParamIdx = FindParamIndex(rawFunction, liveIn) ??
+            throw IllegalStateException("outlined argument is not a parent parameter")
         let parentAttrIdx = parentParamIdx + 1u32
         if (let Some(layoutTy) <- GetCJParamLayout(rawFunction, parentParamIdx)) {
             SetCJParamLayout(helper, UInt32(i), layoutTy)

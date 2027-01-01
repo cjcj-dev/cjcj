@@ -40,14 +40,12 @@ extend IRBuilder2 {
         if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
             CJC_ASSERT(unsafe { LLVMIsOpaqueStruct(aggregateType) } == 0)
             let fieldCount = unsafe { LLVMCountStructElementTypes(aggregateType) }
-            var index = 0u32
-            while (index < fieldCount) {
+            for (index in 0u32..fieldCount) {
                 let fieldType = unsafe { LLVMStructGetTypeAtIndex(aggregateType, index) }
                 let sourceField = CreateStructGEP(aggregateType, source, index, name: "typed.copy.src.field")
                 let destinationField = CreateStructGEP(
                     aggregateType, destination, index, name: "typed.copy.dst.field")
                 CopyAggregateTyped(fieldType, sourceField, destinationField, owner: owner, fresh: fresh)
-                index++
             }
             return
         }
@@ -179,17 +177,12 @@ extend IRBuilder2 {
             }
             let count = unsafe { LLVMCountStructElementTypes(ty) }
             var total = 0i64
-            var idx = 0u32
-            while (idx < count) {
+            for (idx in 0u32..count) {
                 let fieldTy = unsafe { LLVMStructGetTypeAtIndex(ty, idx) }
-                if (cgMod.GetTypeSize(fieldTy) != 0u64) {
-                    let sub = CountPureScalarStructLeaves(fieldTy, depth + 1) ?? return None
-                    total += sub
-                    if (total > 8) {
-                        return None
-                    }
-                }
-                idx++
+                if (cgMod.GetTypeSize(fieldTy) == 0u64) { continue }
+                let sub = CountPureScalarStructLeaves(fieldTy, depth + 1) ?? return None
+                total += sub
+                if (total > 8) { return None }
             }
             return Some(total)
         }
@@ -226,15 +219,13 @@ extend IRBuilder2 {
             }
             if (!unsafe { LLVMIsAGetElementPtrInst(current) }.isNull()) {
                 let numOps = UInt32(unsafe { LLVMGetNumOperands(current) })
-                var idx = 1u32
-                while (idx < numOps) {
+                for (idx in 1u32..numOps) {
                     let op = unsafe { LLVMGetOperand(current, idx) }
                     if (unsafe { LLVMSelfhostIsConstantInt(op) } == 0 ||
                         unsafe { LLVMConstIntGetZExtValue(op) } != 0u64) {
                         zeroOffset = false
                         break
                     }
-                    idx++
                 }
                 current = unsafe { LLVMGetOperand(current, 0u32) }
                 steps++
@@ -293,19 +284,7 @@ extend IRBuilder2 {
             return Some(false)
         }
         if (!unsafe { LLVMIsAArgument(root) }.isNull()) {
-            let paramCount = unsafe { LLVMCountParams(currentFunction) }
-            var paramIdx = 0u32
-            var found = false
-            while (paramIdx < paramCount) {
-                if (unsafe { LLVMGetParam(currentFunction, paramIdx) }.toUIntNative() == root.toUIntNative()) {
-                    found = true
-                    break
-                }
-                paramIdx++
-            }
-            if (!found) {
-                return None
-            }
+            let paramIdx = FindParamIndex(currentFunction, root) ?? return None
             let sretTy = GetTypeAttributeValueAtIndex(currentFunction, paramIdx + 1u32, "sret")
             let byvalTy = GetTypeAttributeValueAtIndex(currentFunction, paramIdx + 1u32, "byval")
             let paramLayout = sretTy ?? byvalTy ?? GetCJParamLayout(currentFunction, paramIdx) ?? return None
@@ -326,15 +305,13 @@ extend IRBuilder2 {
         let kind = unsafe { LLVMGetTypeKind(ty) }
         if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
             let count = unsafe { LLVMCountStructElementTypes(ty) }
-            var idx = 0u32
-            while (idx < count) {
+            for (idx in 0u32..count) {
                 let fieldTy = unsafe { LLVMStructGetTypeAtIndex(ty, idx) }
                 if (cgMod.GetTypeSize(fieldTy) != 0u64) {
                     let srcField = CreateStructGEP(ty, srcPtr, idx, name: "noref.subcopy.src")
                     let dstField = CreateStructGEP(ty, dstPtr, idx, name: "noref.subcopy.dst")
                     CollectScalarLeafLoads(fieldTy, srcField, dstField, pendingStores)
                 }
-                idx++
             }
             return
         }

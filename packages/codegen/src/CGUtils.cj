@@ -25,6 +25,15 @@ public func GetCodeGenGlobalName(value: ArenaSymbol): String {
     return value.GetIdentifierWithoutPrefix()
 }
 
+// LLVM parameter indices are zero-based; attribute indices start at one.
+func FindParamIndex(fn: LLVMValueRef, value: LLVMValueRef): Option<UInt32> {
+    let count = unsafe { LLVMCountParams(fn) }
+    for (idx in 0u32..count) {
+        if (unsafe { LLVMGetParam(fn, idx) }.toUIntNative() == value.toUIntNative()) { return Some(idx) }
+    }
+    None
+}
+
 // Mirrors CodeGen/Utils/CGUtils.cpp:510-522.
 public func GenDumpPath(output: String, pkgName: String, subName: String,
     srcFileName: String, suffix: String): String {
@@ -44,10 +53,8 @@ public func GetInstAbstractMethodTypes(interfaceTy: ArenaTypeRef,
     let paramArgs = interfaceTy.GetClassDef().GetGenericTypeParams()
     let instMap = HashMap<ChirTypeId, ChirTypeId>()
     CJC_ASSERT(typeArgs.size == paramArgs.size)
-    var idx: Int64 = 0
-    while (idx < typeArgs.size) {
-        instMap[paramArgs[idx].id] = typeArgs[idx].id
-        idx++
+    for ((idx, arg) in typeArgs.enumerate()) {
+        instMap[paramArgs[idx].id] = arg.id
     }
     for (method in interfaceTy.GetClassDef().GetMethods()) {
         let instFuncType = (SubstituteArenaType(method.GetType().getOrThrow(), instMap, builder).AsFuncType()).
@@ -163,10 +170,8 @@ public func SetStructTypeBody(structType: LLVMTypeRef, body: ArrayList<LLVMTypeR
         return
     }
     try (bodyPtr = LibC.malloc<LLVMTypeRef>(count: body.size).asResource()) {
-        var idx: Int64 = 0
-        while (idx < body.size) {
-            unsafe { (bodyPtr.value + idx).write(body[idx]) }
-            idx++
+        for ((idx, ty) in body.enumerate()) {
+            unsafe { (bodyPtr.value + idx).write(ty) }
         }
         unsafe { LLVMSelfhostSetStructBodyForCJ(structType, bodyPtr.value, UInt32(body.size), if (packed) { 1 } else { 0 }) }
     }
@@ -427,13 +432,10 @@ private func GetGenericArgsFromCHIRTypeHelper(chirTy: ArenaTypeRef, path: ArrayL
     if (let Some(genericType) <- (baseType.AsGenericType())) {
         result.add(GenericTypeAndPath(genericType, path))
     }
-    let args = baseType.GetTypeArgs()
-    var index: Int64 = 0
-    while (index < args.size) {
+    for ((index, arg) in baseType.GetTypeArgs().enumerate()) {
         let newPath = path.clone()
         newPath.add(index)
-        GetGenericArgsFromCHIRTypeHelper(args[index], newPath, result)
-        index++
+        GetGenericArgsFromCHIRTypeHelper(arg, newPath, result)
     }
 }
 

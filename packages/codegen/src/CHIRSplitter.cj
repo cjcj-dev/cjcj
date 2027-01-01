@@ -207,19 +207,18 @@ public class CHIRSplitter {
             splitNum = 1
         }
         index = 0
-        let packages = ArrayList<SubCHIRPackage>()
-        var idx: Int64 = 0
-        while (idx < splitNum) {
-            let subPackage = SubCHIRPackage(splitNum, index: idx)
-            packages.add(subPackage)
-            idx++
-        }
+        let packages = ArrayList<SubCHIRPackage>(splitNum, { idx => SubCHIRPackage(splitNum, index: idx) })
         SplitCHIRFuncs(packages, functions.defined)
         SplitForeigns(packages, functions.foreigns)
         AddSourceImports(packages)
-        SplitCHIRClasses(packages)
-        SplitCHIREnums(packages)
-        SplitCHIRStructs(packages)
+        if (!packages.isEmpty()) {
+            let decls = cgPkgCtx.GetDeclarations()
+            let cache = subCHIRPackagesCache
+            SplitCustomDefs(packages, decls.GetClasses(), cache.classesCache)
+            SplitCustomDefs(packages, decls.GetEnums(), cache.enumsCache)
+            SplitCustomDefs(packages, decls.GetImportedEnums(), cache.enumsCache)
+            SplitCustomDefs(packages, decls.GetStructs(), cache.structsCache)
+        }
         SplitCHIRExtends(packages)
         SplitCHIRGlobalVars(packages)
         SplitCHIRImportedCFuncs(packages, functions.importedC)
@@ -242,7 +241,7 @@ public class CHIRSplitter {
                 } else if (a.chirFuncs.isEmpty() != b.chirFuncs.isEmpty()) { b.chirFuncs.size.compare(a.chirFuncs.size) }
                 else { a.subCHIRPackageIdx.compare(b.subCHIRPackageIdx) }
             })
-            for (i in 0..packages.size) { packages[i].subCHIRPackageIdx = i }
+            for ((i, part) in packages.enumerate()) { part.subCHIRPackageIdx = i }
         }
         return packages
     }
@@ -280,11 +279,7 @@ public class CHIRSplitter {
         if (!options.adaptiveOptimizedAPC && !options.adaptiveUnoptimizedAPC) {
             return 1
         }
-        let availJobs = if (options.jobs.hasValue && options.jobs.value > 0u64) {
-            Int64(options.jobs.value)
-        } else {
-            1
-        }
+        let availJobs = Int64(options.jobs.ToOption() ?? 1u64)
         if (availJobs <= 1) {
             return 1
         }
@@ -362,12 +357,7 @@ public class CHIRSplitter {
         if (!options.adaptiveOptimizedAPC && !options.adaptiveUnoptimizedAPC) {
             return 1
         }
-        let availJobs = if (options.jobs.hasValue && options.jobs.value > 0u64) {
-            Int64(options.jobs.value)
-        } else {
-            1
-        }
-        if (availJobs <= 1) {
+        if (Int64(options.jobs.ToOption() ?? 1u64) <= 1) {
             return 1
         }
         var bodyCount: Int64 = 0
@@ -408,27 +398,21 @@ public class CHIRSplitter {
             let computeWeighted = options.adaptiveOptimizedAPC && bodyFuncCount >= SMALL_PACKAGE_BODY_LIMIT
             for (info in definedFuncs) {
                 totalExprs += info.exprNum
-                if (info.exprNum > maxFuncExprs) {
-                    maxFuncExprs = info.exprNum
-                }
+                maxFuncExprs = SplitMax(maxFuncExprs, info.exprNum)
                 if (computeWeighted) {
                     let wops = BodyBackendCost(info.body, info.exprNum)
                     totalWeightedOps += wops
-                    if (wops > maxWeightedOps) { maxWeightedOps = wops }
+                    maxWeightedOps = SplitMax(maxWeightedOps, wops)
                 }
             }
             CHIRSplitter.ComputeAdaptiveSplitNumFromStats(options, bodyFuncCount, totalExprs, maxFuncExprs,
                 restWeightedOps: totalWeightedOps - maxWeightedOps)
         } else if (options.adaptiveIncrementalAPC) {
             CHIRSplitter.ComputeIncrementalMicroCGUNum(options, bodyFuncCount)
-        } else if (options.aggressiveParallelCompile.hasValue) {
-            Int64(options.aggressiveParallelCompile.value)
         } else {
-            1
+            Int64(options.aggressiveParallelCompile.ToOption() ?? 1u64)
         }
-        if (splitNum > bodyFuncCount) {
-            splitNum = bodyFuncCount
-        }
+        splitNum = SplitMin(splitNum, bodyFuncCount)
     }
 
     private func NextRoundRobinIndex(packages: ArrayList<SubCHIRPackage>): Int64 {
@@ -439,14 +423,12 @@ public class CHIRSplitter {
 
     private func FindLightestPackage(packages: ArrayList<SubCHIRPackage>): Int64 {
         var best: Int64 = 0
-        var idx: Int64 = 1
-        while (idx < packages.size) {
+        for (idx in 1..packages.size) {
             if (packages[idx].backendCost < packages[best].backendCost ||
                 (packages[idx].backendCost == packages[best].backendCost &&
                 packages[idx].subCHIRPackageIdx < packages[best].subCHIRPackageIdx)) {
                 best = idx
             }
-            idx++
         }
         return best
     }
@@ -458,19 +440,23 @@ public class CHIRSplitter {
         part.ChargeBody(count, cost, imported: imported)
     }
 
-    private func FindIdxInCache(key: String): Int64 {
-        if (subCHIRPackagesCache.classesCache.contains(key)) {
-            return subCHIRPackagesCache.classesCache[key]
+    private func SplitCustomDefs(packages: ArrayList<SubCHIRPackage>, defs: ArrayList<ArenaDefinition>,
+        owners: HashMap<String, Int64>): Unit {
+        let cache = subCHIRPackagesCache
+        let incremental = cgPkgCtx.GetGlobalOptions().enIncrementalCompilation
+        for (def in defs) {
+            let owner = if (incremental) {
+                // Reuse the same partition even when a declaration changes kind.
+                let key = def.GetPackageName() + ":" + def.GetSrcCodeIdentifier()
+                let idx = cache.classesCache.get(key) ?? cache.structsCache.get(key) ??
+                    cache.enumsCache.get(key) ?? NextRoundRobinIndex(packages)
+                if (!owners.contains(key)) { owners[key] = idx }
+                idx
+            } else {
+                NextRoundRobinIndex(packages)
+            }
+            let _ = packages[owner].AddCustomDef(def)
         }
-        if (subCHIRPackagesCache.structsCache.contains(key)) {
-            return subCHIRPackagesCache.structsCache[key]
-        }
-        if (subCHIRPackagesCache.enumsCache.contains(key)) {
-            return subCHIRPackagesCache.enumsCache[key]
-        }
-        let idx = index % splitNum
-        index++
-        return idx
     }
 
     private func SplitCHIRFuncs(packages: ArrayList<SubCHIRPackage>, definedFuncs: ArrayList<DefinedFuncInfo>): Unit {
@@ -481,32 +467,31 @@ public class CHIRSplitter {
         let packageInitFunc = chirPkg.GetPackageInitFunc()
         let literalInitFunc = chirPkg.GetPackageLiteralInitFunc()
         let toAnyFuncs = ArrayList<ArenaFunction>()
+        let useGraph = packages.size > 1 && !cgPkgCtx.IsIncrementEnabled()
         let normalFuncs = ArrayList<FunctionSplitItem>()
-        let normalBodies = ArrayList<ChirFuncArena>()
+        let nodes = ArrayList<SplitGraphNode>()
         for (info in definedFuncs) {
             let fn = info.fn
             let count = info.exprNum
             if (chirPkg.GetName() == REFLECT_PACKAGE_NAME && fn.GetSrcCodeIdentifier() == "toAny") {
                 toAnyFuncs.add(fn)
-            } else if (!SameFunction(fn, packageInitFunc) && !SameFunction(fn, literalInitFunc)) {
+            } else if (SameFunction(fn, packageInitFunc) || SameFunction(fn, literalInitFunc)) {
+                continue
+            } else if (useGraph) {
+                nodes.add(SplitGraphNode(count, fn, info.body, cgPkgCtx))
+            } else {
                 let item = FunctionSplitItem(count, fn)
-                if (packages.size > 1 && cgPkgCtx.IsIncrementEnabled()) {
+                if (packages.size > 1) {
                     item.backendCost = BodyBackendCost(info.body, count)
                 }
                 normalFuncs.add(item)
-                normalBodies.add(info.body)
             }
         }
         SplitSpecialFuncs(packages, packageInitFunc, literalInitFunc, toAnyFuncs)
-        if (packages.size > 1 && !cgPkgCtx.IsIncrementEnabled()) {
-            let nodes = ArrayList<SplitGraphNode>(normalFuncs.size)
-            for (i in 0..normalFuncs.size) {
-                let item = normalFuncs[i]
-                nodes.add(SplitGraphNode(item.exprNum, item.fn, normalBodies[i], cgPkgCtx))
-            }
+        if (useGraph) {
             sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
-            let graph = SplitCallGraph(nodes, cgPkgCtx.arenaDeclarations, cgPkgCtx.GetGlobalOptions())
             let options = cgPkgCtx.GetGlobalOptions()
+            let graph = SplitCallGraph(nodes, cgPkgCtx.arenaDeclarations, options)
             let importsEnabled = MayImport(options)
             let adaptive = !options.enIncrementalCompilation && (options.adaptiveOptimizedAPC || options.adaptiveUnoptimizedAPC)
             let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled, adaptive)
@@ -526,25 +511,17 @@ public class CHIRSplitter {
     }
 
     private func SameFunction(fn: ArenaFunction, other: Option<ArenaFunction>): Bool {
-        if (let Some(otherFn) <- other) {
-            return fn.GetIdentifier() == otherFn.GetIdentifier()
-        }
-        return false
+        let otherFn = other ?? return false
+        fn.GetIdentifier() == otherFn.GetIdentifier()
     }
 
     private func SplitSpecialFuncs(packages: ArrayList<SubCHIRPackage>, packageInitFunc: Option<ArenaFunction>,
         literalInitFunc: Option<ArenaFunction>, toAnyFuncs: ArrayList<ArenaFunction>): Unit {
         if (let Some(initFn) <- packageInitFunc) {
             let initName = initFn.GetIdentifierWithoutPrefix()
-            let targetIndex = if (subCHIRPackagesCache.funcsCache.contains(initName)) {
-                subCHIRPackagesCache.funcsCache[initName]
-            } else {
-                FindLightestPackage(packages)
-            }
+            let targetIndex = subCHIRPackagesCache.funcsCache.get(initName) ?? FindLightestPackage(packages)
             packages[targetIndex].mainModule = true
-            if (!subCHIRPackagesCache.funcsCache.contains(initName)) {
-                subCHIRPackagesCache.funcsCache[initName] = targetIndex
-            }
+            subCHIRPackagesCache.funcsCache[initName] = targetIndex
             if (HasExecutableBody(initFn, cgPkgCtx.arenaDeclarations.pkg) && packages[targetIndex].AddFunction(initFn)) {
                 ChargeFunction(packages[targetIndex], initFn)
             }
@@ -575,30 +552,16 @@ public class CHIRSplitter {
     private func SplitNormalFuncs(packages: ArrayList<SubCHIRPackage>,
         normalFuncs: ArrayList<FunctionSplitItem>): Unit {
         sort(normalFuncs, by: { left: FunctionSplitItem, right: FunctionSplitItem =>
-            if (left.backendCost < right.backendCost) {
-                Ordering.LT
-            } else if (left.backendCost > right.backendCost) {
-                Ordering.GT
-            } else {
-                Ordering.EQ
-            }
+            left.backendCost.compare(right.backendCost)
         }, stable: true)
-        var idx = normalFuncs.size - 1
-        while (idx >= 0) {
+        for (idx in normalFuncs.size - 1..=0 : -1) {
             let item = normalFuncs[idx]
             let name = item.fn.GetIdentifierWithoutPrefix()
-            let targetIndex = if (subCHIRPackagesCache.funcsCache.contains(name)) {
-                subCHIRPackagesCache.funcsCache[name]
-            } else {
-                FindLightestPackage(packages)
-            }
+            let targetIndex = subCHIRPackagesCache.funcsCache.get(name) ?? FindLightestPackage(packages)
             if (packages[targetIndex].AddFunction(item.fn)) {
                 packages[targetIndex].ChargeBody(item.exprNum, item.backendCost)
             }
-            if (!subCHIRPackagesCache.funcsCache.contains(name)) {
-                subCHIRPackagesCache.funcsCache[name] = targetIndex
-            }
-            idx--
+            subCHIRPackagesCache.funcsCache[name] = targetIndex
         }
     }
 
@@ -606,17 +569,11 @@ public class CHIRSplitter {
         if (packages.isEmpty()) { return }
         for (fn in foreigns) {
             let name = fn.GetIdentifierWithoutPrefix()
-            let targetIndex = if (subCHIRPackagesCache.foreignsCache.contains(name)) {
-                subCHIRPackagesCache.foreignsCache[name]
-            } else {
-                FindLightestPackage(packages)
-            }
+            let targetIndex = subCHIRPackagesCache.foreignsCache.get(name) ?? FindLightestPackage(packages)
             if (packages[targetIndex].AddForeign(fn)) {
                 packages[targetIndex].ChargeBody(1, 1)
             }
-            if (!subCHIRPackagesCache.foreignsCache.contains(name)) {
-                subCHIRPackagesCache.foreignsCache[name] = targetIndex
-            }
+            subCHIRPackagesCache.foreignsCache[name] = targetIndex
         }
     }
 
@@ -625,8 +582,8 @@ public class CHIRSplitter {
             return
         }
         var mainIdx: Int64 = 0
-        for (i in 0..packages.size) {
-            if (packages[i].mainModule) {
+        for ((i, part) in packages.enumerate()) {
+            if (part.mainModule) {
                 mainIdx = i
                 break
             }
@@ -647,83 +604,11 @@ public class CHIRSplitter {
                 // The initializer is the only user of an annotation target. Keep both internal
                 // to its partition so the ELF linker never sees '@' as a version delimiter.
                 owner
-            } else if (subCHIRPackagesCache.gvsCache.contains(name)) {
-                subCHIRPackagesCache.gvsCache[name]
             } else {
-                NextRoundRobinIndex(packages)
+                subCHIRPackagesCache.gvsCache.get(name) ?? NextRoundRobinIndex(packages)
             }
             let _ = packages[targetIndex].AddGlobalVar(globalVar)
             subCHIRPackagesCache.gvsCache[name] = targetIndex
-        }
-    }
-
-    private func SplitCHIRClasses(packages: ArrayList<SubCHIRPackage>): Unit {
-        if (packages.isEmpty()) {
-            return
-        }
-        for (customDef in cgPkgCtx.GetDeclarations().GetClasses()) {
-            var targetIndex: Int64 = 0
-            if (cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
-                let key = customDef.GetPackageName() + ":" + customDef.GetSrcCodeIdentifier()
-                targetIndex = FindIdxInCache(key)
-                if (!subCHIRPackagesCache.classesCache.contains(key)) {
-                    subCHIRPackagesCache.classesCache[key] = targetIndex
-                }
-            } else {
-                targetIndex = NextRoundRobinIndex(packages)
-            }
-            let _ = packages[targetIndex].AddCustomDef(customDef)
-        }
-    }
-
-    private func SplitCHIREnums(packages: ArrayList<SubCHIRPackage>): Unit {
-        if (packages.isEmpty()) {
-            return
-        }
-        for (customDef in cgPkgCtx.GetDeclarations().GetEnums()) {
-            var targetIndex: Int64 = 0
-            if (cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
-                let key = customDef.GetPackageName() + ":" + customDef.GetSrcCodeIdentifier()
-                targetIndex = FindIdxInCache(key)
-                if (!subCHIRPackagesCache.enumsCache.contains(key)) {
-                    subCHIRPackagesCache.enumsCache[key] = targetIndex
-                }
-            } else {
-                targetIndex = NextRoundRobinIndex(packages)
-            }
-            let _ = packages[targetIndex].AddCustomDef(customDef)
-        }
-        for (customDef in cgPkgCtx.GetDeclarations().GetImportedEnums()) {
-            var targetIndex: Int64 = 0
-            if (cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
-                let key = customDef.GetPackageName() + ":" + customDef.GetSrcCodeIdentifier()
-                targetIndex = FindIdxInCache(key)
-                if (!subCHIRPackagesCache.enumsCache.contains(key)) {
-                    subCHIRPackagesCache.enumsCache[key] = targetIndex
-                }
-            } else {
-                targetIndex = NextRoundRobinIndex(packages)
-            }
-            let _ = packages[targetIndex].AddCustomDef(customDef)
-        }
-    }
-
-    private func SplitCHIRStructs(packages: ArrayList<SubCHIRPackage>): Unit {
-        if (packages.isEmpty()) {
-            return
-        }
-        for (customDef in cgPkgCtx.GetDeclarations().GetStructs()) {
-            var targetIndex: Int64 = 0
-            if (cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
-                let key = customDef.GetPackageName() + ":" + customDef.GetSrcCodeIdentifier()
-                targetIndex = FindIdxInCache(key)
-                if (!subCHIRPackagesCache.structsCache.contains(key)) {
-                    subCHIRPackagesCache.structsCache[key] = targetIndex
-                }
-            } else {
-                targetIndex = NextRoundRobinIndex(packages)
-            }
-            let _ = packages[targetIndex].AddCustomDef(customDef)
         }
     }
 
@@ -733,15 +618,9 @@ public class CHIRSplitter {
         }
         for (customDef in cgPkgCtx.GetDeclarations().GetExtends()) {
             let key = customDef.GetIdentifierWithoutPrefix()
-            let targetIndex = if (subCHIRPackagesCache.extendDefCache.contains(key)) {
-                subCHIRPackagesCache.extendDefCache[key]
-            } else {
-                NextRoundRobinIndex(packages)
-            }
+            let targetIndex = subCHIRPackagesCache.extendDefCache.get(key) ?? NextRoundRobinIndex(packages)
             let _ = packages[targetIndex].AddCustomDef(customDef)
-            if (!subCHIRPackagesCache.extendDefCache.contains(key)) {
-                subCHIRPackagesCache.extendDefCache[key] = targetIndex
-            }
+            subCHIRPackagesCache.extendDefCache[key] = targetIndex
         }
     }
 
@@ -749,15 +628,9 @@ public class CHIRSplitter {
         if (packages.isEmpty()) { return }
         for (fn in importedC) {
             let name = fn.GetIdentifierWithoutPrefix()
-            let targetIndex = if (subCHIRPackagesCache.importedCFuncsCache.contains(name)) {
-                subCHIRPackagesCache.importedCFuncsCache[name]
-            } else {
-                NextRoundRobinIndex(packages)
-            }
+            let targetIndex = subCHIRPackagesCache.importedCFuncsCache.get(name) ?? NextRoundRobinIndex(packages)
             let _ = packages[targetIndex].AddImportedCFunc(fn)
-            if (!subCHIRPackagesCache.importedCFuncsCache.contains(name)) {
-                subCHIRPackagesCache.importedCFuncsCache[name] = targetIndex
-            }
+            subCHIRPackagesCache.importedCFuncsCache[name] = targetIndex
         }
     }
 
@@ -776,16 +649,14 @@ public class CHIRSplitter {
         let path = CachePath()
         if (!FileUtil.FileExist(path)) { return }
         let cache = SplitCacheFile.Read(path) ?? throw IllegalStateException("Invalid codegen split cache: " + path)
-        let tables = CacheSections()
-        for (i in 0..tables.size) { tables[i].add(all: cache.sections[i]) }
+        for ((i, table) in CacheSections().enumerate()) { table.add(all: cache.sections[i]) }
         subCHIRPackagesCache.splitNum = cache.splitNum
     }
 
     private func SaveSubCHIRPackagesInfo(): Unit {
         let options = cgPkgCtx.GetGlobalOptions()
         if (!options.enIncrementalCompilation) { return }
-        let apc = options.aggressiveParallelCompileSplitNum
-        let cache = SplitCacheFile(splitNum, if (apc.hasValue) { Some(apc.value) } else { None },
+        let cache = SplitCacheFile(splitNum, options.aggressiveParallelCompileSplitNum.ToOption(),
             sections: CacheSections())
         let path = CachePath()
         let dir = FileUtil.GetDirPath(path)
@@ -816,13 +687,9 @@ public class CHIRSplitter {
                 if (customDef.IsExtend() || !customDef.IsGenericDef()) {
                     continue
                 }
-                if (let Some(customTy) <- customDef.GetType()) {
-                    let typeTemplateName = ArenaCGType.GetNameOfTypeTemplateGV(customTy)
-                    if (!seen.contains(typeTemplateName)) {
-                        seen.add(typeTemplateName)
-                        subPackage.AddOwnedTypeTemplateName(typeTemplateName)
-                    }
-                }
+                let customTy = customDef.GetType() ?? continue
+                let name = ArenaCGType.GetNameOfTypeTemplateGV(customTy)
+                if (seen.add(name)) { subPackage.AddOwnedTypeTemplateName(name) }
             }
         }
     }

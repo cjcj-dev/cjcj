@@ -60,12 +60,7 @@ public class SubCHIRPackage {
         if (ownedCustomDefNames.size == chirCustomDefs.size) {
             return ownedCustomDefNames.contains(name)
         }
-        for (ownedDef in chirCustomDefs) {
-            if (ownedDef.GetIdentifierWithoutPrefix() == name) {
-                return true
-            }
-        }
-        return false
+        chirCustomDefs.any { def => def.GetIdentifierWithoutPrefix() == name }
     }
 
     public func OwnsGlobalVar(globalVar: ArenaGlobal): Bool {
@@ -73,20 +68,12 @@ public class SubCHIRPackage {
         if (ownedGlobalVarNames.size == chirGVs.size) {
             return ownedGlobalVarNames.contains(name)
         }
-        for (ownedGV in chirGVs) {
-            if (ownedGV.GetIdentifierWithoutPrefix() == name) {
-                return true
-            }
-        }
-        return false
+        chirGVs.any { gv => gv.GetIdentifierWithoutPrefix() == name }
     }
 
     public func AddGlobalVar(globalVar: ArenaGlobal): Bool {
         let name = globalVar.GetIdentifierWithoutPrefix()
-        if (ownedGlobalVarNames.contains(name)) {
-            return false
-        }
-        ownedGlobalVarNames.add(name)
+        if (!ownedGlobalVarNames.add(name)) { return false }
         chirGVs.add(globalVar)
         backendCost += 4
         return true
@@ -94,10 +81,7 @@ public class SubCHIRPackage {
 
     public func AddCustomDef(def: ArenaDefinition): Bool {
         let name = def.GetIdentifierWithoutPrefix()
-        if (ownedCustomDefNames.contains(name)) {
-            return false
-        }
-        ownedCustomDefNames.add(name)
+        if (!ownedCustomDefNames.add(name)) { return false }
         chirCustomDefs.add(def)
         // TypeInfo layout, field lists, method metadata and generic callbacks.
         let row = def.row
@@ -111,12 +95,7 @@ public class SubCHIRPackage {
         if (ownedFuncNames.size == chirFuncs.size) {
             return ownedFuncNames.contains(name)
         }
-        for (ownedFn in chirFuncs) {
-            if (ownedFn.GetIdentifierWithoutPrefix() == name) {
-                return true
-            }
-        }
-        return false
+        chirFuncs.any { owned => owned.GetIdentifierWithoutPrefix() == name }
     }
 
     public func AddFunction(fn: ArenaFunction): Bool {
@@ -124,11 +103,7 @@ public class SubCHIRPackage {
     }
 
     private func AddFunctionTo(functions: ArrayList<ArenaFunction>, names: HashSet<String>, fn: ArenaFunction): Bool {
-        let name = fn.GetIdentifierWithoutPrefix()
-        if (names.contains(name)) {
-            return false
-        }
-        names.add(name)
+        if (!names.add(fn.GetIdentifierWithoutPrefix())) { return false }
         functions.add(fn)
         return true
     }
@@ -226,21 +201,11 @@ internal func IsColdOrGlueCHIRFunc(decls: ArenaCGDeclarations, fn: ArenaFunction
 }
 
 internal func ClassifySubCHIRPackageOptTier(decls: ArenaCGDeclarations, subPkg: SubCHIRPackage): CGUOptTier {
-    if (subPkg.chirFuncs.isEmpty()) {
-        return CGUOptTier.MetadataOnly
-    }
     var allInitOnly = true
-    var allColdOrGlue = true
     for (fn in subPkg.chirFuncs) {
-        if (!IsInitOnlyCHIRFunc(decls, fn)) {
-            allInitOnly = false
-        }
-        if (!IsColdOrGlueCHIRFunc(decls, fn)) {
-            allColdOrGlue = false
-            break
-        }
+        if (IsInitOnlyCHIRFunc(decls, fn)) { continue }
+        if (!IsColdOrGlueCHIRFunc(decls, fn)) { return CGUOptTier.Hot }
+        allInitOnly = false
     }
-    if (allInitOnly) { return CGUOptTier.MetadataOnly }
-    if (allColdOrGlue) { return CGUOptTier.ColdGlue }
-    return CGUOptTier.Hot
+    if (allInitOnly) { CGUOptTier.MetadataOnly } else { CGUOptTier.ColdGlue }
 }

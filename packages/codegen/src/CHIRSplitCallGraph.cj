@@ -184,8 +184,8 @@ private func ComputeLoopBlockIds<T>(entry: T, key: (T) -> Int64, successors: (T)
     return hot
 }
 
-func SplitMin(a: Int64, b: Int64): Int64 { return if (a < b) { a } else { b } }
-func SplitMax(a: Int64, b: Int64): Int64 { return if (a > b) { a } else { b } }
+func SplitMin(a: Int64, b: Int64): Int64 { if (a < b) { a } else { b } }
+func SplitMax(a: Int64, b: Int64): Int64 { if (a > b) { a } else { b } }
 
 private let LOOP_CALL_WEIGHT: Int64 = 8
 private let BASE_CALL_WEIGHT: Int64 = 1
@@ -207,8 +207,7 @@ class SplitCallGraph {
         symbols = HashMap<StrId, Int64>(items.size)
         // A locally emitted specialization can retain the source package
         // name of its generic declaration.
-        for (i in 0..items.size) {
-            let item = items[i]
+        for ((i, item) in items.enumerate()) {
             ids[item.body.FunctionId()] = i
             if (item.symbol != ARENA_INVALID_ID) {
                 // An explicit arena ID can still distinguish duplicate definitions.
@@ -217,24 +216,23 @@ class SplitCallGraph {
         }
         let jobs = Int64(options.GetJobs())
         if (items.size < 64 || jobs <= 1 || options.disableCodegenConcurrency || options.codegenDebugMode) {
-            for (i in 0..items.size) {
-                ScanArena(i, items[i].body, declarations)
+            for ((i, item) in items.enumerate()) {
+                ScanArena(i, item.body, declarations)
             }
         } else {
             ScanArenasParallel(declarations, jobs)
         }
         var largest: Int64 = 0
-        for (i in 0..items.size) {
+        for ((i, item) in items.enumerate()) {
             // CFG processing and register allocation make large, branchy bodies
             // disproportionately expensive at -O2. Weight the indivisible work
             // before clustering, keeping raw counts for inline import budgets.
             if (options.adaptiveOptimizedAPC) {
-                let item = items[i]
                 let blocks = Int64(item.body.ReadGroup(item.body.RootGroup()).blockLen)
                 item.backendCost += 3 * SplitMax(0, blocks - 1) +
                     SplitMax(0, item.exprNum - 256) + SplitMax(0, item.exprNum - 1024)
             }
-            sizes[i] = items[i].backendCost
+            sizes[i] = item.backendCost
             rest += sizes[i]
             largest = SplitMax(largest, sizes[i])
         }
@@ -265,10 +263,8 @@ class SplitCallGraph {
         let chunkSize = (count + targetChunks - 1) / targetChunks
         let queue = TaskQueue(width)
         let results = ArrayList<TaskResult<Unit>>()
-        var start: Int64 = 0
-        while (start < count) {
-            let chunkStart = start
-            let chunkEnd = SplitMin(start + chunkSize, count)
+        for (chunkStart in 0..count : chunkSize) {
+            let chunkEnd = SplitMin(chunkStart + chunkSize, count)
             var chunkExprs: Int64 = 0
             for (u in chunkStart..chunkEnd) { chunkExprs += items[u].exprNum }
             results.add(queue.AddTask<Unit>({ =>
@@ -278,7 +274,6 @@ class SplitCallGraph {
                     if (!loopTargets.isEmpty()) { outLoopCalled[u] = Some(loopTargets) }
                 }
             }, priority: UInt64(chunkExprs)))
-            start = chunkEnd
         }
         queue.RunAndWaitForAllTasksCompleted()
         var firstFailure: Option<Exception> = None
