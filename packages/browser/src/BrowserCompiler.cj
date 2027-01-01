@@ -237,6 +237,8 @@ private func browserCompileImpl(requestJson: String): String {
     options.executablePath = "/sdk/bin/cjc"
     options.jobs = MaybeUInt64(1u64)
     options.enableCompileDebug = false
+    // The built-in backend compiles a type parameter as one i32, without the type ID of a struct.
+    options.instantiateSourceFunctions = req.backend != "llvm"
     if (!req.packageName.isEmpty()) {
         options.moduleName = req.packageName
     }

@@ -241,6 +241,10 @@ public open class GlobalOptions <: Option {
     public var parseTest: Bool = false
     public var implicitPrelude: Bool = true
     public var freestanding: Bool = false
+    // Monomorphize the generic functions of the compiled source at every optimization level, for a
+    // backend that cannot pass every value through a type parameter. Generic types, their members
+    // and imported generics keep the uniform representation.
+    public var instantiateSourceFunctions: Bool = false
     // None selects the default of the target. See IsCangjieRuntimeABI.
     public var runtimeABI: ?RuntimeABI = None
     public var enableTimer: Bool = false
@@ -484,6 +488,7 @@ public open class GlobalOptions <: Option {
         parseTest = other.parseTest
         implicitPrelude = other.implicitPrelude
         freestanding = other.freestanding
+        instantiateSourceFunctions = other.instantiateSourceFunctions
         runtimeABI = other.runtimeABI
         enableTimer = other.enableTimer
         enableTimeTrace = other.enableTimeTrace

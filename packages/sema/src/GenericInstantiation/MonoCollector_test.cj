@@ -3,6 +3,7 @@ package cjcj::sema.GenericInstantiation
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
+import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::mangle.BaseMangler
 import cjcj::option.{GlobalOptions, OptimizationLevel}
 import cjcj::sema.TypeManager
@@ -70,6 +71,38 @@ class MonoCatalogTest {
         @Expect(catalog.FindNominal(decl, b).isNone())
         @Expect(catalog.Find(FuncDecl(), b).isNone())
         @Expect(catalog.Find(decl, TypeSubst([(u, integer), (t, boolean)])).isNone())
+    }
+
+    // Generic types keep one layout and one dispatch table, so their members stay uniform as well.
+    @TestCase
+    func sourceFunctionsInstantiationPolicy(): Unit {
+        let generic = { outer: ?Decl, imported: Bool =>
+            let fn = FuncDecl()
+            fn.EnableAttr(Attribute.GENERIC)
+            fn.outerDecl = outer
+            if (imported) {
+                fn.EnableAttr(Attribute.IMPORTED)
+                fn.annotations.add(Annotation("Frozen", AstAnnotationKind.FROZEN, Position()))
+            }
+            fn
+        }
+        let plainClass = ClassDecl()
+        let genericClass = ClassDecl()
+        genericClass.EnableAttr(Attribute.GENERIC)
+        let function = generic(None, false)
+        let imported = generic(None, true)
+
+        let opts = GlobalOptions()
+        @Expect(InstantiationPolicy(opts).RequireInstantiation(function), false)
+        opts.instantiateSourceFunctions = true
+        let policy = InstantiationPolicy(opts)
+        @Expect(policy.RequireInstantiation(function), true)
+        @Expect(policy.RequireInstantiation(generic(plainClass, false)), true)
+        @Expect(policy.RequireInstantiation(generic(genericClass, false)), false)
+        @Expect(policy.RequireInstantiation(genericClass), false)
+        @Expect(policy.RequireInstantiation(imported), false)
+        opts.optimizationLevel = OptimizationLevel.O2
+        @Expect(InstantiationPolicy(opts).RequireInstantiation(imported), true)
     }
 
     @TestCase

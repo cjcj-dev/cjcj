@@ -29,6 +29,7 @@ public struct InstantiationPolicy {
     private let outputMode: OutputMode
     private let enableLocalMode: Bool
     private let freestanding: Bool
+    private let instantiateSourceFunctions: Bool
     // Per-policy memoization keyed by Decl.objectId:
     // bit 0/1 = cached/value for eager=false, bit 2/3 = cached/value for eager=true.
     private let cache: HashMap<Int64, UInt8>
@@ -38,6 +39,7 @@ public struct InstantiationPolicy {
         outputMode = OutputMode.EXECUTABLE
         enableLocalMode = false
         freestanding = false
+        instantiateSourceFunctions = false
         cache = HashMap<Int64, UInt8>()
     }
 
@@ -46,6 +48,7 @@ public struct InstantiationPolicy {
         outputMode = opts.outputMode
         enableLocalMode = opts.enableLocalMode
         freestanding = opts.freestanding
+        instantiateSourceFunctions = opts.instantiateSourceFunctions
         cache = HashMap<Int64, UInt8>()
     }
 
@@ -134,7 +137,9 @@ public struct InstantiationPolicy {
             return true
         }
         if (!freestanding && enumIndex(optimizationLevel) < enumIndex(OptimizationLevel.O2)) {
-            return false
+            return instantiateSourceFunctions && decl.astKind == ASTKind.FUNC_DECL &&
+                !IsInDeclWithAttribute(decl, Attribute.IMPORTED) &&
+                !(decl.outerDecl?.TestAttr(Attribute.GENERIC) ?? false)
         }
         if (!IsInDeclWithAttribute(decl, Attribute.IMPORTED)) {
             return true

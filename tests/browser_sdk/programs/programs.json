@@ -145,6 +145,16 @@
    ]
   },
   {
+   "name": "generic_functions",
+   "description": "generic functions over structs, classes and wide scalars; Float64 ties",
+   "files": [
+    "generic_functions.cj"
+   ],
+   "mode": "exe",
+   "expectStdout": "60\n42\n2.500000\n-5\nabc\n20\n123456789012\n10.500000\n0.007812\n0.123456\n12\n",
+   "expectExit": 0
+  },
+  {
    "name": "error_syntax",
    "description": "syntax error -> diagnostics (negative test)",
    "files": [
