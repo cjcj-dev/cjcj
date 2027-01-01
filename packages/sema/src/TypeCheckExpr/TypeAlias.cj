@@ -179,6 +179,10 @@ extend TypeChecker {
                     let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
                     if (let Some(innerType) <- innerTypeAliasTarget.typeNode) {
                         if (let Some(realTarget) <- innerType.GetTarget()) {
+                            if (realTarget is GenericParamDecl && IsNumericAliasCallee(impl.typeManager, aliasDecl, expr)) {
+                                idx++
+                                continue
+                            }
                             targets[idx] = realTarget
                             if (let Some(reference) <- (expr as NameReferenceExpr)) {
                                 let wasEmpty = !reference.HasNonEmptyTypeArguments()

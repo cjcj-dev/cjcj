@@ -16,29 +16,47 @@ private func IsCFuncLambda(node: Node): Bool {
 // A CFunc lambda is lifted to a non-generic C function, so its body must not depend on an enclosing generic parameter.
 public func CheckCFuncLambdaExternalGenerics(ctx: ASTContext, typeManager: TypeManager, diag: BasicDiagnosticEngine,
     root: Node): Unit {
-    Walker(root, visitPre: { node: Node =>
-        if (IsCFuncLambda(node)) {
-            CFuncLambdaGenericChecker(ctx, typeManager, diag, (node as LambdaExpr).getOrThrow()).Check()
-        }
-        return VisitAction.WALK_CHILDREN
-    }).Walk()
+    let visited = HashSet<Node>()
+    func Visit(rootNode: Node): Unit {
+        Walker(rootNode, visitPre: { node: Node =>
+            if (!visited.add(node) || TypeCheckReferenceCheckLegalityIsSkip(node)) { return VisitAction.SKIP_CHILDREN }
+            if (let Some(desugared) <- (node as Expr).flatMap({ expr => expr.desugarExpr })) {
+                Visit(desugared)
+                return VisitAction.SKIP_CHILDREN
+            }
+            if (IsCFuncLambda(node)) {
+                CFuncLambdaGenericChecker(ctx, typeManager, diag, (node as LambdaExpr).getOrThrow()).Check()
+            }
+            return VisitAction.WALK_CHILDREN
+        }).Walk()
+    }
+    Visit(root)
 }
 
 private class CFuncLambdaGenericChecker {
     private let internalParams = ArrayList<Decl>()
+    private let reported = HashSet<String>()
+    private let visited = HashSet<Node>()
 
     CFuncLambdaGenericChecker(let ctx: ASTContext, let typeManager: TypeManager,
         let diag: BasicDiagnosticEngine, let lambda: LambdaExpr) {}
 
     func Check(): Unit {
-        Walker(lambda, visitPre: { node: Node =>
+        let fn = lambda.funcBody ?? return ()
+        Walker(fn, visitPre: { node: Node =>
             if (let Some(param) <- (node as GenericParamDecl)) {
                 internalParams.add(param)
+                if (let Some(generic) <- param.GetTy().flatMap({ ty => ty as GenericsTy }) &&
+                    let Some(decl) <- generic.decl) { internalParams.add(decl) }
             }
             return VisitAction.WALK_CHILDREN
         }).Walk()
-        if (let Some(body) <- lambda.funcBody.flatMap({ funcBody => funcBody.body })) {
-            Analyze(body)
+        for (list in fn.paramLists) {
+            for (param in list.params) { Report(param, CollectNames(param.GetTy())) }
+        }
+        if (let Some(body) <- fn.body) { Analyze(body) }
+        if (let Some(sig) <- lambda.GetTy().flatMap({ ty => ty as FuncTy })) {
+            Report(lambda, CollectNames(sig.retTy))
         }
     }
 
@@ -49,7 +67,7 @@ private class CFuncLambdaGenericChecker {
     private func Analyze(root: Node): Unit {
         Walker(root, visitPre: { node: Node =>
             // A nested CFunc lambda is checked against its own generic parameters.
-            if (TypeCheckReferenceCheckLegalityIsSkip(node) || IsCFuncLambda(node)) {
+            if (!visited.add(node) || TypeCheckReferenceCheckLegalityIsSkip(node) || IsCFuncLambda(node)) {
                 return VisitAction.SKIP_CHILDREN
             }
             if (let Some(desugared) <- (node as Expr).flatMap({ expr => expr.desugarExpr })) {
@@ -62,6 +80,10 @@ private class CFuncLambdaGenericChecker {
 
     // Returns true if the children of the node need no further check.
     private func CheckNode(node: Node): Bool {
+        if (node is PointerExpr || node is ArrayExpr || node is ArrayLit) {
+            // An inferred element type may have no corresponding type syntax.
+            Report(node, CollectNames(node.GetTy()))
+        }
         if (let Some(ref) <- (node as NameReferenceExpr)) {
             if (let Some(target) <- ref.GetTarget()) {
                 // A static variable is loaded from its global symbol, whatever type qualifies it.
@@ -71,15 +93,16 @@ private class CFuncLambdaGenericChecker {
                 if (Report(ref, CollectStaticMemberNames(ref, target))) {
                     return true
                 }
-                if (ref is RefExpr) {
-                    let isEnumConstructor = target.astKind == ASTKind.VAR_DECL &&
-                        target.TestAttr(Attribute.ENUM_CONSTRUCTOR)
-                    if (isEnumConstructor && Report(ref, CollectNames(ref.GetTy()))) {
-                        return true
-                    }
-                    if (target is GenericParamDecl && !IsInternalParam(target)) {
-                        return Report(ref, ArrayList<String>([target.identifier.Val()]))
-                    }
+                if (target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && Report(ref, CollectNames(ref.GetTy()))) {
+                    return true
+                }
+                if (target is GenericParamDecl && !IsInternalParam(target)) {
+                    return Report(ref, ArrayList<String>([target.identifier.Val()]))
+                }
+                if (!ref.HasNonEmptyTypeArguments() && ref.HasNonEmptyInstantiationTypes()) {
+                    let names = ArrayList<String>()
+                    for (ty in ref.instTys) { AddNames(ty, names) }
+                    return Report(ref, names) && !(ref is MemberAccess)
                 }
             }
         }
@@ -87,7 +110,7 @@ private class CFuncLambdaGenericChecker {
     }
 
     private func Report(node: Node, names: ArrayList<String>): Bool {
-        for (name in names) {
+        for (name in names where reported.add(name)) {
             DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_cannot_capture_generic, node,
                 arguments: [name]).Emit()
         }
@@ -136,6 +159,7 @@ private class CFuncLambdaGenericChecker {
             for (typeNode in ref.typeArguments) {
                 AddNames(typeNode.GetTy(), names)
             }
+            for (ty in ref.instTys) { AddNames(ty, names) }
         }
         return names
     }

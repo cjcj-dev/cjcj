@@ -8,6 +8,20 @@ private let INOUT_TEMP_VALUE: String = "temporary value"
 private let INOUT_IMMUTABLE: String = "is a immutable variable"
 
 extend TypeChecker {
+    private func DiagnoseNonCTypeInout(arg: FuncArg, ty: Ty): Unit {
+        let diag = impl.diag ?? return ()
+        var element = ty
+        while (let Some(array) <- (element as VArrayTy) && !array.typeArgs.isEmpty()) {
+            element = array.typeArgs[0]
+        }
+        if (element.IsUnit()) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inout_modify_cstring_or_zerosized,
+                arg, "zero-sized type").Emit()
+        } else {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inout_modify_non_ctype, arg).Emit()
+        }
+    }
+
     internal func SynthesizeFuncArg(ctx: ASTContext, arg: FuncArg): Ty {
         if (let Some(expr) <- arg.expr) {
             let _ = Synthesize(ctx, SynPos.EXPR_ARG, expr)
@@ -15,9 +29,7 @@ extend TypeChecker {
                 if (!Ty.IsTyCorrect(expr.GetTy()) || !ChkInoutFuncArg(arg)) {
                     arg.SetTy(TypeManager.GetInvalidTy())
                 } else if (!Ty.IsMetCType(expr.GetTy().getOrThrow())) {
-                    if (let Some(diagValue) <- impl.diag) {
-                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_inout_modify_non_ctype, arg).Emit()
-                    }
+                    DiagnoseNonCTypeInout(arg, expr.GetTy().getOrThrow())
                     arg.SetTy(TypeManager.GetInvalidTy())
                 } else if (expr.GetTy().getOrThrow().IsCString()) {
                     if (let Some(diagValue2) <- impl.diag) {
@@ -102,6 +114,11 @@ extend TypeChecker {
             return false
         }
         if (!ChkInoutFuncArg(arg)) {
+            arg.SetTy(TypeManager.GetInvalidTy())
+            return false
+        }
+        if (!Ty.IsMetCType(exprTy)) {
+            DiagnoseNonCTypeInout(arg, exprTy)
             arg.SetTy(TypeManager.GetInvalidTy())
             return false
         }

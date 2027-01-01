@@ -238,6 +238,16 @@ private func filteredTypeArgsForTarget(target: Decl, typeArgs: ArrayList<Type>):
     return out
 }
 
+// Both generic checking and call resolution must retain the arguments of Id<Int64>(x).
+public func IsNumericAliasCallee(tm: TypeManager, alias: TypeAliasDecl, expr: Expr): Bool {
+    let ref = (expr as NameReferenceExpr) ?? return false
+    if (!(ref.callOrPattern.map({ parent => parent is CallExpr }) ?? false)) { return false }
+    let ty = alias.typeNode.flatMap({ node => node.GetTy() }) ?? return false
+    let mapping = GenerateTypeMappingForTypeAliasUse(tm, alias, ref)
+    let resolved = tm.SubstituteTypeAliasInTy(tm.GetInstantiatedTy(ty, mapping))
+    return Ty.IsTyCorrect(resolved) && (resolved.IsNumeric() || resolved.IsRune())
+}
+
 // C++ src/Sema/TypeCheckExpr.cpp:340-365 TypeCheckerImpl::HandleAlias.
 private func HandleAlias(typeManager: TypeManager, expr: Expr, targets: ArrayList<Decl>): Unit {
     var idx: Int64 = 0
@@ -247,6 +257,10 @@ private func HandleAlias(typeManager: TypeManager, expr: Expr, targets: ArrayLis
                 let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
                 if (let Some(innerType) <- innerTypeAliasTarget.typeNode) {
                     if (let Some(realTarget) <- innerType.GetTarget()) {
+                        if (realTarget is GenericParamDecl && IsNumericAliasCallee(typeManager, aliasDecl, expr)) {
+                            idx++
+                            continue
+                        }
                         targets[idx] = realTarget
                         if (let Some(reference) <- (expr as NameReferenceExpr)) {
                             let wasEmpty = !reference.HasNonEmptyTypeArguments()

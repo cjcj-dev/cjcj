@@ -286,6 +286,8 @@ private func TypeCheckReferenceCheckLegalityOfReferenceInternal(
         } else if (let Some(funcDecl) <- (current as FuncDecl)) {
             if (IsInstanceConstructor(funcDecl)) {
                 CheckMemberAccessInCtorParamOrCtorArg(diag, tm, ctx, funcDecl)
+            } else if ((funcDecl.TestAttr(Attribute.MUT) || funcDecl.isSetter) && impl.CheckIfUseInout(funcDecl)) {
+                funcDecl.EnableAttr(Attribute.RECEIVER_INOUT)
             }
         } else if (let Some(inheritable) <- (current as InheritableDecl)) {
             impl.CheckInheritedTypeArgs(ctx, inheritable)

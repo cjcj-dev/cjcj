@@ -189,15 +189,6 @@ extend TypeChecker {
             ctx.targetTypeMap.remove(re)
         }
         let _ = Synthesize(ctx, SynPos.EXPR_ARG, re)
-        if (let Some(target) <- re.ref.target) {
-            if (let Some(builtin) <- (target as BuiltInDecl)) {
-                if (builtin.IsType(BuiltInType.CFUNC)) {
-                    return (SynCFuncCall(impl.typeManager, ce,
-                        argSynthesizer: Some({ arg: FuncArg => SynthesizeFuncArg(ctx, arg) }), diag: impl.diag),
-                        Some(builtin), ArrayList<FuncDecl>())
-                }
-            }
-        }
         if (re.ref.target.isNone() && !re.ref.HasNonEmptyTargets()) {
             return (false, None, ArrayList<FuncDecl>())
         }
