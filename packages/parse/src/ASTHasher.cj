@@ -3,6 +3,10 @@ package cjcj::parse
 import cjcj::utils.{CJC_ASSERT, FileUtil}
 import std.collection.*
 import std.sort.*
+@When[test]
+import std.unittest.*
+@When[test]
+import std.unittest.testmacro.*
 
 private var g_packagePath: Option<String> = None
 private let g_trimPaths: ArrayList<String> = ArrayList<String>()
@@ -39,8 +43,15 @@ public func GetTrimmedPath(file: Option<File>): String {
 }
 
 public class ASTHasher {
-    public static func Init(op: GlobalOptions): Unit {
-        ASTHasherImpl.needLineInfo = op.enableCompileDebug || op.displayLineInfo
+    private let srcInfo: (Bool, Bool)
+    private let needLineInfo: Bool
+
+    public init(srcInfo!: (Bool, Bool) = (false, false)) {
+        this.srcInfo = srcInfo
+        needLineInfo = srcInfo[0] || srcInfo[1]
+    }
+
+    public static func InitTrimPaths(op: GlobalOptions): Unit {
         g_packagePath = op.packagePaths.get(0)
         g_trimPaths.clear()
         for (path in op.removedPathPrefix) {
@@ -154,12 +165,16 @@ public class ASTHasher {
 
     public static func BodyHash(decl: Decl, srcInfo!: (Bool, Bool) = (false, false),
         hashAnnos!: Bool = true): UInt64 {
-        let a = ASTHasherImpl()
+        return ASTHasher(srcInfo: srcInfo).HashBody(decl, hashAnnos: hashAnnos)
+    }
+
+    public func HashBody(decl: Decl, hashAnnos!: Bool = true): UInt64 {
+        let a = ASTHasherImpl(needLineInfo: needLineInfo)
         a.HashSpecificModifiers(decl, [TokenKind.OVERRIDE, TokenKind.REDEF, TokenKind.UNSAFE])
         if (hashAnnos) {
             a.BodyHashAnnotations(decl.annotations)
         }
-        let mode = if (srcInfo[0] || srcInfo[1]) { ALL } else { NON_POSITION }
+        let mode = if (needLineInfo) { ALL } else { NON_POSITION }
         if (decl.astKind == ASTKind.GLOBAL_ASM_DECL) {
             return a.Hash(decl, mode: mode)
         }
@@ -182,7 +197,7 @@ public class ASTHasher {
                     return a.value
                 }
             }
-            if (srcInfo[0] || srcInfo[1]) {
+            if (needLineInfo) {
                 a.CombineHash(decl.begin)
             }
         }
@@ -263,6 +278,28 @@ public class ASTHasher {
             a.HashMemberSignature(member, forExport: forExport)
         }
         return a.value
+    }
+}
+
+@When[test]
+@Test
+func interleavedBodyHashesKeepTheirLineInfo(): Unit {
+    let decl = VarDecl()
+    let literal = LitConstExpr()
+    literal.curFile = Some(File())
+    decl.initializer = literal
+    literal.begin = Position(1, 2, 3)
+    let plain = ASTHasher.BodyHash(decl)
+    for (info in [(true, false), (false, true)]) {
+        literal.begin = Position(1, 2, 3)
+        let withLines = ASTHasher.BodyHash(decl, srcInfo: info)
+        let debug = ASTHasher(srcInfo: info)
+        let release = ASTHasher()
+        @Expect(debug.HashBody(decl), withLines)
+        @Expect(release.HashBody(decl), plain)
+        literal.begin = Position(1, 9, 3)
+        @Expect(debug.HashBody(decl) != withLines)
+        @Expect(release.HashBody(decl), plain)
     }
 }
 

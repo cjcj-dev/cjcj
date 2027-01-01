@@ -10,8 +10,12 @@ let ONLY_POSITION: Int64 = 1
 let NON_POSITION: Int64 = 2
 
 class ASTHasherImpl {
-    static var needLineInfo = false
+    let needLineInfo: Bool
     var value: UInt64 = 0u64
+
+    init(needLineInfo!: Bool = false) {
+        this.needLineInfo = needLineInfo
+    }
 }
 
 extend ASTHasherImpl {
@@ -176,7 +180,7 @@ extend ASTHasherImpl {
     }
 
     func SuperHash(pos: Position, mode!: Int64 = ALL): Unit {
-        if (mode != NON_POSITION && ASTHasherImpl.needLineInfo) {
+        if (mode != NON_POSITION && needLineInfo) {
             CombineHash(pos)
         }
     }
