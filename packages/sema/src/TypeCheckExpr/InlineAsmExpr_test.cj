@@ -384,7 +384,15 @@ func f(): Unit {
         // 5. Non-C closure FuncTy
         let closureTy = tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
 
-        let badTys: Array<Ty> = [clsTy, wrapperTy, strTy, rawArrTy, closureTy]
+        // The reference is in the constructor payload, not in the enum's type arguments.
+        let enumDecl = EnumDecl()
+        enumDecl.identifier = SrcIdentifier("Payload")
+        let enumTy = tm.GetEnumTy(enumDecl)
+        let ctor = FuncDecl()
+        ctor.SetTy(tm.GetFunctionTy([clsTy], enumTy))
+        enumDecl.constructors.add(ctor)
+
+        let badTys: Array<Ty> = [clsTy, wrapperTy, strTy, rawArrTy, closureTy, enumTy]
         for (badTy in badTys) {
             let localDiag = DiagnosticEngine()
             checker.impl.diag = Some(localDiag)
@@ -405,7 +413,13 @@ func f(): Unit {
 
             let resTy = checker.SynthesizeInlineAsmExpr(ctx, asmExpr)
             @Expect(resTy.IsInvalid(), true)
-            @Expect(hasDiagKind(localDiag, DiagKindRefactor.sema_inline_asm_invalid_operand_type), true)
+            let kind = DiagKindRefactor.sema_inline_asm_invalid_operand_type
+            @Expect(hasDiagKind(localDiag, kind), true)
+            if (badTy is EnumTy) {
+                for (d in localDiag.GetCategoryDiagnostic(GetDiagnoseCategory(kind)) where d.rKind == kind) {
+                    @Expect(d.GetErrorMessage().contains("managed GC reference"))
+                }
+            }
         }
     }
 

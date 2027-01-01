@@ -204,15 +204,12 @@ private func ContainsManagedRef(ty: Ty, typeManager: TypeManager, visited: HashS
             }
             return false
         case TypeKind.TYPE_ENUM =>
-            if (let Some(enumTy) <- (resolved as EnumTy)) {
-                if (let Some(decl) <- enumTy.declPtr) {
-                    for (ctor in decl.constructors) {
-                        if (let Some(fd) <- (ctor as FuncDecl)) {
-                            if (let Some(ft) <- (fd.GetTy() as FuncTy)) {
-                                for (p in ft.paramTys) {
-                                    if (ContainsManagedRef(p, typeManager, visited)) { return true }
-                                }
-                            }
+            if (let Some(enumTy) <- (resolved as EnumTy) && let Some(decl) <- enumTy.declPtr) {
+                for (ctor in decl.constructors) {
+                    if (let Some(fd) <- (ctor as FuncDecl) && let Some(ctorTy) <- fd.GetTy() &&
+                        let Some(ft) <- (ctorTy as FuncTy)) {
+                        for (param in ft.paramTys) {
+                            if (ContainsManagedRef(param, typeManager, visited)) { return true }
                         }
                     }
                 }
