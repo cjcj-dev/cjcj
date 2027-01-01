@@ -364,6 +364,33 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func constructorExclaveExitMarksInitialized(): Unit {
+        let f = Phase5BFixture()
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Resource")
+        let ty = f.c.GetClassTy(def, [])
+        f.b.SetNominalType(def, ty)
+        let receiver = f.c.GetRefTy(ty)
+        let (ctor, entry) = f.Define("construct", parameters: [receiver], result: receiver)
+        ctor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        f.Method(def, ctor)
+        let slot = entry.Allocate(f.c.GetRefTy(receiver), receiver)
+        entry.group.ReturnSlot(slot)
+        entry.Store(ctor.Param(0), slot)
+        let group = ctor.Group()
+        entry.emit.CreateExclave(group.id, entry.id)
+        let nested = group.Block()
+        f.Exit(nested)
+        let (finalizer, cleanup) = f.Define("finalize", parameters: [receiver])
+        finalizer.SetFuncKind(FuncKind.FINALIZER)
+        f.Method(def, finalizer)
+        f.Exit(cleanup)
+        let arena = f.Finish()
+        ArenaMarkClassHasInited().RunOnPackage(arena)
+        let constructed = Phase5BBody(arena, ctor).Freeze(verify: true)
+        @Expect(Phase5BKinds(constructed, nested.id).contains(ExprKindIndex(ExprKind.STORE_ELEMENT_BY_NAME)))
+    }
+
+    @TestCase
     public func hasInitedGuardsConstructorsAndFinalizers(): Unit {
         let f = Phase5BFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Resource")

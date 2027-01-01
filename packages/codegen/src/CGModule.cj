@@ -120,10 +120,12 @@ public open class CGValue {
 public class MTableInterfaceInfo {
     public let interfaceTy: ArenaTypeRef
     public let candidateTy: Option<ArenaTypeRef>
+    public let origin: Option<DefId>
 
-    public init(interfaceTy: ArenaTypeRef, candidateTy: Option<ArenaTypeRef>) {
+    public init(interfaceTy: ArenaTypeRef, candidateTy: Option<ArenaTypeRef>, origin!: Option<DefId> = None) {
         this.interfaceTy = interfaceTy
         this.candidateTy = candidateTy
+        this.origin = origin
     }
 }
 
@@ -1213,6 +1215,9 @@ public class CGModule {
         let key = actual.StripRefs().RuntimeName()
         extensionDefInterfaces[key] = copied
         extensionMatches[key] = Array<Bool>(interfaces.size, { i =>
+            if (let Some(ext) <- interfaces[i].origin) {
+                return ArenaApplicableExtension(chirTy.decls.interner, chirTy.id, ext)
+            }
             actual.row.argLen == 0 || (interfaces[i].candidateTy.map({ ty =>
                 actual.Matches(ExtensionType(ty))
             }) ?? true)

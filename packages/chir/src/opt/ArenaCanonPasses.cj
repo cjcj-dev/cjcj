@@ -275,13 +275,22 @@ public class ArenaMarkClassHasInited {
             result: body.CreateValue(ARENA_LOCAL, unit))
         let fn = body.Types().ReadFunction(body.FunctionId())
         let returnsReceiver = ConstructorReturnsReceiver(body.Types(), fn)
-        for (block in ArenaGroupBlocks(body, body.RootGroup())) {
+        let blocks = ArrayList<BlockId>(ArenaGroupBlocks(body, body.RootGroup()))
+        var index = 0
+        while (index < blocks.size) {
+            let block = blocks[index]
+            index++
             // Delegation sets the shared flag before the outer constructor
             // finishes. Reset it on the normal edge in case the outer body throws.
             var expr = body.ReadBlock(block).firstExpr
             while (expr != ARENA_INVALID_ID) {
                 let next = body.ReadLink(expr).next
                 let kind = ArenaKind(body, expr)
+                // Exclave exits still return from this constructor; lambda exits do not.
+                if (kind != ExprKind.LAMBDA) {
+                    let owned = body.OwnedGroups(expr)
+                    for (i in 0..owned.len) { blocks.add(all: ArenaGroupBlocks(body, body.IdAt(owned, i))) }
+                }
                 if ((kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) &&
                     body.FirstSuccessor(expr) > 1 && body.Operand(expr, 1) == receiver) {
                     let callee = body.Operand(expr, 0)
@@ -950,8 +959,8 @@ private class ArenaRegionMarker {
                 !ArenaTypeIs(types, body.ReadValue(body.Operand(expr, 0)).typeId, TypeKind.TYPE_NOTHING)
             case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE | ExprKind.TUPLE =>
                 let base = ArenaStripRefs(types, ty)
-                mode != 0 && ArenaTypeIs(types, base, TypeKind.TYPE_ENUM) &&
-                    !ArenaEnumTrivial(types, types.ReadDefinition(types.ReadType(base).defId)) &&
+                mode != 0 && (IsGenericRelated(types, base) || (ArenaTypeIs(types, base, TypeKind.TYPE_ENUM) &&
+                    !ArenaEnumTrivial(types, types.ReadDefinition(types.ReadType(base).defId)))) &&
                     !ReturnOnlyInExclave(result, enclosing)
             case ExprKind.CONSTANT => mode == 2
             // Instantiation during inlining or devirtualization can turn this conversion into a local Box.

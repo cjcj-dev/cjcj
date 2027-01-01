@@ -460,11 +460,14 @@ extend Translator {
         let hierarchy = ArenaTypeHierarchy(pool, pkg: arena)
         for (ext in ArenaExtensions(pool, ty)) {
             let definition = pool.ReadDefinition(ext)
-            // Sema has already resolved the call. Match the receiver structurally
-            // so an open type argument such as CPointer<T> keeps its binder.
-            let bindings = HashMap<ChirTypeId, ChirTypeId>()
-            let target = StripAllRefs(pool, definition.extendedType)
-            if (!ArenaOptBind(pool, target, pool.WithModal(ty, pool.ReadType(target).modal), bindings)) { continue }
+            // Sema already resolved open receivers such as CPointer<T>. Their bounds may
+            // not be available in imported bodies, so keep the structural binder here.
+            let bindings = if (IsGenericRelated(pool, ty)) {
+                let subst = HashMap<ChirTypeId, ChirTypeId>()
+                let target = StripAllRefs(pool, definition.extendedType)
+                if (!ArenaOptBind(pool, target, pool.WithModal(ty, pool.ReadType(target).modal), subst)) { continue }
+                subst
+            } else { hierarchy.ExtensionBindings(ty, ext, HashSet<UInt64>()) ?? continue }
             parents.add(all: hierarchy.DirectParents(definition, bindings))
             if (let Some(method) <- LookupReceiverMethod(ext, name, signature, isStatic, bindings, args, checkAbstract)) {
                 if (IsCustom(pool, ty) || arena.WrappedRawMethod(method).isNone()) {

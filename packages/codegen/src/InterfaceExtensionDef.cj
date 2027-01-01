@@ -96,7 +96,8 @@ private class CGExtensionDef {
                     extensionDefsNum++
                     if (inheritedType.GetClassDef().IsInterface()) {
                         extendInterfaces.add(MTableInterfaceInfo(inheritedType,
-                            if (chirDef.IsExtend()) { Some(targetType) } else { None }))
+                            if (chirDef.IsExtend()) { Some(targetType) } else { None },
+                            origin: if (chirDef.IsExtend()) { Some(chirDef.id) } else { None }))
                     }
                 }
             }

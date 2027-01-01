@@ -145,6 +145,19 @@ class ArenaSetMemRegionTest {
     }
 
     @TestCase
+    func genericLocalTupleNeedsBackingRegion(): Unit {
+        let ir = OptIR("region_tuple")
+        let t = ir.types.InternGenericType("T", "T")
+        let pair = ir.types.WithModal(ir.types.GetTupleTy([t, t]), 1)
+        let caller = ir.Declare(ir.types.GetFuncTy([t], ir.types.GetUnitTy()), "caller")
+        let entry = caller.Group().Block()
+        entry.emit.CreateTuple(pair, [caller.Param(0), caller.Param(0)], entry.id)
+        entry.Exit()
+        ArenaSetMemRegion().RunOnPackage(ir.Finish())
+        @Expect(HasRegion(caller.body))
+    }
+
+    @TestCase
     func genericAggregateHalfLocalParamOpensRegion(): Unit {
         // Option<T> @local? passed Option<Int64>
         @Expect(RunApplyCall({ ir =>
