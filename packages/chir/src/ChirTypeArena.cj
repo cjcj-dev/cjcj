@@ -512,10 +512,15 @@ public class ChirTypeArena <: ChirTypeInterner {
         if (readOnly) { return types.size }
         synchronized(mutex) { types.size }
     }
+
+    // Provisional IDs belong to the active worker's existing pool. Reads must not create one.
+    private func ProvisionalPool(): ArenaLocalInternPool {
+        optWorker.get().flatMap({ worker => worker.pool }).getOrThrow()
+    }
+
     public func ReadType(id: ChirTypeId): TypeSlot {
         if (readOnly) {
-            var row = if (ArenaIsProvisionalId(id)) { optWorker.get().getOrThrow().pool.getOrThrow().ReadType(id) }
-                else { types[id] }
+            var row = if (ArenaIsProvisionalId(id)) { ProvisionalPool().ReadType(id) } else { types[id] }
             if (row.auxLen == 0 && row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
                 if (let Some(upper) <- PendingBounds(id)) { row.auxLen = UInt32(upper.size) }
             }
@@ -610,7 +615,7 @@ public class ChirTypeArena <: ChirTypeInterner {
 
     public func TypeArgument(id: ChirTypeId, index: UInt32): ChirTypeId {
         if (readOnly) {
-            if (ArenaIsProvisionalId(id)) { return optWorker.get().getOrThrow().pool.getOrThrow().TypeArgument(id, index) }
+            if (ArenaIsProvisionalId(id)) { return ProvisionalPool().TypeArgument(id, index) }
             return TypeArgumentImpl(id, index)
         }
         synchronized(mutex) { TypeArgumentImpl(id, index) }
@@ -624,7 +629,7 @@ public class ChirTypeArena <: ChirTypeInterner {
     public func TypeAuxiliary(id: ChirTypeId, index: UInt32): ChirTypeId {
         if (readOnly) {
             if (let Some(upper) <- PendingBounds(id)) { return upper[Int64(index)] }
-            if (ArenaIsProvisionalId(id)) { return optWorker.get().getOrThrow().pool.getOrThrow().TypeAuxiliary(id, index) }
+            if (ArenaIsProvisionalId(id)) { return ProvisionalPool().TypeAuxiliary(id, index) }
             return TypeAuxiliaryImpl(id, index)
         }
         synchronized(mutex) { TypeAuxiliaryImpl(id, index) }
@@ -698,8 +703,8 @@ public class ChirTypeArena <: ChirTypeInterner {
                             visit(i, worker.subtypes)
                         } finally {
                             optWorker.set(None)
-                            if (worker.pool.isSome()) {
-                                pending[i] = worker.pool
+                            if (let Some(pool) <- worker.pool) {
+                                pending[i] = Some(pool)
                                 worker.pool = None
                                 // Provisional IDs are reused by the next slot.
                                 worker.subtypes.clear()
@@ -710,8 +715,8 @@ public class ChirTypeArena <: ChirTypeInterner {
                 })
             })
         } finally {
-            for (i in 0..count) {
-                if (let Some(pool) <- pending[i]) { patch(i, pool.CommitTo(this)) }
+            for ((i, slot) in pending.enumerate()) {
+                if (let Some(pool) <- slot) { patch(i, pool.CommitTo(this)) }
             }
         }
     }
@@ -777,8 +782,8 @@ public class ChirTypeArena <: ChirTypeInterner {
 
     private func SameTypeKey(a: TypeSlot, b: TypeSlot, args: Array<ChirTypeId>): Bool {
         if (!ArenaSameTypeDescriptor(a, b) || Int64(a.argLen) != args.size) { return false }
-        for (i in 0..args.size) {
-            if (arguments[a.argStart + UInt32(i)] != args[i]) { return false }
+        for ((i, arg) in args.enumerate()) {
+            if (arguments[a.argStart + UInt32(i)] != arg) { return false }
         }
         return true
     }
@@ -820,16 +825,14 @@ public class ChirTypeArena <: ChirTypeInterner {
         let classKind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
         if (types[old].kind != classKind || types[updated].kind != classKind) { return false }
         let seen = HashSet<DefId>()
-        let pending = ArrayList<DefId>()
-        pending.add(types[old].defId)
+        let pending = ArrayList<DefId>([types[old].defId])
         while (!pending.isEmpty()) {
             let def = pending.remove(at: pending.size - 1)
-            if (seen.contains(def)) { continue }
-            seen.add(def)
+            if (!seen.add(def)) { continue }
             let row = defs[def]
             for (parents in [row.parents, row.extendInterfaces]) {
-                for (i in 0..Int64(parents.len)) {
-                    let parent = types[declIds[ArenaSpanIndex(parents, UInt32(i), declIds.size)]].defId
+                for (i in 0..parents.len) {
+                    let parent = types[DeclarationIdAtImpl(parents, i)].defId
                     if (parent == types[updated].defId) { return false }
                     if (parent != ARENA_INVALID_ID) { pending.add(parent) }
                 }

@@ -251,9 +251,8 @@ private class WireDirectory {
     let count: UInt32
 
     init(tags: Option<Vector<UInt8>>, offsets: Option<Vector<Offset<Any>>>, maxTag: UInt8, verifier: VerifierTemplate) {
-        ArenaRequire(tags.isSome() && offsets.isSome(), "missing CR01 union directory")
-        this.tags = tags.getOrThrow()
-        this.offsets = offsets.getOrThrow()
+        this.tags = tags ?? throw IllegalArgumentException("missing CR01 union directory")
+        this.offsets = offsets ?? throw IllegalArgumentException("missing CR01 union directory")
         count = this.tags.size()
         ArenaRequire(count == this.offsets.size(), "CR01 union directory length mismatch")
         for (i in 0..count) {
@@ -669,8 +668,9 @@ private class ArenaWireDecoder {
         row.linkageName = S(base.GetRawMangledName())
         row.packageName = S(base.GetPackageName())
         row.owner = D(base.GetField(CHIRFB_GLOBAL_VALUE_VT_DECLAREDPARENT, 0u32))
-        row.attrBits = LoadedAttributes(val.GetBase().getOrThrow().GetAttributes())
-        row.attrHigh = val.GetBase().getOrThrow().GetAttributesHigh()
+        let attrs = val.GetBase().getOrThrow()
+        row.attrBits = LoadedAttributes(attrs.GetAttributes())
+        row.attrHigh = attrs.GetAttributesHigh()
         row.defined = fn.GetBody() != 0
         row.kind = fn.GetFuncKind()
         row.isCFFIWrapper = fn.GetIsCFFIWrapper()
@@ -696,7 +696,7 @@ private class ArenaWireDecoder {
             let helper = PackageFormat_Parameter(data, values.Expect(p, CHIRFB_VALUE_ELEM_PARAMETER)).GetParamDftValFunc()
             if (funcIds.contains(helper)) { F(helper) } else { ARENA_INVALID_ID }
         }))
-        var extra = DeclExtra(val.GetBase().getOrThrow(), base.GetAnnoInfo())
+        var extra = DeclExtra(attrs, base.GetAnnoInfo())
         extra.features = Strings(base.GetFeatures())
         extra.localCounter = fn.GetLocalId()
         extra.blockCounter = fn.GetBlockId()
@@ -731,15 +731,16 @@ private class ArenaWireDecoder {
         row.linkageName = S(base.GetRawMangledName())
         row.packageName = S(base.GetPackageName())
         row.owner = D(base.GetField(CHIRFB_GLOBAL_VALUE_VT_DECLAREDPARENT, 0u32))
-        row.attrBits = LoadedAttributes(v.GetBase().getOrThrow().GetAttributes())
-        row.attrHigh = v.GetBase().getOrThrow().GetAttributesHigh()
+        let attrs = v.GetBase().getOrThrow()
+        row.attrBits = LoadedAttributes(attrs.GetAttributes())
+        row.attrHigh = attrs.GetAttributesHigh()
         let initId = raw.GetInitializer()
         if (initId != 0) {
             let fn = funcIds.contains(initId)
             row.initializerKind = if (fn) { 2u8 } else { 1u8 }
             row.initializer = if (fn) { F(initId) } else { Constant(initId) }
         }
-        var extra = DeclExtra(v.GetBase().getOrThrow(), base.GetAnnoInfo())
+        var extra = DeclExtra(attrs, base.GetAnnoInfo())
         extra.features = Strings(base.GetFeatures())
         for (j in 0..extra.annotations.len) {
             let a = metadata.annotations[ArenaSpanIndex(extra.annotations, j, metadata.annotations.size)]
@@ -752,8 +753,9 @@ private class ArenaWireDecoder {
     private func Definition(id: UInt32): Unit {
         let pos = defs.Pos(id)
         let base = PackageFormat_CustomTypeDef(data, Parent(pos))
-        VerifyWireAnnotations(base.GetBase().getOrThrow())
-        var extra = DeclExtra(base.GetBase().getOrThrow(), base.GetAnnoInfo())
+        let attrs = base.GetBase().getOrThrow()
+        VerifyWireAnnotations(attrs)
+        var extra = DeclExtra(attrs, base.GetAnnoInfo())
         var row = DefSlot()
         row.kind = base.GetField(CHIRFB_CUSTOM_TYPE_DEF_VT_KIND, 0u8)
         ArenaRequire(row.kind < 4 && [2u8, 1u8, 3u8, 4u8][Int64(row.kind)] == defs.Kind(id),
@@ -762,8 +764,8 @@ private class ArenaWireDecoder {
         row.sourceName = S(base.GetSrcCodeIdentifier())
         row.packageName = S(base.GetPackageName())
         row.typeId = OptionalType(base.GetType())
-        row.attrBits = LoadedAttributes(base.GetBase().getOrThrow().GetAttributes())
-        row.attrHigh = base.GetBase().getOrThrow().GetAttributesHigh()
+        row.attrBits = LoadedAttributes(attrs.GetAttributes())
+        row.attrHigh = attrs.GetAttributesHigh()
         row.genericDecl = D(base.GetGenericDecl())
         row.methods = types.StoreDeclarationIds(WireIds(base.GetMethods()).map({ f => F(f) }))
         row.staticMembers = types.StoreDeclarationIds(WireIds(base.GetStaticMemberVars()).map({ g => G(g) }))
