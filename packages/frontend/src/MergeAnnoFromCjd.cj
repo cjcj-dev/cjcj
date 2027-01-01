@@ -229,9 +229,7 @@ private func CjdSemanticType(node: Type, types: CjdTypeManager,
     }
     let target = node.GetTarget() ?? return None
     if (let Some(param) <- (target as GenericParamDecl)) {
-        if (Ty.IsTyCorrect(param.GetTy())) {
-            return param.GetTy()
-        }
+        if (let Some(bound) <- param.GetTy() && Ty.IsTyCorrect(bound)) { return bound }
         let ty = types.GetGenericsTy(param)
         param.SetTy(ty)
         return ty
@@ -299,8 +297,9 @@ private func IsSameTypeArguments(left: ArrayList<Type>, right: ArrayList<Ty>): B
 // CJO loading can reconstruct a QualifiedType as RefType; the semantic type,
 // not the reconstructed syntax kind, is the declaration's identity.
 public func IsSameType(left: Type, right: Type): Bool {
-    CJC_ASSERT(Ty.IsTyCorrect(right.GetTy()))
-    return IsSameType(left, right.GetTy().getOrThrow())
+    let ty = right.GetTy()
+    CJC_ASSERT(Ty.IsTyCorrect(ty))
+    return IsSameType(left, ty.getOrThrow())
 }
 
 // Faithful port of C++ IsSameType(Type, Ty) (Frontend/MergeAnnoFromCjd.cpp:128-234).
@@ -449,31 +448,23 @@ public func IsSameDeclByIdentifier(left: Decl, right: Decl): Bool {
         !SameOptionalGenerics(left.generic, right.generic)) {
         return false
     }
-    match (left.astKind) {
-        case ASTKind.FUNC_DECL | ASTKind.PRIMARY_CTOR_DECL =>
-            let body = if (let Some(ctor) <- (left as PrimaryCtorDecl)) {
-                ctor.funcBody
-            } else {
-                (left as FuncDecl).getOrThrow().funcBody
-            }
-            let other = (right as FuncDecl).getOrThrow()
-            IsSameFuncByIdentifier(body.getOrThrow(), other.funcBody.getOrThrow())
-        case ASTKind.EXTEND_DECL =>
-            let lhs = (left as ExtendDecl).getOrThrow()
-            let rhs = (right as ExtendDecl).getOrThrow()
+    match ((left, right)) {
+        case (ctor: PrimaryCtorDecl, fn: FuncDecl) =>
+            IsSameFuncByIdentifier(ctor.funcBody.getOrThrow(), fn.funcBody.getOrThrow())
+        case (lhs: FuncDecl, rhs: FuncDecl) =>
+            IsSameFuncByIdentifier(lhs.funcBody.getOrThrow(), rhs.funcBody.getOrThrow())
+        case (lhs: ExtendDecl, rhs: ExtendDecl) =>
             if (!IsSameType(lhs.extendedType.getOrThrow(), rhs.extendedType.getOrThrow()) ||
                 lhs.inheritedTypes.size != rhs.inheritedTypes.size) { return false }
             for ((index, inherited) in lhs.inheritedTypes.iterator().enumerate()) {
                 if (!IsSameType(inherited, rhs.inheritedTypes[index])) { return false }
             }
             true
-        case ASTKind.MACRO_EXPAND_DECL =>
-            let lhs = (left as MacroExpandDecl).getOrThrow().invocation.macroCallDiagInfo
-            let rhs = (right as MacroExpandDecl).getOrThrow().invocation.macroCallDiagInfo
+        case (source: MacroExpandDecl, target: MacroExpandDecl) =>
+            let lhs = source.invocation.macroCallDiagInfo
+            let rhs = target.invocation.macroCallDiagInfo
             lhs.fullName == rhs.fullName && lhs.identifier == rhs.identifier
-        case ASTKind.VAR_DECL | ASTKind.PROP_DECL =>
-            let lhs = (left as VarDecl).getOrThrow()
-            let rhs = (right as VarDecl).getOrThrow()
+        case (lhs: VarDecl, rhs: VarDecl) where leftKind == ASTKind.VAR_DECL || leftKind == ASTKind.PROP_DECL =>
             if (let Some(ty) <- lhs.typeNode) { IsSameType(ty, rhs.GetTy().getOrThrow()) } else { true }
         case _ => true
     }
@@ -527,9 +518,10 @@ public func MergeMemberDecl(declPair: (Decl, Decl)): Unit {
     }
     for ((source, paired) in memberMapping) {
         let target = paired ?? continue
-        if (!source.IsFunc()) { continue }
-        let sourceParams = (source as FuncDecl).getOrThrow().funcBody.getOrThrow().paramLists[0].params
-        let targetParams = (target as FuncDecl).getOrThrow().funcBody.getOrThrow().paramLists[0].params
+        let sourceFunc = (source as FuncDecl) ?? continue
+        let targetFunc = (target as FuncDecl) ?? continue
+        let sourceParams = sourceFunc.funcBody.getOrThrow().paramLists[0].params
+        let targetParams = targetFunc.funcBody.getOrThrow().paramLists[0].params
         for ((index, param) in sourceParams.iterator().enumerate()) {
             MoveCustomAnnotations(ExpandApiLevelDecl(param), targetParams[index])
         }
