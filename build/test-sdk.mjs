@@ -11,7 +11,7 @@ import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { verifyX64SdkFloat16Abi } from './lib/sdk-install.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { sdkPlatform } from './lib/platforms.mjs';
-import { missingCrossOverlay } from './package/layout.mjs';
+import { assertDarwinEntitlement, missingCrossOverlay } from './package/layout.mjs';
 import {
   consumeInstalledLspMacro,
   consumeWindowsLint,
@@ -378,6 +378,7 @@ async function test(options, work) {
         requireAnchors: ['bin/cjc', 'runtime/lib/' + platform.tuple + '/libcangjie-runtime.so'],
       });
     verifyX64SdkFloat16Abi(sdk, platform);
+    assertDarwinEntitlement(sdk, platform);
   }
   const platformName = platform.platform;
   const env = cleanSdkEnvironment(sdk, platform.key);
@@ -449,6 +450,12 @@ async function test(options, work) {
     const bin = work + '/hello' + platform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
+    if (platform.os === 'darwin') {
+      const debugBin = work + '/hello_debug';
+      run(cjc, ['-g', 'hello.cj', '-o', debugBin], opts);
+      assert.equal(runCapture(debugBin, [], opts).trim(), 'Hello, Cangjie');
+      sync.accessSync(debugBin + '.dSYM');
+    }
     if (platform.os === 'linux') {
       // Verify the Linux default --runtime-abi=cangjie metadata query path (rt_obj / rt_loader)
       // on the packaged SDK (both implicit default and explicit --runtime-abi=cangjie).

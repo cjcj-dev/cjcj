@@ -129,7 +129,15 @@ class MachOCrossHostLinkTest {
                                 @Expect(commands[1][0].name, "/sdk/third_party/llvm/bin/dsymutil")
                                 if (hostOS == OSType.DARWIN) {
                                     @Expect(commands.size, 3)
-                                    @Expect(commands[commands.size - 1][0].name, ToolName(ToolID.CODESIGN))
+                                    let codesign = commands[commands.size - 1][0]
+                                    @Expect(codesign.name, ToolName(ToolID.CODESIGN))
+                                    let codesignArgs = codesign.GetArgs()
+                                    @Assert(codesignArgs.size, 6)
+                                    @Expect(codesignArgs[0], "-s")
+                                    @Expect(codesignArgs[1], "-")
+                                    @Expect(codesignArgs[2], "-f")
+                                    @Expect(codesignArgs[3], "--entitlements")
+                                    @Expect(codesignArgs[4], FileUtil.JoinPath(root, "lib/entitlement.plist"))
                                     @Expect(ArgIndex(args, "-adhoc_codesign"), -1)
                                 } else {
                                     @Expect(commands.size, 2)

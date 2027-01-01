@@ -206,7 +206,7 @@ async function pack() {
       fs.accessSync(sdk + '/envsetup.bat');
       fs.accessSync(sdk + '/envsetup.ps1');
     }
-    assertCleanSdkLayout(sdk, { selfHostHandoffs: ci });
+    assertCleanSdkLayout(sdk, { selfHostHandoffs: ci, platform });
     if (platform.os === 'linux')
       verifyLinuxElfGlibcCeiling(sdk, {
         hostTuple: platform.tuple,

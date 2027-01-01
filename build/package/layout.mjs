@@ -25,6 +25,8 @@ const toPosix = (rel) => rel.split(path.sep).join('/');
 
 const NODE_BINARIES = Object.freeze(['tools/bin/node', 'tools/bin/node.exe']);
 const HLE_PARSER = 'tools/dtsparser';
+/** SDK-relative path passed by the Darwin driver (`cjc -g`) to `codesign --entitlements`. */
+export const DARWIN_ENTITLEMENT_PATH = 'lib/entitlement.plist';
 /** build-llvm.mjs writes the prebuilt shim here, in the native base and every SDK built on it. */
 export const SELF_HOST_LLVM_SHIM = 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
 /** Static pass archive (~54 MB) that build-compiler.mjs links into cjc: CI-only handoff. */
@@ -179,6 +181,46 @@ const copyManifestTree = (source, dest, rel, filter) => {
   copyTree(from, path.join(dest, rel), options);
 };
 
+/** Installs the canonical macOS `-g` debug codesign entitlement plist into a Darwin SDK. */
+export function installDarwinEntitlement(sdk, platform) {
+  if (platform.os !== 'darwin') return null;
+  const content = fs.readFileSync(new URL('../templates/entitlement.plist', import.meta.url), 'utf8');
+  const dest = path.join(sdk, DARWIN_ENTITLEMENT_PATH);
+  ensureDir(path.dirname(dest));
+  fs.writeFileSync(dest, content);
+  fs.chmodSync(dest, 0o644);
+  return dest;
+}
+
+/**
+ * Fails closed unless a Darwin SDK ships a valid XML 1.0 property list at
+ * `lib/entitlement.plist` enabling `com.apple.security.get-task-allow`.
+ */
+export function assertDarwinEntitlement(sdk, platform) {
+  if (platform.os !== 'darwin') return null;
+  const file = path.join(sdk, DARWIN_ENTITLEMENT_PATH);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || !stat.size)
+    throw Error('missing Darwin debug entitlement: ' + DARWIN_ENTITLEMENT_PATH);
+  const content = fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+  if (!content.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n'))
+    throw Error('invalid Darwin debug entitlement XML prologue: ' + DARWIN_ENTITLEMENT_PATH);
+  if (
+    !/<!DOCTYPE plist PUBLIC "-\/\/Apple\/\/DTD PLIST 1\.0\/\/EN" "http:\/\/www\.apple\.com\/DTDs\/PropertyList-1\.0\.dtd">/.test(
+      content,
+    )
+  )
+    throw Error('invalid Darwin debug entitlement DOCTYPE: ' + DARWIN_ENTITLEMENT_PATH);
+  const dictMatch = /<plist version="1\.0">\s*<dict>([\s\S]*?)<\/dict>\s*<\/plist>\s*$/.exec(content);
+  if (!dictMatch)
+    throw Error('invalid Darwin debug entitlement plist structure: ' + DARWIN_ENTITLEMENT_PATH);
+  if (!/<key>\s*com\.apple\.security\.get-task-allow\s*<\/key>\s*<true\s*\/>/.test(dictMatch[1]))
+    throw Error(
+      'Darwin debug entitlement must enable com.apple.security.get-task-allow: ' + DARWIN_ENTITLEMENT_PATH,
+    );
+  return file;
+}
+
 /**
  * Stages a host SDK into a clean install directory. The source tree may contain
  * compiler handoffs, cache references, or future internal directories; only
@@ -199,6 +241,7 @@ export function stagePackagedSdk(source, dest, platform, { ci = false } = {}) {
     !NODE_BINARIES.includes(rel) && !prunedPythonPath(rel) && !SELF_HOST_LLVM_HANDOFFS.includes(rel);
   for (const rel of PACKAGED_SDK_MANIFEST.directories) copyManifestTree(sourceRoot, destRoot, rel, filter);
   if (ci) for (const rel of SELF_HOST_LLVM_HANDOFFS) copyManifestTree(sourceRoot, destRoot, rel);
+  installDarwinEntitlement(destRoot, platform);
   stageDtsParser(path.join(sourceRoot, HLE_PARSER), destRoot, platform);
   return platform;
 }
@@ -221,7 +264,7 @@ const FORBIDDEN_SDK_PATHS = Object.freeze([
  * Fails closed when a packaged SDK contains any build-internal or unaligned path.
  * `selfHostHandoffs` admits SELF_HOST_LLVM_HANDOFFS (internal CI SDK only).
  */
-export function assertCleanSdkLayout(sdk, { selfHostHandoffs = false } = {}) {
+export function assertCleanSdkLayout(sdk, { selfHostHandoffs = false, platform = null } = {}) {
   const exists = (rel) => fs.lstatSync(path.join(sdk, rel), { throwIfNoEntry: false });
   for (const rel of LEGACY_SDK_DIRECTORIES)
     if (exists(rel)) throw Error('unexpected legacy SDK directory: ' + rel);
@@ -246,6 +289,7 @@ export function assertCleanSdkLayout(sdk, { selfHostHandoffs = false } = {}) {
     }
   };
   if (fs.existsSync(python)) walk(python);
+  if (platform?.os === 'darwin') assertDarwinEntitlement(sdk, platform);
 }
 
 /** stdx is packed once per host, by the release target whose archive key is the host. */

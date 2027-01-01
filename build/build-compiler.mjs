@@ -68,7 +68,11 @@ import {
   validatePgoProfile,
 } from './compiler/pgo.mjs';
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
-import { CANGJIE_PASSES_ARCHIVE, SELF_HOST_LLVM_SHIM } from './package/layout.mjs';
+import {
+  CANGJIE_PASSES_ARCHIVE,
+  SELF_HOST_LLVM_SHIM,
+  installDarwinEntitlement,
+} from './package/layout.mjs';
 import {
   checkStaticlibMembers,
   packStaticlibs,
@@ -402,6 +406,7 @@ export function installCompilerBinaries(
     sync.symlinkSync(targetName, frontend);
     sync.symlinkSync('../../bin/' + targetName, chirDis);
   }
+  installDarwinEntitlement(out, platform);
 }
 
 export function startStage(
