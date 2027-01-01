@@ -66,6 +66,16 @@ private func IsJobserverFifo(fd: Int32): Bool {
 }
 
 @When[os != "Windows" && os != "JS"]
+public func IsPipeDescriptor(fd: Int32): Bool {
+    return fd >= 0 && IsJobserverFifo(fd)
+}
+
+@When[os == "Windows" || os == "JS"]
+public func IsPipeDescriptor(_: Int32): Bool {
+    return false
+}
+
+@When[os != "Windows" && os != "JS"]
 private func IsJobserverPipe(reader: Int32, writer: Int32): Bool {
     if (reader < 0 || writer < 0 || !IsJobserverFifo(reader) || !IsJobserverFifo(writer)) {
         return false

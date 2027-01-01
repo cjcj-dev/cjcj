@@ -41,8 +41,8 @@
   "cjcj::codegen" = { path = "../codegen" }
   "cjcj::frontend" = { path = "../frontend" }
   "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
+  "cjcj::macro_pkg" = { path = "../macro" }
   "cjcj::option" = { path = "../option" }
 
 [test-dependencies]
   "cjcj::frontend_tool" = { path = "../frontend_tool" }
-  "cjcj::macro_pkg" = { path = "../macro" }

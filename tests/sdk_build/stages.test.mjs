@@ -630,6 +630,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     assert.equal(fs.readFileSync(out+'/share/cjcj/runtime_shim/libcjselfhost_support.a','utf8'),'support-archive');
     assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
     assert.equal(fs.readlinkSync(out+'/tools/bin/chir-dis'),'../../bin/cjc');
+    assert.equal(fs.readlinkSync(out+'/tools/bin/LSPMacroServer'),'../../bin/cjc');
     assert.equal(fs.existsSync(out+'/.compiler-exec'),false);
     assert.equal(fs.existsSync(out+'/libexec'),false);
     assert.equal(fs.existsSync(out+'/bin/cjc.entry'),false);
@@ -2672,6 +2673,7 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, leaves manifests alone 
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),'intel');
     assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
     assert.equal(fs.readlinkSync(out+'/tools/bin/chir-dis'),'../../bin/cjc');
+    assert.equal(fs.readlinkSync(out+'/tools/bin/LSPMacroServer'),'../../bin/cjc');
     assert.equal(fs.existsSync(out+'/libexec'),false);
     assert.equal(fs.existsSync(out+'/.compiler-exec'),false);
     assert.equal(fs.readFileSync(out+'/share/cjcj/cjo/driver.cjo','utf8'),'intel');
@@ -4115,16 +4117,20 @@ test('installCompilerBinaries isolates stage1 under cjc-stage1 and cleans it in 
   assert.equal(fs.readlinkSync(path.join(out,'bin/cjc')),'cjc-stage1');
   assert.equal(fs.readlinkSync(path.join(out,'bin/cjc-frontend')),'cjc-stage1');
   assert.equal(fs.readlinkSync(path.join(out,'tools/bin/chir-dis')),'../../bin/cjc-stage1');
+  assert.equal(fs.readlinkSync(path.join(out,'tools/bin/LSPMacroServer')),'../../bin/cjc-stage1');
 
-  // startStage carries cjc-stage1 + symlinks even when native ships a regular tools/bin/chir-dis.
+  // startStage carries cjc-stage1 + symlinks even when native ships regular tools/bin/{chir-dis,LSPMacroServer}.
   const next=path.join(dir,'stage2'),host=path.join(dir,'host'),native=path.join(dir,'native'),std=path.join(dir,'std');
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
-  put(native+'/third_party/llvm/lib/libLLVM.so.23.1');put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
+  put(native+'/third_party/llvm/lib/libLLVM.so.23.1');
+  put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
+  put(native+'/tools/bin/LSPMacroServer','native-macro-server',0o755);
   put(std+'/runtime/lib/'+tuple+'/libcangjie-runtime.so');
   startStage(out,host,native,std,next,p);
   assert.equal(fs.readFileSync(path.join(next,'bin/cjc-stage1'),'utf8'),'stage1-elf');
   assert.equal(fs.readlinkSync(path.join(next,'bin/cjc')),'cjc-stage1');
   assert.equal(fs.readlinkSync(path.join(next,'tools/bin/chir-dis')),'../../bin/cjc-stage1');
+  assert.equal(fs.readlinkSync(path.join(next,'tools/bin/LSPMacroServer')),'../../bin/cjc-stage1');
 
   // stage2/stage3 replaces with direct bin/cjc and deletes bin/cjc-stage1.
   installCompilerBinaries(next,prod2,p,{stage1:false});
@@ -4133,6 +4139,7 @@ test('installCompilerBinaries isolates stage1 under cjc-stage1 and cleans it in 
   assert.equal(fs.readFileSync(path.join(next,'bin/cjc'),'utf8'),'stage2-elf');
   assert.equal(fs.readlinkSync(path.join(next,'bin/cjc-frontend')),'cjc');
   assert.equal(fs.readlinkSync(path.join(next,'tools/bin/chir-dis')),'../../bin/cjc');
+  assert.equal(fs.readlinkSync(path.join(next,'tools/bin/LSPMacroServer')),'../../bin/cjc');
 });
 
 test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', () => {

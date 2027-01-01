@@ -34,6 +34,7 @@ main(): Int64 {
     if (!args.isEmpty()) {
         let name = FileUtil.GetFileName(args[0])
         if (name == "chir-dis" || name == "chir-dis.exe") { return RunChirDis(args) }
+        if (name == "LSPMacroServer" || name == "LSPMacroServer.exe") { return RunMacroServer(args) }
     }
     RegisterCodeGenBackend(LLVMCodeGenBackend())
     return RunDriverMain(args)

@@ -207,6 +207,26 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
   ]) assert.equal(exists(dest, rel), true, rel);
 });
 
+test('stagePackagedSdk replaces legacy tools/bin/LSPMacroServer with cjc symlink on POSIX and copy on Windows', (t) => {
+  const dir = tmp(t, 'pkg-macro-srv-');
+  for (const key of ['linux-x64', 'darwin-arm64', 'windows-x64']) {
+    const platform = sdkPlatform(key);
+    const source = path.join(dir, key + '-src');
+    const dest = path.join(dir, key + '-dst');
+    put(path.join(source, 'bin/cjc' + platform.exe), 'pure-cjc-' + key);
+    put(path.join(source, 'tools/bin/LSPMacroServer' + platform.exe), 'legacy-cpp-macro-server');
+    stagePackagedSdk(source, dest, platform);
+    const staged = path.join(dest, 'tools/bin/LSPMacroServer' + platform.exe);
+    if (platform.os === 'win32') {
+      assert.equal(fs.lstatSync(staged).isFile(), true, key);
+      assert.equal(fs.readFileSync(staged, 'utf8'), 'pure-cjc-' + key, key);
+    } else {
+      assert.equal(fs.lstatSync(staged).isSymbolicLink(), true, key);
+      assert.equal(fs.readlinkSync(staged), '../../bin/cjc', key);
+    }
+  }
+});
+
 test('stagePackagedSdk refuses to ship hle without its parser', (t) => {
   const dir = tmp(t, 'hle-parser-');
   fakeHostSdk(dir + '/host');

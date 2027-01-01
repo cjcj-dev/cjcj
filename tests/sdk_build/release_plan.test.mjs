@@ -479,6 +479,7 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.equal(fs.readFileSync(path.join(out, 'bin/cjc.exe'), 'utf8'), 'win-cjc');
   assert.equal(fs.readFileSync(path.join(out, 'bin/cjc-frontend.exe'), 'utf8'), 'win-cjc');
   assert.equal(fs.readFileSync(path.join(out, 'tools/bin/chir-dis.exe'), 'utf8'), 'win-cjc');
+  assert.equal(fs.readFileSync(path.join(out, 'tools/bin/LSPMacroServer.exe'), 'utf8'), 'win-cjc');
   assert.equal(fs.existsSync(path.join(out, 'libexec')), false);
   assert.equal(fs.existsSync(path.join(out, '.compiler-exec')), false);
   assert.equal(fs.existsSync(path.join(out, 'bin/cjc.exe.entry')), false);

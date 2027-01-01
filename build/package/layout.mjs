@@ -181,6 +181,26 @@ const copyManifestTree = (source, dest, rel, filter) => {
   copyTree(from, path.join(dest, rel), options);
 };
 
+/**
+ * Stages `tools/bin/LSPMacroServer` as a symlink (POSIX) or copy (Windows) of
+ * `bin/<targetName>`, matching `cjc-frontend` and `chir-dis` so the SDK uses
+ * the macro server entry built into `cjc` instead of a legacy C++ binary.
+ */
+export function installMacroServer(sdk, platform, { targetName = 'cjc' } = {}) {
+  const image = path.join(sdk, 'bin', targetName + platform.exe);
+  if (!fs.lstatSync(image, { throwIfNoEntry: false })) return null;
+  const toolsBin = path.join(sdk, 'tools/bin');
+  ensureDir(toolsBin);
+  const dest = path.join(toolsBin, 'LSPMacroServer' + platform.exe);
+  rmrf(dest);
+  if (platform.os === 'win32') {
+    copyTree(image, dest);
+  } else {
+    fs.symlinkSync('../../bin/' + targetName, dest);
+  }
+  return dest;
+}
+
 /** Installs the canonical macOS `-g` debug codesign entitlement plist into a Darwin SDK. */
 export function installDarwinEntitlement(sdk, platform) {
   if (platform.os !== 'darwin') return null;
@@ -242,6 +262,7 @@ export function stagePackagedSdk(source, dest, platform, { ci = false } = {}) {
   for (const rel of PACKAGED_SDK_MANIFEST.directories) copyManifestTree(sourceRoot, destRoot, rel, filter);
   if (ci) for (const rel of SELF_HOST_LLVM_HANDOFFS) copyManifestTree(sourceRoot, destRoot, rel);
   installDarwinEntitlement(destRoot, platform);
+  installMacroServer(destRoot, platform);
   stageDtsParser(path.join(sourceRoot, HLE_PARSER), destRoot, platform);
   return platform;
 }
@@ -477,7 +498,8 @@ export function nativeBinaryKind(file) {
 /**
  * Strips the regular native executables directly in bin/ and tools/bin/ in
  * place, as the official toolchain links release binaries with -s. Symlinks
- * (bin/cjc-frontend, tools/bin/cjdb) are never followed; scripts are skipped.
+ * (bin/cjc-frontend, tools/bin/chir-dis, tools/bin/LSPMacroServer, tools/bin/cjdb)
+ * are never followed; scripts are skipped.
  *  - Linux ELF: strip --strip-unneeded (falls back to the SDK's llvm-strip);
  *    .dynsym survives, keeping e.g. the exported CJMimalloc symbols.
  *  - macOS Mach-O: strip -x, then an ad-hoc re-sign (codesign -s - -f): the

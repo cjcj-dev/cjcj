@@ -72,6 +72,7 @@ import {
   CANGJIE_PASSES_ARCHIVE,
   SELF_HOST_LLVM_SHIM,
   installDarwinEntitlement,
+  installMacroServer,
 } from './package/layout.mjs';
 import {
   checkStaticlibMembers,
@@ -398,14 +399,15 @@ export function installCompilerBinaries(
   const chirDis = path.join(toolsBin, 'chir-dis' + platform.exe);
   rmrf(frontend);
   rmrf(chirDis);
+  const targetName = stage1 ? 'cjc-stage1' : 'cjc';
   if (platform.os === 'win32') {
     copyTree(realImage, frontend);
     copyTree(realImage, chirDis);
   } else {
-    const targetName = stage1 ? 'cjc-stage1' : 'cjc';
     sync.symlinkSync(targetName, frontend);
     sync.symlinkSync('../../bin/' + targetName, chirDis);
   }
+  installMacroServer(out, platform, { targetName });
   installDarwinEntitlement(out, platform);
 }
 
@@ -450,6 +452,7 @@ export function startStage(
     'bin/cjc-stage1' + platform.exe,
     'bin/cjc-frontend' + platform.exe,
     'tools/bin/chir-dis' + platform.exe,
+    'tools/bin/LSPMacroServer' + platform.exe,
   ]) {
     if (sync.lstatSync(path.join(parent, rel), { throwIfNoEntry: false })) {
       rmrf(path.join(out, rel));

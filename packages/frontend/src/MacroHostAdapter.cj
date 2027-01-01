@@ -10,10 +10,10 @@ import cjcj::option.GlobalOptions as OptionGlobalOptions
 // real CompilerInstance state (mirrors C++ MacroExpansion holding CompilerInstance*). The frontend
 // wraps basic.DiagnosticEngine and subclasses option.GlobalOptions, so bridge back to the base
 // types the macro package (and the MacroHost interface) are written against.
-class MacroHostAdapter <: MacroHost {
+public class MacroHostAdapter <: MacroHost {
     private let ci: CompilerInstance
 
-    init(ci: CompilerInstance) {
+    public init(ci: CompilerInstance) {
         this.ci = ci
     }
 
