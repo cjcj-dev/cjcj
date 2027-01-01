@@ -68,6 +68,22 @@ extend ChirWasmEmitter {
         list.add((tid, implFid))
     }
 
+    // Generic functions are compiled once, with every type parameter as an i32. A call that
+    // instantiates one with a wider type would produce a module that fails validation.
+    private func checkCallSignature(body: ChirBodyReader, eid: ExprId, callee: FuncId, argEnd: UInt32,
+        resId: ValId, resTy: ChirTypeId): Unit {
+        let row = types.ReadFunction(callee)
+        let (params, results) = wasmSignatureOf(row.signature)
+        var matches = params.size == Int64(argEnd) - 1
+        for (i in 0..params.size where matches) {
+            matches = params[i] == wasmValType(body.ReadValue(body.Operand(eid, UInt32(i + 1))).typeId)
+        }
+        if (matches && results.size > 0 && resId != ARENA_INVALID_ID && !isVoidType(resTy)) {
+            matches = results[0] == wasmValType(resTy)
+        }
+        if (!matches) { errors.add("unsupported call signature: " + readStr(row.name)) }
+    }
+
     func emitApply(
         f: WasmFuncBuilder,
         body: ChirBodyReader,
@@ -86,6 +102,7 @@ extend ChirWasmEmitter {
         if (ArenaValueTag(calleeVal) == 4u8) { // ARENA_FUNCTION
             let calleeFid = body.ReadValue(calleeVal).meta
             if (let Some(wIdx) <- funcIndexMap.get(calleeFid)) {
+                checkCallSignature(body, eid, calleeFid, argEnd, resId, resTy)
                 for (i in 1u32..argEnd) {
                     emitVal(body.Operand(eid, i))
                 }

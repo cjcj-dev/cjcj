@@ -1343,6 +1343,54 @@ class WasmLookupTest {
         }
     }
 
+    private func emitGenericCall(argKind: TypeKind): WasmEmitResult {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "generic")
+        let argTy = types.GetBuiltinTy(argKind)
+        var genericRow = TypeSlot()
+        genericRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        let genericTy = types.InternType(genericRow, [])
+        func addFunction(name: String, ty: ChirTypeId): (FuncId, ChirFuncArena, BlockId, ValId, ValId) {
+            var fn = FuncSlot()
+            fn.name = types.strings.Intern(name)
+            fn.sourceName = fn.name
+            fn.signature = types.GetFuncTy([ty], ty)
+            fn.defined = true
+            let id = types.AddFunction(fn)
+            let body = ChirFuncArena(types, functionId: id)
+            let root = body.CreateGroup()
+            let entry = body.CreateBlock(root)
+            body.SetRootGroup(root)
+            body.SetGroupEntry(root, entry)
+            let param = body.CreateValue(ARENA_PARAMETER, ty, meta: 0)
+            let ret = body.CreateValue(ARENA_LOCAL, ty)
+            body.SetGroupParameters(root, [param], returnValue: ret)
+            return (id, body, entry, param, ret)
+        }
+        let (identity, identityBody, identityEntry, identityParam, identityRet) = addFunction("identity", genericTy)
+        identityBody.AppendExpr(identityEntry, ExprKind.CAST_TO_GENERIC, [identityParam], result: identityRet)
+        identityBody.AppendExpr(identityEntry, ExprKind.EXIT, [])
+        identityBody.Freeze()
+        pkg.AddFunctionBody(identity, identityBody)
+        let (caller, body, entry, param, ret) = addFunction("caller", argTy)
+        let callee = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(identity).signature, meta: identity)
+        body.AppendExpr(entry, ExprKind.APPLY, [callee, param], result: ret)
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        body.Freeze()
+        pkg.AddFunctionBody(caller, body)
+        EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: HashMap<String, String>([("caller", "caller")])))
+    }
+
+    @TestCase
+    func genericCallWithWiderArgumentIsReported(): Unit {
+        @Expect(emitGenericCall(TypeKind.TYPE_INT32).ok)
+        for (kind in [TypeKind.TYPE_INT64, TypeKind.TYPE_FLOAT64]) {
+            let result = emitGenericCall(kind)
+            @Expect(result.ok, false)
+            @Expect(String.join(result.diagnostics, delimiter: ";").contains("unsupported call signature: identity"))
+        }
+    }
+
     @TestCase
     func rootArityMustMatchSignature(): Unit {
         let result = emitProbe(extraParam: true)
