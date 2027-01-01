@@ -8,6 +8,27 @@ import std.unittest.testmacro.*
 @Test
 class ASTHasherTupleTest {
     @TestCase
+    func interleavedBodyHashesKeepTheirLineInfo(): Unit {
+        let decl = VarDecl()
+        let literal = LitConstExpr()
+        literal.curFile = Some(File())
+        decl.initializer = literal
+        literal.begin = Position(1, 2, 3)
+        let plain = ASTHasher.BodyHash(decl)
+        for (info in [(true, false), (false, true)]) {
+            literal.begin = Position(1, 2, 3)
+            let withLines = ASTHasher.BodyHash(decl, srcInfo: info)
+            let debug = ASTHasher(srcInfo: info)
+            let release = ASTHasher()
+            @Expect(debug.HashBody(decl), withLines)
+            @Expect(release.HashBody(decl), plain)
+            literal.begin = Position(1, 9, 3)
+            @Expect(debug.HashBody(decl) != withLines)
+            @Expect(release.HashBody(decl), plain)
+        }
+    }
+
+    @TestCase
     func hashesExplicitImportScopeAndLambdaOverflow(): Unit {
         let pkg = Package()
         let file = Parser("package demo\nimport a.b.*", DiagnosticEngine(), SourceManager()).ParseTopLevel()

@@ -3,10 +3,6 @@ package cjcj::parse
 import cjcj::utils.{CJC_ASSERT, FileUtil}
 import std.collection.*
 import std.sort.*
-@When[test]
-import std.unittest.*
-@When[test]
-import std.unittest.testmacro.*
 
 private var g_packagePath: Option<String> = None
 private let g_trimPaths: ArrayList<String> = ArrayList<String>()
@@ -278,28 +274,6 @@ public class ASTHasher {
             a.HashMemberSignature(member, forExport: forExport)
         }
         return a.value
-    }
-}
-
-@When[test]
-@Test
-func interleavedBodyHashesKeepTheirLineInfo(): Unit {
-    let decl = VarDecl()
-    let literal = LitConstExpr()
-    literal.curFile = Some(File())
-    decl.initializer = literal
-    literal.begin = Position(1, 2, 3)
-    let plain = ASTHasher.BodyHash(decl)
-    for (info in [(true, false), (false, true)]) {
-        literal.begin = Position(1, 2, 3)
-        let withLines = ASTHasher.BodyHash(decl, srcInfo: info)
-        let debug = ASTHasher(srcInfo: info)
-        let release = ASTHasher()
-        @Expect(debug.HashBody(decl), withLines)
-        @Expect(release.HashBody(decl), plain)
-        literal.begin = Position(1, 9, 3)
-        @Expect(debug.HashBody(decl) != withLines)
-        @Expect(release.HashBody(decl), plain)
     }
 }
 
