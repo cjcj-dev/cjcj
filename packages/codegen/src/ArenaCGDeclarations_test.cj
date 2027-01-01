@@ -784,6 +784,41 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func extensionBitmapSubstitutesBoundsInReadOnlyPackage(): Unit {
+        let f = DeclarationFixture()
+        let t = f.types
+        let (_, box) = f.Nominal("Box", CustomDefKind.TYPE_CLASS)
+        let (_, bound) = f.Nominal("Bound", CustomDefKind.TYPE_CLASS)
+        let plain = f.GenericSource(box, [f.Binder("T")])
+        let u = f.Binder("U")
+        let pair = f.Ty(TypeKind.TYPE_TUPLE, args: [u, u])
+        t.SetTypeAuxiliary(u, [t.InternType(t.ReadType(bound), [pair])])
+        let guarded = t.InternType(t.ReadType(box), [u])
+        let concrete = t.InternType(t.ReadType(box), [f.Ty(TypeKind.TYPE_INT64)])
+        var ext = DefSlot()
+        ext.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_EXTEND))
+        ext.extendedType = plain
+        let first = t.ReserveDefinition(ext)
+        ext.extendedType = guarded
+        let second = t.ReserveDefinition(ext)
+        let (decls, module) = DeclarationModule(f.pkg)
+        try {
+            let candidates = ArrayList<MTableInterfaceInfo>([
+                MTableInterfaceInfo(decls.TypeAt(bound), decls.TypeAt(plain), origin: first),
+                MTableInterfaceInfo(decls.TypeAt(bound), decls.TypeAt(guarded), origin: second)])
+            // Neither the substituted tuple nor its enclosing bound is in the package.
+            let before = t.TypeCount()
+            t.WithReadOnlyTypes({ => module.RegisterExtensionDefInterfaces(decls.TypeAt(concrete), candidates) })
+            let key = ArenaCGTypeUse(decls, concrete).RuntimeName()
+            @Expect(module.GetArenaLLVMDeclarations().extensionMatches[key], [true, false])
+            @Expect(t.TypeCount(), before)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func instantiatedDeclarationsMatchSyncedLLVM(): Unit {
         let f = DeclarationFixture()
         let t = f.types

@@ -1216,7 +1216,8 @@ public class CGModule {
         extensionDefInterfaces[key] = copied
         extensionMatches[key] = Array<Bool>(interfaces.size, { i =>
             if (let Some(ext) <- interfaces[i].origin) {
-                return ArenaApplicableExtension(chirTy.decls.interner, chirTy.id, ext)
+                // Substituting a bound can create types while the package arena is read-only.
+                return ArenaApplicableExtension(actual.decls.interner, actual.id, ext)
             }
             actual.row.argLen == 0 || (interfaces[i].candidateTy.map({ ty =>
                 actual.Matches(ExtensionType(ty))
