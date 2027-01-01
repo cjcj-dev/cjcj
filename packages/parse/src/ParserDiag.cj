@@ -1247,7 +1247,7 @@ extend Parser {
             if (node.astKind == ASTKind.FUNC_DECL || node.astKind == ASTKind.CLASS_DECL ||
                 node.astKind == ASTKind.INTERFACE_DECL || node.astKind == ASTKind.ENUM_DECL ||
                 node.astKind == ASTKind.STRUCT_DECL || node.astKind == ASTKind.MAIN_DECL ||
-                node.astKind == ASTKind.EXTEND_DECL) {
+                node.astKind == ASTKind.EXTEND_DECL || node.astKind == ASTKind.PRIMARY_CTOR_DECL) {
                 let decl = (node as Decl).getOrThrow()
                 let hintRange = if (decl.astKind == ASTKind.EXTEND_DECL) {
                     MakeRange(decl.keywordPos, "extend")
@@ -1260,7 +1260,6 @@ extend Parser {
             }
             idx--
         }
-        CJC_ASSERT_WITH_MSG(false, "cannot find declaration")
         builder.Emit()
     }
 

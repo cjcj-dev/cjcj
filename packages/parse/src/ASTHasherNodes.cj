@@ -177,8 +177,13 @@ extend ASTHasherImpl {
 
     func HashPackage(p: Package, mode!: Int64 = ALL): Unit {
         for (file in p.files) {
+            var hasExplicitImport = false
             for (importSpec in file.imports) {
                 if (!importSpec.TestAttr(Attribute.IMPLICIT_ADD)) {
+                    if (!hasExplicitImport) {
+                        SuperHash(TrimPackagePath(file.filePath), mode: mode)
+                        hasExplicitImport = true
+                    }
                     HashImportSpec(importSpec, mode: mode)
                 }
             }

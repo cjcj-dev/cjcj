@@ -372,7 +372,7 @@ extend Parser {
                 body.body = ParseBlock(ScopeKind.FUNC_BODY)
                 if (let Some(block) <- body.body) { body.end = block.end }
             } else if (let Some(generic) <- body.generic && !generic.genericConstraints.isEmpty()) {
-                body.end = generic.genericConstraints[0].end
+                body.end = generic.genericConstraints[generic.genericConstraints.size - 1].end
             } else if (let Some(retType) <- body.retType) {
                 body.end = retType.end
             } else {
