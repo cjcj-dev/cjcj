@@ -392,22 +392,6 @@ function compilerFixture(t){
   return {dir,src,host,native,out,shim,selected,commit,exec};
 }
 
-test('stage1 reads the shim from a pre-rename native base until the current handoff exists',linux,t=>{
-  const {host,native,out,selected,exec}=compilerFixture(t);
-  const legacy=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
-  fs.rmSync(selected);put(legacy,'legacy shim');
-  put(host+'/tools/bin/cjpm',`#!/bin/sh
-set -eu
-test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = "$EXPECT_SHIM"
-mkdir -p "$3/release/bin"
-echo stage1 > "$3/release/bin/cjc"
-`,0o755);
-  const args=dest=>['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',dest];
-  exec(process.execPath,args(out),{EXPECT_SHIM:'legacy shim'});
-  put(selected,'current shim');
-  exec(process.execPath,args(out+'-current'),{EXPECT_SHIM:'current shim'});
-});
-
 test('stage1 compiles at -O2 only when the host cjc is cjcj',linux,async t=>{
   const {cjcIsSelfHosted}=await import('../../build/build-compiler.mjs');
   const {dir,src,host,native,exec}=compilerFixture(t);

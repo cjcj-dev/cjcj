@@ -258,13 +258,22 @@ elif args[0] == "build":
     cmake_build_dir = "build/build"
     subprocess.run(["cmake", "-G", "Ninja", "-S", ".", "-B", cmake_build_dir,
                     "-DCANGJIE_STDLIB_BUILD_LTO_BC=" + bc], check=True)
-    import os
-    from subprocess import PIPE
-    env = os.environ.copy()
-    build_cmd = ["ninja"]
-    output = subprocess.Popen(build_cmd, cwd=cmake_build_dir, stdout=PIPE, env=env)
-    sys.stdout.buffer.write(output.communicate()[0])
-    sys.exit(output.returncode)
+    with open('build-calls', 'a') as calls:
+        calls.write(' '.join(args) + chr(10))
+    if "--configure-only" in args:
+        sys.exit(0)
+    targets = []
+    if "--packages" in args:
+        listing = subprocess.run(["ninja", "-t", "targets", "all"], cwd=cmake_build_dir, check=True,
+                                 capture_output=True, text=True).stdout
+        for package in args[args.index("--packages") + 1].split(','):
+            files = (f'std/{package}.a', f'std/lib{package}.bc')
+            found = [line.split(': ')[0] for line in listing.splitlines()
+                     if line.startswith('modules/') and line.split(': ')[0].endswith(files)]
+            if not found:
+                sys.exit('unknown package ' + package)
+            targets += found
+    subprocess.run(["ninja", *targets], cwd=cmake_build_dir, check=True)
 elif args[0] == "install":
     subprocess.run(["cmake", "--install", "build/build", "--prefix", args[-1]], check=True)
     if fault.exists() and fault.read_text() == 'check':
@@ -326,10 +335,21 @@ if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo')
     }).sort();
   for (const index of [1, 2, 3]) {
     const output = 'packages-' + index;
+    fs.rmSync(path.join(stdlib, 'build-calls'), { force: true });
     ok(build('--out', output, '--package-shard', index + '/3'));
+    const calls = fs.readFileSync(path.join(stdlib, 'build-calls'), 'utf8').trim().split('\n');
+    assert.equal(calls.length, 2);
+    assert.match(calls[0], / --configure-only$/);
+    assert.match(calls[1], / --packages std\.\w+(?:,std\.\w+)*$/);
+    // The shard differs from an ordinary build only by these options.
+    assert.equal(calls[0].replace(/ --configure-only$/, ''), calls[1].replace(/ --packages \S+$/, ''));
     fs.cpSync(path.join(dir, output), path.join(dir, 'packages'), { recursive: true });
   }
-  assert.equal(fs.existsSync(path.join(stdlib, '.build-shard.py')), false);
+  for (const shard of ['0/3', '4/3', '1/8', '3']) {
+    const rejected = build('--out', 'rejected-' + shard.replace('/', '-'), '--package-shard', shard);
+    assert.notEqual(rejected.status, 0, shard);
+    assert.match(rejected.stderr, /invalid --package-shard/, shard);
+  }
   const invocations = path.join(stdlib, 'invocations');
   fs.writeFileSync(invocations, '');
   ok(build('--out', 'reused', '--package-shards', 'packages'));

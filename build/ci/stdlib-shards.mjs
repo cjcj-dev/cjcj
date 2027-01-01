@@ -78,19 +78,14 @@ export function packageStem(target) {
  * and distributes heavy package groups via deterministic LPT scheduling.
  */
 export function partitionStdlibTargets(packages, count, index) {
-  if (!(index >= 1 && index <= count && count <= packages.length)) {
-    throw Error(`invalid --package-shard ${index}/${count}`);
-  }
   const byStem = new Map();
   for (const target of packages) {
     const stem = packageStem(target);
     if (!byStem.has(stem)) byStem.set(stem, []);
     byStem.get(stem).push(target);
   }
-  // Small synthetic fixtures can have fewer unique stems than shards; fall back
-  // to target-level round-robin so every shard stays non-empty.
-  if (byStem.size < count) {
-    return packages.filter((_, i) => i % count === index - 1);
+  if (!(index >= 1 && index <= count && count <= byStem.size)) {
+    throw Error(`invalid --package-shard ${index}/${count}`);
   }
   const groups = [...byStem.entries()]
     .map(([stem, targets]) => ({
@@ -135,33 +130,17 @@ function packageOutputs(target, tuple) {
   return [];
 }
 
-export function runStdlibPackageShard({ stdlib, python, args, env, tuple, shard, out, jobs }) {
-  // Keep build.py's normal configure, toolchain checks, and subprocess environment.
-  // Replace only its final build command in a temporary script alongside build.py.
-  const script = path.join(stdlib, 'build.py');
-  const source = fs.readFileSync(script, 'utf8');
-  const build = 'output = subprocess.Popen(build_cmd, cwd=cmake_build_dir, stdout=PIPE, env=env)';
-  if (source.split(build).length !== 2) throw Error('unsupported stdlib build.py build command');
-  const launcher = [process.execPath, fileURLToPath(import.meta.url), 'build', tuple, shard, out, String(jobs)];
-  const temporary = path.join(stdlib, '.build-shard.py');
-  const shardBuild = build.replace('build_cmd', () => JSON.stringify(launcher));
-  fs.writeFileSync(temporary, source.replace(build, () => shardBuild), { flag: 'wx' });
-  try {
-    run(python, ['-I', temporary, ...args], { cwd: stdlib, env });
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
-}
-
-function compilePackages(tuple, shard, out, jobs) {
+/**
+ * Builds one shard with build.py's own options: configure, split the packages CMake declared,
+ * then compile this shard's share. `buildPy` runs `build.py build` with the caller's arguments.
+ */
+export function runStdlibPackageShard({ buildPy, build, tuple, shard, out }) {
   const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
-  const index = Number(match?.[1]);
-  const count = Number(match?.[2]);
-  const build = process.cwd();
+  if (!match) throw Error('invalid --package-shard ' + shard);
+  buildPy('--configure-only');
   const packages = stdlibNinjaTargets(build).filter(target => packageOutputs(target, tuple).length);
-  if (!(index <= count && count <= packages.length)) throw Error('invalid --package-shard ' + shard);
-  const targets = partitionStdlibTargets(packages, count, index);
-  run('ninja', ['-j', jobs, ...targets]);
+  const targets = partitionStdlibTargets(packages, Number(match[2]), Number(match[1]));
+  buildPy('--packages', [...new Set(targets.map(packageStem))].join(','));
   copyPackageOutputs(build, targets, tuple, out);
 }
 
@@ -213,7 +192,6 @@ function reusePackage(shards, tuple, build, command, ...args) {
 
 if (main(import.meta.url)) {
   const [mode, ...args] = process.argv.slice(2);
-  if (mode === 'build') compilePackages(...args);
-  else if (mode === 'reuse') reusePackage(...args);
+  if (mode === 'reuse') reusePackage(...args);
   else throw Error('unknown stdlib shard command ' + mode);
 }

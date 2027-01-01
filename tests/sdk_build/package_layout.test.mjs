@@ -11,7 +11,6 @@ import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
 import { assertSdkComponents, javaInteropFiles, releaseTools } from '../../build/extras/components.mjs';
 import {
-  LEGACY_SELF_HOST_LLVM_SHIM,
   SELF_HOST_LLVM_HANDOFFS,
   SELF_HOST_LLVM_SHIM,
   STDX_HOSTS,
@@ -28,7 +27,6 @@ import {
   relocatedSelfCompile,
   relocatedTestArgs,
   releaseArchiveSets,
-  selfHostLlvmShim,
   stripPackagedBinaries,
   stagePackagedSdk,
   verifiedReleaseAssets,
@@ -96,8 +94,6 @@ const SELF_HOST_HANDOFF_FILES = [
   'third_party/llvm/include/llvm/IR/Module.h',
   'third_party/llvm/include/llvm-c/Core.h',
   'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o',
-  // Pre-rename native bases still carry it; user SDKs must strip it as well.
-  'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
 ];
 
 function fakeHostSdk(root) {
@@ -185,7 +181,6 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
   for (const rel of [
     'internal-scratch/marker',
     'third_party/llvm/include/llvm/IR/Module.h',
-    'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
     'runtime/include/Cangjie.h',
     'include/cangjie/Cangjie.h',
   ]) put(source + '/' + rel, rel);
@@ -194,7 +189,6 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'internal-scratch',
     'third_party/llvm/include',
     'third_party/llvm/runtime_shim',
-    'third_party/llvm/fixed-llc',
     'tools/bin/node',
     'tools/share/hle',
     'stdx',
@@ -574,7 +568,6 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     'third_party/llvm/include',
     'third_party/llvm/include/llvm/IR',
     'third_party/llvm/runtime_shim',
-    'third_party/llvm/fixed-llc',
     PY + 'lib/python3.11/test',
     PY + 'lib/python3.11/config-3.11-x86_64-linux-gnu',
     PY + 'lib/python3.11/site-packages/pip',
@@ -624,7 +617,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'third_party/llvm/include',
     'third_party/llvm/lib/libcjcj-llvm-passes.a',
     'third_party/llvm/runtime_shim',
-    'third_party/llvm/fixed-llc',
   ]);
   const dir = tmp(t, 'pkg-handoffs-');
   const source = dir + '/host-sdk';
@@ -634,7 +626,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'internal-scratch/marker',
     'third_party/llvm/include-extra/x.h',
     'third_party/llvm/runtime_shim.txt',
-    'third_party/llvm/fixed-llc.txt',
     'third_party/llvm/lib/include/x.h',
     'third_party/llvm/bin/llvm-strip',
     'third_party/other/include/x.h',
@@ -650,8 +641,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'third_party/llvm/include/llvm-c/Core.h',
     'third_party/llvm/runtime_shim',
     'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o',
-    'third_party/llvm/fixed-llc',
-    'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
   ];
   for (const rel of handoffs) {
     assert.equal(exists(user, rel), false, 'user SDK omits ' + rel);
@@ -682,7 +671,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'tools/share/hle',
     'third_party/llvm/include-extra',
     'third_party/llvm/runtime_shim.txt',
-    'third_party/llvm/fixed-llc.txt',
     'third_party/other',
     PY + 'lib/python3.11/test',
     PY + 'lib/python3.11/site-packages/pip',
@@ -703,7 +691,7 @@ test('assertCleanSdkLayout rejects leaked self-host LLVM handoffs unless the CI 
     put(sdk + '/' + rel, 'x');
     assert.throws(
       () => assertCleanSdkLayout(sdk),
-      new RegExp('forbidden packaged SDK path: third_party/llvm/(?:include|runtime_shim|fixed-llc)$'),
+      new RegExp('forbidden packaged SDK path: third_party/llvm/(?:include|runtime_shim)$'),
       rel,
     );
     assert.doesNotThrow(() => assertCleanSdkLayout(sdk, { selfHostHandoffs: true }), rel);
@@ -760,22 +748,6 @@ test('package-sdk regenerates a stale host envsetup instead of shipping it', (t)
     fs.readFileSync(dir + '/fresh/cangjie/envsetup.sh', 'utf8'),
     fs.readFileSync(expected + '/envsetup.sh', 'utf8'),
   );
-});
-
-test('the self-host LLVM shim prefers the current handoff and falls back to a pre-rename native base', (t) => {
-  assert.equal(SELF_HOST_LLVM_SHIM, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o');
-  assert.equal(LEGACY_SELF_HOST_LLVM_SHIM, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o');
-  const native = tmp(t, 'native-');
-  const current = path.join(native, SELF_HOST_LLVM_SHIM);
-  const legacy = path.join(native, LEGACY_SELF_HOST_LLVM_SHIM);
-  // Neither exists: report the current path so callers rebuild or fail against it.
-  assert.equal(selfHostLlvmShim(native), current);
-  put(legacy, 'legacy');
-  assert.equal(selfHostLlvmShim(native), legacy);
-  put(current, 'current');
-  assert.equal(selfHostLlvmShim(native), current);
-  fs.rmSync(legacy);
-  assert.equal(selfHostLlvmShim(native), current);
 });
 
 test('assertWasmStdxInstall names every missing file of every tuple and needs no dynamic stdx', (t) => {

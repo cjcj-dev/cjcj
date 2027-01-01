@@ -361,7 +361,7 @@ test('a Prepare run red only because LLVM cache warmers were never acquired stay
 
 test('listRunJobs uses per_page=20&filter=latest and createGh retries transient HTTP 5xx while failing fast on 4xx', (t) => {
   assert.equal(JOBS_PER_PAGE, 20);
-  const job = { name: 'package-non-darwin (linux-x64)', conclusion: 'success', steps: [] };
+  const job = { name: 'package-linux-x64 (linux-x64)', conclusion: 'success', steps: [] };
 
   // Transient 502 recovers on retry and passes the paginated per_page=20&filter=latest query.
   for (const status of [500, 502, 503, 504]) {

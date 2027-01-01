@@ -1224,7 +1224,7 @@ async function buildStdPass(options, crossSdk) {
   buildArgs.push(...stdlibBuildFlags(options.stage, cross));
   if (packageShard !== undefined)
     return runStdlibPackageShard({
-      stdlib, python: py, args: buildArgs, env, tuple, shard: packageShard, out, jobs: jobCount,
+      buildPy: (...args) => buildPy(...buildArgs, ...args), build: stdlibBuildDir, tuple, shard: packageShard, out,
     });
   if (packageShards !== undefined)
     useStdlibPackageShards({ env, shards: packageShards, tuple, build: stdlibBuildDir });

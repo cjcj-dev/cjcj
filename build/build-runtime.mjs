@@ -20,7 +20,6 @@ import { nativeBuildEnvironment, requireWindowsToolchain, resolveHostPython } fr
 import { crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import { ensureRosetta, repoCheckoutDir } from './setup.mjs';
 
-const LEGACY_SELFHOST_ENV_VARS = Object.freeze(['CJW_SELFHOST_CJC', 'CJCJ_SELFHOST_CJC']);
 const WASM_TARGETS = new Set(['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']);
 export const PURE_RUNTIME_TARGETS = Object.freeze([
   'linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64',
@@ -29,13 +28,7 @@ export const PURE_RUNTIME_TARGETS = Object.freeze([
   'wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js',
 ]);
 export function resolveCjcjRuntimeDir(sources, explicitDir) {
-  let candidate;
-  if (explicitDir) candidate = path.resolve(explicitDir);
-  else {
-    const canonical = repoCheckoutDir(sources, 'cjcjRuntime');
-    const legacyName = path.join(sources, 'cjcjRuntime');
-    candidate = fs.existsSync(canonical) ? canonical : fs.existsSync(legacyName) ? legacyName : canonical;
-  }
+  const candidate = explicitDir ? path.resolve(explicitDir) : repoCheckoutDir(sources, 'cjcjRuntime');
   const sentinel = path.join(candidate, 'packages/rt_obj/object_header.cj');
   if (!fs.existsSync(candidate) || !fs.existsSync(sentinel)) {
     throw Error(`pure-Cangjie runtime requires a valid cjcj-runtime checkout at ${candidate} (missing packages/rt_obj/object_header.cj)`);
@@ -44,7 +37,6 @@ export function resolveCjcjRuntimeDir(sources, explicitDir) {
 }
 
 export function configureSelfhostRuntimeEnv({ platform, cross, sdk, sources, cjcjRuntime, selfhostRuntime, env }) {
-  for (const key of LEGACY_SELFHOST_ENV_VARS) delete env[key];
   const explicitOff = selfhostRuntime === false || String(selfhostRuntime ?? '').toUpperCase() === 'OFF' || selfhostRuntime === 'false';
   if (explicitOff) throw Error('pure-Cangjie runtime builds cannot disable CJCJ_SELFHOST_RUNTIME');
   if (!sdk) throw Error(`pure-Cangjie runtime build for ${cross || platform.key} requires --sdk (v0.0.8+ cjc)`);

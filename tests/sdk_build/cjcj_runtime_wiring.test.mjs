@@ -64,7 +64,7 @@ test('build-runtime enables pure-Cangjie runtime for every host and cross target
   put(path.join(rtDir, 'packages/rt_obj/object_header.cj'), 'package rt_obj\n');
 
   for (const key of ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']) {
-    const env = { CJW_SELFHOST_CJC: '/legacy/cjc', CJCJ_SELFHOST_CJC: '/legacy/cjc' };
+    const env = {};
     const res = configureSelfhostRuntimeEnv({
       platform: sdkPlatform(key),
       cross: undefined,
@@ -76,8 +76,6 @@ test('build-runtime enables pure-Cangjie runtime for every host and cross target
     assert.equal(env.CJCJ_SELFHOST_RUNTIME, 'ON');
     assert.equal(env.CANGJIE_HOME, sdk);
     assert.equal(env.CJCJ_RUNTIME_DIR, rtDir);
-    assert.equal(env.CJW_SELFHOST_CJC, undefined);
-    assert.equal(env.CJCJ_SELFHOST_CJC, undefined);
   }
   for (const key of ['android-aarch64', 'ohos-aarch64', 'ohos-x86_64', 'ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64', 'wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']) {
     const env = {};

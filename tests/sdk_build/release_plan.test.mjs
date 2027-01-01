@@ -1800,50 +1800,32 @@ test('release.yml wires promote_run_id into plan and publish', linux, (t) => {
   assert.deepEqual([publish('777', '').status, publish('777', '').log], [0, args + '[--ci-run-id][777]']);
 });
 
-test('promote_run_id rejects unverified legacy smoke coverage and missing, failed, or mixed jobs', () => {
-  const full = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '1'});
-  const legacyNonDarwin = [
-    ...full.package_windows_native_matrix.include,
-    ...full.package_windows_cross_matrix.include,
-    ...full.package_linux_x64_matrix.include,
-    ...full.package_linux_aarch64_matrix.include,
-  ].map(row => `package-non-darwin (${Object.values(row).flat().join(', ')})`);
-  const darwinJobs = Object.entries({
-    'package-darwin-native': full.package_darwin_native_matrix,
-    'package-darwin': full.package_darwin_matrix,
-    'package-darwin-x64': full.package_darwin_x64_matrix,
-  }).flatMap(([id, {include}]) => include.map(row => `${id} (${Object.values(row).flat().join(', ')})`));
-  const mkJobs = (names) => names.map(name => ({
-    name: name.length > 100 ? name.slice(0, 97) + '...' : name,
-    conclusion: 'success',
-    steps: [{name: 'Package and test relocated SDK', conclusion: 'success'}],
-  }));
-
-  const legacyAll = mkJobs(['plan', ...legacyNonDarwin, ...darwinJobs, 'smoke-darwin']);
-  assert.throws(() => promote({jobs: legacyAll}), /has 1 smoke-darwin jobs, expected 0/);
-
+test('promote_run_id rejects generic smoke coverage and missing or failed package jobs', () => {
   // One generic job cannot prove both native smoke checks.
-  const legacySmokeOnly = [
+  const genericSmokeOnly = [
     ...promoteJobs().filter(job => !job.name.startsWith('smoke-darwin-')),
     {name: 'smoke-darwin', conclusion: 'success', steps: []},
   ];
-  assert.throws(() => promote({jobs: legacySmokeOnly}), /has 1 smoke-darwin jobs, expected 0/);
+  assert.throws(() => promote({jobs: genericSmokeOnly}), /has 1 smoke-darwin jobs, expected 0/);
   assert.throws(
-    () => promote({jobs: legacySmokeOnly.map(job => job.name === 'smoke-darwin' ? {...job, conclusion: 'failure'} : job)}),
+    () => promote({jobs: genericSmokeOnly.map(job => job.name === 'smoke-darwin' ? {...job, conclusion: 'failure'} : job)}),
     /unsuccessful jobs:.*smoke-darwin.*failure/,
   );
-  // Mixing legacy smoke-darwin with split smoke-darwin-{arm64,x64} fails closed.
+  // Mixing generic smoke-darwin with split smoke-darwin-{arm64,x64} fails closed.
   const mixedSmoke = [...promoteJobs(), {name: 'smoke-darwin', conclusion: 'success', steps: []}];
   assert.throws(() => promote({jobs: mixedSmoke}), /has 1 smoke-darwin jobs, expected 0/);
 
-  const missingOne = legacyAll.filter(job => job.name !== legacyAll[1].name);
-  assert.throws(() => promote({jobs: missingOne}), /has 8 package-non-darwin jobs, expected 9/);
-
-  const failedOne = legacyAll.map((job, idx) => idx === 1 ? {...job, conclusion: 'failure'} : job);
-  assert.throws(() => promote({jobs: failedOne}), /unsuccessful jobs:.*package-non-darwin.*failure/);
-
-  const mixed = [...promoteJobs(), {name: 'package-non-darwin (linux-x64)', conclusion: 'failure', steps: []}];
-  assert.throws(() => promote({jobs: mixed}), /unsuccessful jobs:.*package-non-darwin.*failure/);
+  const isLinux = job => job.name.startsWith('package-linux-x64 (');
+  const linux = promoteJobs().filter(isLinux);
+  assert.ok(linux.length > 0);
+  const missingOne = promoteJobs().filter(job => job.name !== linux[0].name);
+  assert.throws(() => promote({jobs: missingOne}),
+    new RegExp(`has ${linux.length - 1} package-linux-x64 jobs, expected ${linux.length}`));
+  const failedOne = promoteJobs().map(job => job.name === linux[0].name ? {...job, conclusion: 'failure'} : job);
+  assert.throws(() => promote({jobs: failedOne}), /unsuccessful jobs:.*package-linux-x64.*failure/);
+  // A run that packaged through one combined job does not cover the split package families.
+  const combined = promoteJobs().map(job => isLinux(job) ? {...job, name: job.name.replace('linux-x64', 'non-darwin')} : job);
+  assert.throws(() => promote({jobs: combined}), /has 0 package-linux-x64 jobs/);
 });
 
 test('every wasm package overlays all four targets, each built by its own wasi-kind job', () => {

@@ -27,14 +27,8 @@ const NODE_BINARIES = Object.freeze(['tools/bin/node', 'tools/bin/node.exe']);
 const HLE_SHARE = 'tools/share/hle';
 /** build-llvm.mjs writes the prebuilt shim here, in the native base and every SDK built on it. */
 export const SELF_HOST_LLVM_SHIM = 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
-/**
- * Pre-rename location of SELF_HOST_LLVM_SHIM. Native bases and CI SDKs from earlier Prepare runs
- * (which ci.yml may still select) carry only this one, so build-compiler.mjs falls back to it and
- * user SDK packaging strips it. Drop it once no consumable Prepare run predates the rename.
- */
 /** Static pass archive (~54 MB) that build-compiler.mjs links into cjc: CI-only handoff. */
 export const CANGJIE_PASSES_ARCHIVE = 'third_party/llvm/lib/libcjcj-llvm-passes.a';
-export const LEGACY_SELF_HOST_LLVM_SHIM = 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
 /**
  * LLVM headers and the prebuilt cjselfhost_llvmshim.o that build-compiler.mjs reads
  * from its parent SDK (CJCJ_LLVM_INCLUDE_DIR, CJCJ_LLVM_SHIM_O) to relink the
@@ -48,15 +42,7 @@ export const SELF_HOST_LLVM_HANDOFFS = Object.freeze([
   // User SDKs keep libcjcj-llvm-passes-plugin.{so,dylib,dll}, which the driver loads for opt/LTO.
   CANGJIE_PASSES_ARCHIVE,
   path.posix.dirname(SELF_HOST_LLVM_SHIM),
-  path.posix.dirname(LEGACY_SELF_HOST_LLVM_SHIM),
 ]);
-
-/** The shim object under `native`: the current path, else a pre-rename native base's copy. */
-export function selfHostLlvmShim(native) {
-  const current = path.join(native, SELF_HOST_LLVM_SHIM);
-  const legacy = path.join(native, LEGACY_SELF_HOST_LLVM_SHIM);
-  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
-}
 
 /** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
 export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
