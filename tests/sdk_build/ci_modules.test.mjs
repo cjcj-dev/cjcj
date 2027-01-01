@@ -3057,3 +3057,15 @@ test('every workflow build-runtime and build-extras invocation isolates cjpm fro
   assert.doesNotMatch(stage3.run, /rm -rf[^\n]*\.\.\/linux-host/, 'keep ../linux-host alive until after post-stage3 runtime rebuild');
   assert.match(rebuildRt.run, /host_sdk=\.\.\/base\/host[\s\S]*host_sdk=\.\.\/linux-host[\s\S]*build-runtime\.mjs[^\n]*--host-sdk "\$host_sdk"/);
 });
+
+test('browser-wasm-sdk workflow fails closed on upstream jobs and requires matching release tag and repository', () => {
+  const { jobs } = workflow('browser-wasm-sdk');
+  assert.match(jobs['package-browser-sdk'].if, /needs\.verify-browser-sdk\.result == 'success'/);
+  assert.doesNotMatch(jobs['package-browser-sdk'].if, /!cancelled\(\)/);
+  assert.match(jobs['publish-browser-sdk'].if, /needs\.package-browser-sdk\.result == 'success'/);
+  assert.doesNotMatch(jobs['publish-browser-sdk'].if, /!cancelled\(\)/);
+  assert.equal(jobs['publish-browser-sdk'].env.GH_REPO, '${{ github.repository }}');
+  const uploadRun = jobs['publish-browser-sdk'].steps.map((s) => s.run ?? '').join('\n');
+  assert.match(uploadRun, /\[\[ "\$RELEASE_TAG" == "v\$\{VERSION\}" \]\]/);
+  assert.match(uploadRun, /gh release upload "\$RELEASE_TAG"[^\n]*--repo "\$GH_REPO"/);
+});

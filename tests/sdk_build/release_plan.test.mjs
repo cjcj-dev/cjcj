@@ -1909,9 +1909,9 @@ test('promotion rejects missing, foreign, tampered or shortcut metadata at any d
     assert.throws(() => promote({runs: {100: bad}}));
 });
 
-test('all five native smoke checks require their own successful step', () => {
+test('all six native and cross-relocation smoke checks require their own successful step', () => {
   const jobs = promoteJobs();
-  for (const name of ['package-windows-native', 'package-linux-x64', 'package-linux-aarch64',
+  for (const name of ['package-windows-native', 'package-windows-cross', 'package-linux-x64', 'package-linux-aarch64',
     'smoke-darwin-arm64', 'smoke-darwin-x64']) {
     const job = jobs.find(j => j.name.startsWith(name));
     for (const steps of [[], [{...job.steps[0], conclusion: 'skipped'}]])

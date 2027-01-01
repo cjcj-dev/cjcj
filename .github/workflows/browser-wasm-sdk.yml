@@ -110,7 +110,7 @@ jobs:
 
   package-browser-sdk:
     needs: verify-browser-sdk
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.compiler_run_id != '' }}
+    if: ${{ needs.verify-browser-sdk.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.compiler_run_id != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -216,7 +216,7 @@ jobs:
 
   publish-browser-sdk:
     needs: package-browser-sdk
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+    if: ${{ needs.package-browser-sdk.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-publish
@@ -225,6 +225,7 @@ jobs:
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       VERSION: ${{ inputs.version }}
       RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
@@ -235,9 +236,10 @@ jobs:
     - name: Verify checksum and attach browser SDK tarball to GitHub Release
       run: |-
         set -euo pipefail
+        [[ "$RELEASE_TAG" == "v${VERSION}" ]] || { echo "::error::release_tag ($RELEASE_TAG) must match v${VERSION}"; exit 1; }
         pkg="cjcj-v${VERSION}-wasm32-js-browser-sdk"
         dir="$RUNNER_TEMP/publish-browser-wasm-sdk"
         (cd "$dir" && sha256sum -c "${pkg}.tar.gz.sha256")
         kind=$(tar -xOf "$dir/${pkg}.tar.gz" "${pkg}/manifest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["compilerKind"])')
         [[ "$kind" == compiler ]] || { echo "::error::refusing to publish non-compiler tarball (compilerKind=$kind)"; exit 1; }
-        gh release upload "$RELEASE_TAG" "$dir/${pkg}.tar.gz" "$dir/${pkg}.tar.gz.sha256" --clobber
+        gh release upload "$RELEASE_TAG" "$dir/${pkg}.tar.gz" "$dir/${pkg}.tar.gz.sha256" --repo "$GH_REPO" --clobber

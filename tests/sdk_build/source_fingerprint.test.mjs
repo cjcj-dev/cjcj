@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
-import { isArtifactInput, sourceFingerprint, sameSource } from '../../build/lib/source-fingerprint.mjs';
+import { isArtifactInput, isCiInput, sourceFingerprint, ciFingerprint, sameSource } from '../../build/lib/source-fingerprint.mjs';
 import { ciGate, resolveCiAttestation } from '../../build/ci/runs.mjs';
 import { assertCiRunAttestsCommit } from '../../build/package/layout.mjs';
 
@@ -18,16 +18,33 @@ const inputs = [
   'build/wasip2/network.wit', 'build/wasip3/layout.mjs', 'build/lib/source-stamps.mjs',
   'build/extras/tools.patch', 'build/templates/envsetup.sh', 'build/common.mjs', 'build/setup.mjs',
   'build/train-pgo-profile.mjs', 'unknown/new-input',
+  '.github/workflows/release.yml', '.github/workflows/release-host-sdk.yml',
+  '.github/workflows/prepare.yml', '.github/workflows/browser-wasm-sdk.yml',
+  '.github/actions/setup-runner/action.yml',
+];
+const ciOnlyInputs = [
+  '.github/workflows/ci.yml', 'build/test-sdk.mjs',
+  'packages/compiler_unittest/src/example.cj', 'packages/sema/src/foo_test.cj',
 ];
 const inert = [
-  '.github/workflows/release.yml', '.gitignore', '.shellcheckrc', 'README.md', 'RELEASE_NOTES.md',
+  '.github/CODEOWNERS', '.gitignore', '.shellcheckrc', 'README.md', 'RELEASE_NOTES.md',
   'docs/guide.md', 'tests/sdk_build/a.test.mjs', 'unittests/a.cj', 'test/b.cj',
   'llvm_passes/test/a.ll', 'runtime_shim/tests/c.cpp', 'build/dependency-audit.md',
 ];
 
-test('fingerprint covers recipes and Wasm inputs and excludes workflow, docs and test paths', () => {
-  for (const file of inputs) assert.equal(isArtifactInput(file), true, file);
-  for (const file of inert) assert.equal(isArtifactInput(file), false, file);
+test('fingerprint covers recipes, release workflows, actions and Wasm inputs; CI gate also covers package tests and ci.yml', () => {
+  for (const file of inputs) {
+    assert.equal(isArtifactInput(file), true, file);
+    assert.equal(isCiInput(file), true, file);
+  }
+  for (const file of ciOnlyInputs) {
+    assert.equal(isArtifactInput(file), false, file);
+    assert.equal(isCiInput(file), true, file);
+  }
+  for (const file of inert) {
+    assert.equal(isArtifactInput(file), false, file);
+    assert.equal(isCiInput(file), false, file);
+  }
 });
 
 test('CLI fingerprints committed modes, paths and contents across refs independently of the worktree', t => {
@@ -54,8 +71,16 @@ test('CLI fingerprints committed modes, paths and contents across refs independe
   const docs = commit();
   assert.notEqual(first, docs);
   assert.equal(sourceFingerprint(docs, cwd), digest);
+  assert.equal(ciFingerprint(docs, cwd), ciFingerprint(first, cwd));
+  write('packages/sema/src/foo_test.cj', 'package sema\n');
+  const pkgTest = commit();
+  assert.equal(sourceFingerprint(pkgTest, cwd), digest, 'package test edits keep artifact fingerprint stable');
+  assert.notEqual(ciFingerprint(pkgTest, cwd), ciFingerprint(docs, cwd), 'package test edits invalidate CI gate fingerprint');
+  write('.github/workflows/release.yml', 'name: Release\n');
+  const wf = commit();
+  assert.notEqual(sourceFingerprint(wf, cwd), digest, 'release workflow edits invalidate artifact fingerprint');
   write(src, 'changed');
-  assert.equal(sourceFingerprint('HEAD', cwd), digest);
+  assert.equal(sourceFingerprint('HEAD', cwd), sourceFingerprint(wf, cwd));
   const changed = commit();
   const cli = (...args) => execFileSync(process.execPath,
     [path.join(repo, 'build/ci.mjs'), 'source-fingerprint', ...args], {cwd, encoding: 'utf8'}).trim();
@@ -93,6 +118,8 @@ test('only inert pushes and PRs with prior green builds skip the expensive CI jo
   assert.equal(gate({}), true);
   assert.equal(gate({event: 'pull_request'}), true);
   assert.equal(gate({branch: 'topic', gh: github({...ci, head_branch: 'topic'})}), true);
+  // A package-test-only or ci.yml change keeps artifact fingerprint equal but changes testFingerprint.
+  assert.equal(gate({testFingerprint: ref => (ref === sha ? '2' : '1').repeat(64)}), false);
   for (const changes of [
     {sha: changed}, {base: changed}, {event: 'workflow_dispatch'}, {currentRunId: '41'},
     {base: '0'.repeat(40)}, {base: ''}, {gh: () => ''}, {gh: () => {throw Error('offline');}},

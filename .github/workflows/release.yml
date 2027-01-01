@@ -525,7 +525,7 @@ jobs:
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
         RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
         echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host stdx overlay
@@ -676,7 +676,7 @@ jobs:
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
         RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
         echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$TOOLS_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
@@ -950,7 +950,7 @@ jobs:
       run: |
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
         echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host stdx overlay
@@ -1116,7 +1116,7 @@ jobs:
       run: |
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
         echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$TOOLS_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
@@ -1421,11 +1421,12 @@ jobs:
     - name: Compute cross-std artifact cache key
       id: cross_cache_key
       env:
-        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/compiler/cross-ast.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
+        # build-runtime.mjs, build-stdlib.mjs and setup.mjs with every module they import (guarded by cache_key_inputs.test.mjs).
+        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/common.mjs', 'build/compiler/cross-ast.mjs', 'build/compiler/link-options.mjs', 'build/compiler/windows.mjs', 'build/ci.mjs', 'build/ci/artifacts.mjs', 'build/ci/caches.mjs', 'build/ci/stdlib-shards.mjs', 'build/extras/components.mjs', 'build/lib/**', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
         # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
         STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |-
-        compiler_tree=$(git rev-parse HEAD:packages)
+        compiler_tree=$(node build/setup.mjs tree-hash --dir ../stage2 --paths bin,lib,modules,runtime,schema,third_party/llvm/bin,third_party/llvm/lib)
         node build/ci.mjs cross-std-cache-key \
           --platform "$PLATFORM" \
           --target "$TARGET" \

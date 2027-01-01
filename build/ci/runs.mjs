@@ -25,7 +25,7 @@
 
 import childProcess from 'node:child_process';
 import { loadPins } from '../common.mjs';
-import { sameSource, sourceFingerprint } from '../lib/source-fingerprint.mjs';
+import { ciFingerprint, sameSource, sourceFingerprint } from '../lib/source-fingerprint.mjs';
 import { CI_HOSTS, CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
 import { RUN_ID_RE } from './plans.mjs';
 
@@ -477,16 +477,23 @@ function greenPushes({ repo, query, gh }) {
 
 // A fast run can't vouch for another fast run. Look through it to a real build
 // on the trusted push branch, never a PR run from a similarly named fork.
-export function ciGate({ repo, sha, base, branch, event, currentRunId, gh = defaultGh, fingerprint = sourceFingerprint, log = () => {} }) {
+export function ciGate({
+  repo, sha, base, branch, event, currentRunId, gh = defaultGh,
+  fingerprint = sourceFingerprint,
+  testFingerprint = fingerprint === sourceFingerprint ? ciFingerprint : fingerprint,
+  log = () => {},
+}) {
   const source_fingerprint = fingerprint(sha);
   const full = { source_fingerprint, skip_build: false };
   if (!['push', 'pull_request'].includes(event) || !repo || !branch || !SHA_RE.test(base) || /^0+$/.test(base)) return full;
   try {
     if (fingerprint(base) !== source_fingerprint) return full;
+    if (testFingerprint(base) !== testFingerprint(sha)) return full;
     for (const ref of new Set([branch, 'master'])) {
       const runs = greenPushes({ repo, query: 'branch=' + encodeURIComponent(ref), gh });
       for (const run of runs) {
         if (run.head_branch !== ref || run.id === currentRunId || fingerprint(run.headSha) !== source_fingerprint) continue;
+        if (testFingerprint(run.headSha) !== testFingerprint(sha)) continue;
         const jobs = listRunJobs({ repo, runId: run.id, gh });
         if (CI_HOSTS.every(({ platform }) => jobs.some(job =>
           job.name.startsWith('build-and-smoke (' + platform + ',') && job.conclusion === 'success'))) {
