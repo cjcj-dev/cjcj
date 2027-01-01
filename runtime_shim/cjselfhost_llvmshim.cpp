@@ -1478,16 +1478,23 @@ extern "C" LLVMValueRef LLVMSelfhostCreateCopyNoRefStruct(LLVMBuilderRef Builder
     auto *callee = Intrinsic::getOrInsertDeclaration(module, Intrinsic::cj_copy_no_ref_struct, {sizeType});
     callee->setDoesNotThrow();
     callee->addFnAttr("gc-leaf-function");
-    auto as0i8 = [&](Value *p) -> Value * {
-        unsigned as = p->getType()->getPointerAddressSpace();
-        Value *i8p = builder->CreateBitCast(p, PointerType::get(ctx, as));
-        if (as == 0) {
-            return i8p;
+    const DataLayout &layout = module->getDataLayout();
+    auto asNative = [&](Value *p) -> Value * {
+        if (!p->getType()->isPointerTy()) {
+            FailConvertArgsType("copy operand is not a pointer");
         }
-        return builder->CreateIntToPtr(builder->CreatePtrToInt(i8p, Type::getInt64Ty(ctx)), ptrTy);
+        unsigned as = p->getType()->getPointerAddressSpace();
+        if (as == 0) {
+            return p;
+        }
+        // Only integral pointers of equal width can share an integer bridge.
+        if (layout.isNonIntegralAddressSpace(as) || layout.getPointerSizeInBits(as) != layout.getPointerSizeInBits(0)) {
+            return builder->CreateAddrSpaceCast(p, ptrTy);
+        }
+        return builder->CreateIntToPtr(builder->CreatePtrToInt(p, layout.getIntPtrType(ctx, as)), ptrTy);
     };
     Value *sizeAdj = builder->CreateZExtOrTrunc(size, sizeType);
-    std::vector<Value*> args{as0i8(dest), as0i8(source), sizeAdj};
+    std::vector<Value*> args{asNative(dest), asNative(source), sizeAdj};
     auto *inst = builder->CreateCall(callee->getFunctionType(), callee, args);
     (void)AggType;
     return wrap(inst);
