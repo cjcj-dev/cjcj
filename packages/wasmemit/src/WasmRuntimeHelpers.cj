@@ -618,6 +618,11 @@ private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UIn
     let lVal = f.addLocal(WASM_I32)
     let lOut = f.addLocal(WASM_I32)
     let lOutPos = f.addLocal(WASM_I32)
+    let lFracF = f.addLocal(WASM_F64)
+    let lHiF = f.addLocal(WASM_F64)
+    let lProd = f.addLocal(WASM_F64)
+    let lErr = f.addLocal(WASM_F64)
+    let lRem = f.addLocal(WASM_F64)
 
     // NaN check: v != v
     f.localGet(pV); f.localGet(pV); f.op(0x62u8) // f64.ne
@@ -742,10 +747,26 @@ private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UIn
     // multiplying fractional part by 1e6 never overflows i64.
     f.localGet(lV); f.op(0x9Cu8); f.localTee(lIntF) // f64.floor
     f.op(0xB1u8); f.localSet(lInt) // i64.trunc_f64_u
-    f.localGet(lV); f.localGet(lIntF); f.op(0xA1u8) // f64.sub
-    f.f64Const(1000000.0); f.op(0xA2u8) // f64.mul
-    f.f64Const(0.5); f.op(0xA0u8) // f64.add
-    f.op(0xB1u8); f.localTee(lFrac) // i64.trunc_f64_u
+    f.localGet(lV); f.localGet(lIntF); f.op(0xA1u8); f.localSet(lFracF) // f64.sub, exact
+
+    // Round the exact fraction * 1e6 half to even, like native printf. The f64 product is
+    // inexact, so recover its error: without the low 27 significand bits, and for those bits
+    // alone, the product with 1e6 is exact.
+    f.localGet(lFracF); f.op(0xBDu8); f.i64Const(-134217728); f.op(0x83u8) // i64.reinterpret_f64, i64.and
+    f.op(0xBFu8); f.localSet(lHiF) // f64.reinterpret_i64
+    f.localGet(lFracF); f.f64Const(1000000.0); f.op(0xA2u8); f.localSet(lProd) // f64.mul
+    f.localGet(lHiF); f.f64Const(1000000.0); f.op(0xA2u8); f.localGet(lProd); f.op(0xA1u8)
+    f.localGet(lFracF); f.localGet(lHiF); f.op(0xA1u8); f.f64Const(1000000.0); f.op(0xA2u8)
+    f.op(0xA0u8); f.localSet(lErr) // (hi * 1e6 - prod) + lo * 1e6
+    f.localGet(lProd); f.op(0xB1u8); f.localTee(lFrac) // i64.trunc_f64_u
+    f.localGet(lProd); f.localGet(lFrac); f.op(0xBAu8); f.op(0xA1u8); f.localTee(lRem) // f64.convert_i64_u, f64.sub
+    f.f64Const(0.5); f.op(0x64u8) // f64.gt
+    f.localGet(lRem); f.f64Const(0.5); f.op(0x61u8) // f64.eq
+    f.localGet(lErr); f.f64Const(0.0); f.op(0x64u8)
+    f.localGet(lErr); f.f64Const(0.0); f.op(0x61u8)
+    f.localGet(lFrac); f.op(0xA7u8); f.i32Const(1); f.op(0x71u8) // odd
+    f.op(0x71u8); f.op(0x72u8); f.op(0x71u8); f.op(0x72u8) // rem > .5 || rem == .5 && (err > 0 || err == 0 && odd)
+    f.op(0xADu8); f.op(0x7Cu8); f.localTee(lFrac) // i64.extend_i32_u, i64.add
     f.i64Const(1000000); f.op(0x5Au8) // i64.ge_u
     f.ifOp()
     f.localGet(lFrac); f.i64Const(1000000); f.op(0x7Du8); f.localSet(lFrac)

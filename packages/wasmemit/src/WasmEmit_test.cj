@@ -710,7 +710,9 @@ WebAssembly.instantiate(wasm, { cj: {
     process.stdout.write(out.join(','));
   } else if (mode === 'floats') {
     const dv = new DataView(e.memory.buffer);
-    const out = [Infinity, -Infinity, NaN, -0, 0, -1.5].map(value => {
+    // The second row holds exact ties (k / 128) and values just below or above a tie.
+    const out = [Infinity, -Infinity, NaN, -0, 0, -1.5,
+      0.0078125, 0.0234375, -0.0000005, 0.0000015, 0.1234565, 0.9999995, 0.99999949999, 5e-324].map(value => {
       const str = e.floatToString(value);
       const raw = dv.getUint32(str, true);
       return Buffer.from(e.memory.buffer, raw + 8 + dv.getUint32(str + 4, true), dv.getUint32(str + 8, true)).toString();
@@ -1093,7 +1095,8 @@ class WasmBinaryTest {
 
     @TestCase
     func floatToStringMatchesNativeSpecialValues(): Unit {
-        runProbe(BuildRuntimeProbe(), "floats", "inf,-inf,nan,-0.000000,0.000000,-1.500000")
+        runProbe(BuildRuntimeProbe(), "floats", "inf,-inf,nan,-0.000000,0.000000,-1.500000," +
+            "0.007812,0.023438,-0.000000,0.000002,0.123456,1.000000,0.999999,0.000000")
     }
 
     @TestCase
