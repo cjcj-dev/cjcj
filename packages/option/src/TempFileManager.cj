@@ -305,9 +305,10 @@ public class TempFileManager <: Resource {
     }
 
     // A fatal signal ends every compilation in the process, and its handler may run
-    // on a thread without a session. Sweep all of them without locking or allocating.
-    public func DeleteTempFilesSignalSafe(): Unit {
-        DeleteOwnFilesSignalSafe()
+    // on any thread. Sweep all sessions through statics, because looking up the current
+    // session reads thread-local storage. Nothing here locks or allocates.
+    public static func RemoveTempFilesSignalSafe(): Unit {
+        unscoped.DeleteOwnFilesSignalSafe()
         let managers = live.load().managers
         var i = 0
         while (i < managers.size) {

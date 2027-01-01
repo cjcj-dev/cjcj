@@ -27,7 +27,7 @@ private type WindowsConsoleHandler = CFunc<(UInt32) -> Bool>
 @When[os == "Windows"]
 private func windowsConsoleCtrlHandler(ctrlType: UInt32): Bool {
     let _ = ctrlType
-    TempFileManager.Instance().DeleteTempFilesSignalSafe()
+    TempFileManager.RemoveTempFilesSignalSafe()
     return false
 }
 
@@ -45,7 +45,7 @@ public func RegisterCrashExceptionHandler(): Unit {
 
 @When[os != "Windows" && os != "JS"]
 private func ctrlCSignalHandler(signum: Int32): Bool {
-    TempFileManager.Instance().DeleteTempFilesSignalSafe()
+    TempFileManager.RemoveTempFilesSignalSafe()
     unsafe {
         _exit(signum + 128)
     }

@@ -139,7 +139,7 @@ class TempFileSessionTest {
             WriteTemp(b, "unit")
             let kept = WriteTemp(saved, "unit")
             // The handler runs on a thread that never opened a session.
-            spawn { TempFileManager.Instance().DeleteTempFilesSignalSafe() }.get()
+            spawn { TempFileManager.RemoveTempFilesSignalSafe() }.get()
             @Expect(!exists(a.GetTempFolder()))
             @Expect(!exists(b.GetTempFolder()))
             @Expect(exists(kept))

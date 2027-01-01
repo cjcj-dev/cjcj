@@ -37,7 +37,7 @@ main(args: Array<String>): Int64 {
     if (args.size > 0 && args[0] == "normal") {
         manager.DeleteTempFiles()
     } else {
-        manager.DeleteTempFilesSignalSafe()
+        TempFileManager.RemoveTempFilesSignalSafe()
     }
     let fileRemoved = !FileUtil.FileExist(info.filePath)
     let directoryRemoved = !FileUtil.IsDir(directory)

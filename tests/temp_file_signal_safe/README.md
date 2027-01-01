@@ -19,7 +19,7 @@ Every invocation records build/run status, product archive and ELF hashes,
 full defined-symbol output, affinity, elapsed time, and uptime before/after.
 
 For the consumer control arm, replace only the product body of
-`DeleteTempFilesSignalSafe` with an empty return, rebuild the product, and run
+`RemoveTempFilesSignalSafe` with an empty return, rebuild the product, and run
 the same two-case fixture. Only `direct` must fail; `normal` must pass. Restore
 the source and rebuild before repeating. Separately disconnect the registered
 path insertion in `CreateTempBcFileInfo` to test the producer. For handler

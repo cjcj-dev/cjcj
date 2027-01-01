@@ -63,7 +63,7 @@ class OptionTest {
         manager.DeleteTempFiles()
         manager.DeleteTempFiles()
         @Expect(manager.IsDeletionComplete())
-        manager.DeleteTempFilesSignalSafe()
+        TempFileManager.RemoveTempFilesSignalSafe()
         @Expect(manager.IsDeletionComplete())
     }
 
