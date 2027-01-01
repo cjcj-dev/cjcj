@@ -12,6 +12,7 @@ private func BuildRuntimeProbe(): Array<UInt8> {
     let mod = WasmModuleBuilder()
     let rt = WasmRuntime(mod)
     mod.addExport("runeToString", WASM_EXPORT_FUNC, rt.fnRuneToStr)
+    mod.addExport("floatToString", WASM_EXPORT_FUNC, rt.fnF64ToStr)
     mod.addExport("alloc", WASM_EXPORT_FUNC, rt.fnAlloc)
     mod.addExport("rawArrayNew", WASM_EXPORT_FUNC, rt.fnRawArrayNew)
     mod.addExport("strNew", WASM_EXPORT_FUNC, rt.fnStrNew)
@@ -645,6 +646,14 @@ WebAssembly.instantiate(wasm, { cj: {
     });
     for (const cp of [0xd800, 0xdbff, 0xdfff, 0x110000]) trap(() => e.runeToString(cp));
     process.stdout.write(out.join(','));
+  } else if (mode === 'floats') {
+    const dv = new DataView(e.memory.buffer);
+    const out = [Infinity, -Infinity, NaN, -0, 0, -1.5].map(value => {
+      const str = e.floatToString(value);
+      const raw = dv.getUint32(str, true);
+      return Buffer.from(e.memory.buffer, raw + 8 + dv.getUint32(str + 4, true), dv.getUint32(str + 8, true)).toString();
+    });
+    process.stdout.write(out.join(','));
   } else if (mode === 'alloc') {
     assert.equal(e.memory.buffer.byteLength / 65536, 16);
     e.alloc(0x100000);
@@ -1015,6 +1024,11 @@ class WasmBinaryTest {
     @TestCase
     func runeToStringEncodesScalarsAndRejectsSurrogates(): Unit {
         runProbe(BuildRuntimeProbe(), "runes", "41,c2a2,e4b8ad,f09f9880,ed9fbf,ee8080")
+    }
+
+    @TestCase
+    func floatToStringMatchesNativeSpecialValues(): Unit {
+        runProbe(BuildRuntimeProbe(), "floats", "inf,-inf,nan,-0.000000,0.000000,-1.500000")
     }
 
     @TestCase

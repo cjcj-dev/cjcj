@@ -120,15 +120,15 @@ public class WasmRuntime {
     } }
     public prop dataNaN: UInt32 { get() {
         if (let Some(v) <- _dataNaN) { return v }
-        let v = mod.addData("NaN".toArray(), align: 1u32); _dataNaN = Some(v); v
+        let v = mod.addData("nan".toArray(), align: 1u32); _dataNaN = Some(v); v
     } }
     public prop dataInf: UInt32 { get() {
         if (let Some(v) <- _dataInf) { return v }
-        let v = mod.addData("Inf".toArray(), align: 1u32); _dataInf = Some(v); v
+        let v = mod.addData("inf".toArray(), align: 1u32); _dataInf = Some(v); v
     } }
     public prop dataNegInf: UInt32 { get() {
         if (let Some(v) <- _dataNegInf) { return v }
-        let v = mod.addData("-Inf".toArray(), align: 1u32); _dataNegInf = Some(v); v
+        let v = mod.addData("-inf".toArray(), align: 1u32); _dataNegInf = Some(v); v
     } }
     public prop dataPanicMsg: UInt32 { get() {
         if (compactTraps) { return compactTrapTable() }
@@ -635,7 +635,8 @@ private func emitF64ToStr(mod: WasmModuleBuilder, fnAlloc: UInt32, fnStrNew: UIn
     f.i32Const(i32Bits(dataNegInf)); f.i32Const(4); f.call(fnStrNew); f.returnOp()
     f.end()
 
-    f.localGet(pV); f.f64Const(0.0); f.op(0x63u8) // lt
+    // Test the sign bit, not v < 0, so that negative zero keeps its sign.
+    f.localGet(pV); f.op(0xBDu8); f.i64Const(0); f.op(0x53u8) // i64.reinterpret_f64, i64.lt_s
     f.ifOp()
     f.i32Const(1); f.localSet(lNeg)
     f.localGet(pV); f.op(0x9Au8); f.localSet(lV) // f64.neg
