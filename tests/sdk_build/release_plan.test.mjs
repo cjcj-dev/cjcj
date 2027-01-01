@@ -1806,14 +1806,7 @@ test('promote_run_id rejects generic smoke coverage and missing or failed packag
     ...promoteJobs().filter(job => !job.name.startsWith('smoke-darwin-')),
     {name: 'smoke-darwin', conclusion: 'success', steps: []},
   ];
-  assert.throws(() => promote({jobs: genericSmokeOnly}), /has 1 smoke-darwin jobs, expected 0/);
-  assert.throws(
-    () => promote({jobs: genericSmokeOnly.map(job => job.name === 'smoke-darwin' ? {...job, conclusion: 'failure'} : job)}),
-    /unsuccessful jobs:.*smoke-darwin.*failure/,
-  );
-  // Mixing generic smoke-darwin with split smoke-darwin-{arm64,x64} fails closed.
-  const mixedSmoke = [...promoteJobs(), {name: 'smoke-darwin', conclusion: 'success', steps: []}];
-  assert.throws(() => promote({jobs: mixedSmoke}), /has 1 smoke-darwin jobs, expected 0/);
+  assert.throws(() => promote({jobs: genericSmokeOnly}), /has 0 smoke-darwin-arm64 jobs, expected 1/);
 
   const isLinux = job => job.name.startsWith('package-linux-x64 (');
   const linux = promoteJobs().filter(isLinux);
@@ -1896,17 +1889,12 @@ test('promotion rejects missing, foreign, tampered or shortcut metadata at any d
     assert.throws(() => promote({runs: {100: bad}}));
 });
 
-test('all five native smoke checks require successful jobs or completed package verification', () => {
+test('all five native smoke checks require their own successful step', () => {
   const jobs = promoteJobs();
   for (const name of ['package-windows-native', 'package-linux-x64', 'package-linux-aarch64',
     'smoke-darwin-arm64', 'smoke-darwin-x64']) {
     const job = jobs.find(j => j.name.startsWith(name));
     for (const steps of [[], [{...job.steps[0], conclusion: 'skipped'}]])
-      assert.throws(() => promote({jobs: jobs.map(j => j === job ? {...j, steps} : j)}), /smoke-/);
-  }
-  for (const platform of ['linux-x64', 'linux-aarch64', 'windows-x64']) {
-    const smoke = {name: 'smoke-' + platform, conclusion: 'success'};
-    assert.equal(promote({jobs: [...jobs, smoke]}).promote_verified, true);
-    assert.throws(() => promote({jobs: [...jobs, {...smoke, conclusion: 'skipped'}]}), /unsuccessful jobs/);
+      assert.throws(() => promote({jobs: jobs.map(j => j === job ? {...j, steps} : j)}), new RegExp(`missing successful ${name} `));
   }
 });

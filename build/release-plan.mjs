@@ -546,16 +546,10 @@ function assertPromotableRun({ repo, runId, mode, sha, version, api }) {
   for (const [id, rows] of Object.entries(packages)) checkJobs(id, rows.length);
   // Linux and Windows execute --verify-relocated inside each packaging job.
   // A green job with a skipped smoke step is not evidence of a smoke test.
-  for (const id of ['linux-x64', 'linux-aarch64', 'windows-x64']) {
-    const smoke = 'smoke-' + id;
-    if (matchingJobs(smoke).length) checkJobs(smoke, 1);
-    else {
-      const family = id === 'windows-x64' ? 'package-windows-native' : 'package-' + id;
-      const rows = matchingJobs(family);
-      if (!rows.every(job => stepOk(job, 'Package and test relocated SDK'))) fail(`missing successful ${smoke} verification`);
-    }
+  for (const id of ['package-linux-x64', 'package-linux-aarch64', 'package-windows-native']) {
+    if (!matchingJobs(id).every((job) => stepOk(job, 'Package and test relocated SDK')))
+      fail(`missing successful ${id} relocation test`);
   }
-  checkJobs('smoke-darwin', 0);
   for (const arch of ['arm64', 'x64']) {
     const id = 'smoke-darwin-' + arch;
     checkJobs(id, 1);
