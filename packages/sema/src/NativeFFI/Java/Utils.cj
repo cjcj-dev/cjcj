@@ -97,17 +97,12 @@ public func IsJavaImplRegistryCompanionReferenceField(node: Node): Bool {
     if (node.astKind != ASTKind.VAR_DECL) {
         return false
     }
-    let field = node as VarDecl
-    if (let None <- field) {
+    let fieldOpt = node as VarDecl
+    let field = fieldOpt ?? return false
+    let outerDecl = field.outerDecl ?? return false
+    if (!IsImplReferenceWrapper(outerDecl)) {
         return false
     }
-    let outerDecl = field.getOrThrow().outerDecl
-    if (let None <- outerDecl) {
-        return false
-    }
-    if (!IsImplReferenceWrapper(outerDecl.getOrThrow())) {
-        return false
-    }
-    return field.getOrThrow().identifier.Val() ==
+    return field.identifier.Val() ==
         JAVA_IMPL_REGISTRY_COMPANION_REFERENCE_FIELD_NAME_IN_REFERENCE_WRAPPER
 }

@@ -4,6 +4,7 @@ import cjcj::ast.*
 import cjcj::modules.SemaImportManager
 import cjcj::utils.{NATIVE_HANDLE_GETTER_IDENT, NATIVE_HANDLE_IDENT}
 import std.collection.ArrayList
+import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, OBJ_C_BLOCK_IDENT, OBJ_C_FUNC_IDENT,
     OBJ_C_ID_IDENT, OBJ_C_LANG_PACKAGE_IDENT, OBJ_C_POINTER_IDENT}
 
@@ -99,10 +100,7 @@ public func IsObjCCompatible(ty: Ty, pos: TypePosition): Bool {
 // Upstream 1e741869, TypeMapper.cpp:304; type predicates live in ASTQuery.
 public func IsObjCCompatibleFuncTy(ty: Ty): Bool {
     let fTy = ty as FuncTy
-    if (fTy.isNone()) {
-        return false
-    }
-    let value = fTy.getOrThrow()
+    let value = fTy ?? return false
     if (value.isC) {
         return false
     }
@@ -126,9 +124,9 @@ public func IsObjCMirrorSubtype(ty: Ty): Bool {
     if (let Some(it) <- (ty as InterfaceTy)) {
         return HasMirrorSuperInterface(it.declPtr.getOrThrow())
     }
-    let ct = ty as ClassTy
-    if (ct.isNone()) { return false }
-    let value = ct.getOrThrow()
+    let ctOpt = ty as ClassTy
+    let ct = ctOpt ?? return false
+    let value = ct
     let hasMirrorSuperInterface = HasMirrorSuperInterface(value.decl.getOrThrow())
     let parent = value.GetSuperClassTy()
     if (parent.isNone() || parent.getOrThrow().IsObject()) { return hasMirrorSuperInterface }
@@ -160,18 +158,18 @@ public func IsNativeObjCIdMarker(ty: Ty): Bool {
 }
 
 private func GetCtorParams(fd: FuncDecl): Option<ArrayList<FuncParam>> {
-    if (!fd.TestAttr(Attribute.CONSTRUCTOR) || fd.funcBody.isNone() || fd.funcBody.getOrThrow().paramLists.isEmpty()) {
+    if (!fd.TestAttr(Attribute.CONSTRUCTOR) || fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) {
         return None
     }
-    return Some(fd.funcBody.getOrThrow().paramLists[0].params)
+    return Some(BodyOf(fd).paramLists[0].params)
 }
 
 private func IsNativeObjCIdMarkerParam(param: FuncParam): Bool {
-    return Ty.IsTyCorrect(param.GetTy()) && IsNativeObjCIdMarker(param.GetTy().getOrThrow())
+    return Ty.IsTyCorrect(param.GetTy()) && IsNativeObjCIdMarker(TyOf(param))
 }
 
 private func IsNativeHandleParam(param: FuncParam): Bool {
-    return Ty.IsTyCorrect(param.GetTy()) && param.GetTy().getOrThrow().IsPointer()
+    return Ty.IsTyCorrect(param.GetTy()) && TyOf(param).IsPointer()
 }
 
 private func HasNativeHandleBaseCtorSignature(fd: FuncDecl): Bool {
@@ -201,8 +199,8 @@ public func GetFuncMember(decl: ClassDecl, predicate: (FuncDecl) -> Bool): Optio
 }
 
 public func HasNativeObjCIdMarkerParam(fd: FuncDecl): Bool {
-    if (fd.funcBody.isNone() || fd.funcBody.getOrThrow().paramLists.isEmpty()) { return false }
-    for (param in fd.funcBody.getOrThrow().paramLists[0].params) {
+    if (fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) { return false }
+    for (param in BodyOf(fd).paramLists[0].params) {
         if (IsNativeObjCIdMarkerParam(param)) { return true }
     }
     return false
@@ -257,7 +255,7 @@ public func GetObjCImplRegistryCompanionSuperClass(decl: ClassDecl): Option<Clas
 public func IsObjCImplRegDataCtor(fd: FuncDecl): Bool {
     if (let Some(params) <- GetCtorParams(fd)) {
         if (params.isEmpty()) { return false }
-        if (let Some(tupleTy) <- (params[0].GetTy().getOrThrow() as TupleTy)) {
+        if (let Some(tupleTy) <- (TyOf(params[0]) as TupleTy)) {
             if (tupleTy.typeArgs.size != 2) { return false }
             if (let Some(decl) <- Ty.GetDeclOfTy(tupleTy.typeArgs[1])) { return IsObjCImplRegistryCompanion(decl) }
         }
@@ -266,13 +264,13 @@ public func IsObjCImplRegDataCtor(fd: FuncDecl): Bool {
 }
 
 public func GetObjCImplRegDataCtor(impl: ClassDecl, origin: FuncDecl): Option<FuncDecl> {
-    CJC_ASSERT(!origin.funcBody.getOrThrow().paramLists.isEmpty())
-    let originParams = origin.funcBody.getOrThrow().paramLists[0].params
+    CJC_ASSERT(!BodyOf(origin).paramLists.isEmpty())
+    let originParams = BodyOf(origin).paramLists[0].params
     for (member in impl.GetMemberDeclPtrs()) {
         if (let Some(fd) <- (member as FuncDecl)) {
             if (!IsObjCImplRegDataCtor(fd)) { continue }
-            CJC_ASSERT(!fd.funcBody.getOrThrow().paramLists.isEmpty())
-            let params = fd.funcBody.getOrThrow().paramLists[0].params
+            CJC_ASSERT(!BodyOf(fd).paramLists.isEmpty())
+            let params = BodyOf(fd).paramLists[0].params
             if (params.size != originParams.size + 1) { continue }
             var matched = true
             for (i in 1..params.size) {
@@ -301,10 +299,10 @@ public func IsGeneratedMember(decl: Decl): Bool {
 private func GetMirrorSuperClass(target: ClassLikeDecl): Option<ClassDecl> {
     if (let Some(classDecl) <- (target as ClassDecl)) {
         if (let Some(superClass) <- classDecl.GetSuperClassDecl()) {
-            if (IsObjCMirror(superClass.GetTy().getOrThrow())) {
+            if (IsObjCMirror(TyOf(superClass))) {
                 return Some(superClass)
             }
-            if (IsObjCImpl(superClass.GetTy().getOrThrow())) {
+            if (IsObjCImpl(TyOf(superClass))) {
                 return GetMirrorSuperClass(superClass)
             }
         }
@@ -386,7 +384,7 @@ public func GetNativeHandleGetter(target: ClassLikeDecl): Option<FuncDecl> {
 
 // C++ src/Sema/NativeFFI/ObjC/Utils/Common.cpp:155-165.
 public func GetObjCMirrorInterfaceHandleWrapper(importManager: SemaImportManager, target: ClassLikeDecl): Option<ClassDecl> {
-    CJC_ASSERT(IsObjCMirror(target.GetTy().getOrThrow()))
+    CJC_ASSERT(IsObjCMirror(TyOf(target)))
     let synthetic = importManager.GetImportedDecl<ClassDecl>(target.fullPackageName,
         NameGenerator.GenerateHandleWrapperName(target))
     CJC_NULLPTR_CHECK(synthetic)
@@ -423,28 +421,27 @@ public func IsNSObject(decl: ClassDecl): Bool { return NameGenerator.GetObjCDecl
 public func IsNSString(decl: ClassDecl): Bool { return NameGenerator.GetObjCDeclName(decl) == "NSString" }
 public func IsGeneratedNSStringCtor(fd: FuncDecl): Bool {
     if (fd.identifier.Val() != "init" || !fd.TestAttr(Attribute.CONSTRUCTOR) ||
-        !fd.TestAttr(Attribute.COMPILER_ADD) || fd.funcBody.isNone() || fd.funcBody.getOrThrow().paramLists.isEmpty()) {
+        !fd.TestAttr(Attribute.COMPILER_ADD) || fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) {
         return false
     }
-    let params = fd.funcBody.getOrThrow().paramLists[0].params
+    let params = BodyOf(fd).paramLists[0].params
     return params.size == 1 && params[0].typeNode.getOrThrow().symbol.getOrThrow().name == "String"
 }
 public func IsGeneratedNSObjectToString(fd: FuncDecl): Bool {
     if (fd.identifier.Val() != "toString" || !fd.TestAttr(Attribute.COMPILER_ADD) ||
-        fd.funcBody.isNone() || fd.funcBody.getOrThrow().paramLists.isEmpty()) { return false }
-    return fd.funcBody.getOrThrow().paramLists[0].params.isEmpty()
+        fd.funcBody.isNone() || BodyOf(fd).paramLists.isEmpty()) { return false }
+    return BodyOf(fd).paramLists[0].params.isEmpty()
 }
 private func IsGeneratedStringConversion(fd: FuncDecl): Bool {
-    let owner = GetOwnerClass(fd)
-    if (owner.isNone()) { return false }
-    return (IsNSString(owner.getOrThrow()) && IsGeneratedNSStringCtor(fd)) ||
-        (IsNSObject(owner.getOrThrow()) && IsGeneratedNSObjectToString(fd))
+    let owner = GetOwnerClass(fd) ?? return false
+    return (IsNSString(owner) && IsGeneratedNSStringCtor(fd)) ||
+        (IsNSObject(owner) && IsGeneratedNSObjectToString(fd))
 }
 
 public func IsValidObjCMirror(ty: Ty): Bool {
-    let classLikeTy = ty as ClassLikeTy
-    if (let None <- classLikeTy) { return false }
-    let value = classLikeTy.getOrThrow()
+    let classLikeTyOpt = ty as ClassLikeTy
+    let classLikeTy = classLikeTyOpt ?? return false
+    let value = classLikeTy
     if (let None <- value.commonDecl) { return false }
     if (!IsObjCMirror(value.commonDecl.getOrThrow())) { return false }
     for (parent in value.GetSuperInterfaceTys()) { if (!IsValidObjCMirror(parent)) { return false } }

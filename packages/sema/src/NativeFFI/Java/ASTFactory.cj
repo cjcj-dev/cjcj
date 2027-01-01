@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateJavaRefCall, InteropLibBridge, WithinFile}
+import cjcj::sema.NativeFFI.{CreateJavaRefCall, InteropLibBridge, TyOf, WithinFile}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG, CJC_NULLPTR_CHECK}
 
 public class ASTFactory {
@@ -46,13 +46,10 @@ public class ASTFactory {
     }
 
     private func WithLocalJniEnvPtr(curFile: File, builder: (Expr) -> Option<Block>): Option<Block> {
-        let envCall = ilib.CreateGetJniEnvCall(Some(curFile))
-        if (let None <- envCall) {
-            return None
-        }
-        let envVar = CreateTmpVarDecl(None, Some((envCall.getOrThrow() as Expr).getOrThrow()))
+        let envCall = ilib.CreateGetJniEnvCall(Some(curFile)) ?? return None
+        let envVar = CreateTmpVarDecl(None, Some((envCall as Expr).getOrThrow()))
         envVar.curFile = Some(curFile)
-        if (let Some(ty) <- envCall.getOrThrow().GetTy()) {
+        if (let Some(ty) <- envCall.GetTy()) {
             envVar.SetTy(ty)
         }
         let envRef = WithinFile<RefExpr>(CreateRefExpr(envVar), curFile)
@@ -94,7 +91,7 @@ public class ASTFactory {
 
     private func CreateInoutArg(expr: Expr): FuncArg {
         let arg = CreateFuncArg(expr)
-        let ty = arg.GetTy().getOrThrow()
+        let ty = TyOf(arg)
         let elementTy = if (ty.kind == TypeKind.TYPE_VARRAY) {
             CJC_ASSERT_WITH_MSG(!ty.typeArgs.isEmpty(), "VArray must be generic")
             ty.typeArgs[0]
@@ -121,7 +118,7 @@ public class ASTFactory {
 
     private func ArrayTemp(value: Expr, env: Expr, mutable!: Bool = false): VarDecl {
         let tmp = WithinFile<VarDecl>(CreateTmpVarDecl(None, Some(value)), env.curFile)
-        tmp.SetTy(value.GetTy().getOrThrow())
+        tmp.SetTy(TyOf(value))
         tmp.isVar = mutable
         return tmp
     }
@@ -195,11 +192,8 @@ public class ASTFactory {
             }
             return None
         }
-        let access = jni.CreateGetObjectArrayElementCall(env, array, index)
-        if (let None <- access) {
-            return None
-        }
-        let result = ArrayTemp(access.getOrThrow(), env)
+        let access = jni.CreateGetObjectArrayElementCall(env, array, index) ?? return None
+        let result = ArrayTemp(access, env)
         nodes.add(result)
         if (let Some(pending) <- CreateHandlePendingException(env)) {
             nodes.add(pending)
@@ -239,13 +233,10 @@ public class ASTFactory {
         scope: ClassLikeDecl): Option<Expr> {
         var ret = jniValue
         if (IsMirror(expectedTy) || IsImpl(expectedTy) || expectedTy.IsCoreOptionType()) {
-            let swapped = ilib.CreateSwapLocalWithGlobalRefCall(CloneExpr(env), ret)
-            if (let None <- swapped) {
-                return None
-            }
-            let gref = CreateTmpVarDecl(None, Some((swapped.getOrThrow() as Expr).getOrThrow()))
+            let swapped = ilib.CreateSwapLocalWithGlobalRefCall(CloneExpr(env), ret) ?? return None
+            let gref = CreateTmpVarDecl(None, Some((swapped as Expr).getOrThrow()))
             gref.curFile = ret.curFile
-            if (let Some(ty) <- swapped.getOrThrow().GetTy()) {
+            if (let Some(ty) <- swapped.GetTy()) {
                 gref.SetTy(ty)
             }
             block.body.add(gref)
@@ -272,27 +263,19 @@ public class ASTFactory {
         args: ArrayList<Expr>): Option<Block> {
         CJC_NULLPTR_CHECK(jniEnvPtr.curFile)
         let curFile = jniEnvPtr.curFile.getOrThrow()
-        let jclass = jclassCache.CreateJClassAccess(ctx, constructor.classTypeJniName, jniEnvPtr)
-        if (let None <- jclass) {
+        let jclass = jclassCache.CreateJClassAccess(ctx, constructor.classTypeJniName, jniEnvPtr) ?? return None
+        let jmethod = jmethodIdCache.CreateJMethodIdAccess(ctx, constructor, CloneExpr(jclass), jniEnvPtr) ??
             return None
-        }
-        let jmethod = jmethodIdCache.CreateJMethodIdAccess(ctx, constructor, CloneExpr(jclass.getOrThrow()), jniEnvPtr)
-        if (let None <- jmethod) {
-            return None
-        }
         let block = CreateBlock(ArrayList<Node>(), ilib.GetJavaEntityTy())
         var callInit: Option<Expr> = None
         if (args.isEmpty()) {
-            callInit = jni.CreateNewObjectCall(jniEnvPtr, jclass.getOrThrow(), jmethod.getOrThrow())
+            callInit = jni.CreateNewObjectCall(jniEnvPtr, jclass, jmethod)
         } else {
-            let jvalues = ConvertToJValues(args)
-            if (let None <- jvalues) {
-                return None
-            }
-            let jniArgs = CreateTmpVArrayVarDecl(jvalues.getOrThrow(), curFile)
+            let jvalues = ConvertToJValues(args) ?? return None
+            let jniArgs = CreateTmpVArrayVarDecl(jvalues, curFile)
             block.body.add(jniArgs, at: 0)
-            let classArg = CreateFuncArg(CloneExpr(jclass.getOrThrow()))
-            let methodArg = CreateFuncArg(CloneExpr(jmethod.getOrThrow()))
+            let classArg = CreateFuncArg(CloneExpr(jclass))
+            let methodArg = CreateFuncArg(CloneExpr(jmethod))
             let argRef = WithinFile<RefExpr>(CreateRefExpr(jniArgs), curFile)
             if (let Some(ty) <- jniArgs.GetTy()) {
                 argRef.SetTy(ty)
@@ -313,11 +296,8 @@ public class ASTFactory {
             block.body.add(pending)
         }
         let asObj = WithinFile<RefExpr>(CreateRefExpr(callRes), curFile)
-        let swapped = ilib.CreateSwapLocalWithGlobalRefCall(CloneExpr(jniEnvPtr), asObj)
-        if (let None <- swapped) {
-            return None
-        }
-        let entity = ilib.CreateJavaEntityJobjectCall(swapped.getOrThrow())
+        let swapped = ilib.CreateSwapLocalWithGlobalRefCall(CloneExpr(jniEnvPtr), asObj) ?? return None
+        let entity = ilib.CreateJavaEntityJobjectCall(swapped)
         if (let None <- entity) {
             return None
         }
@@ -371,22 +351,13 @@ public class ASTFactory {
         isVirtual!: Bool): Option<Block> {
         CJC_NULLPTR_CHECK(jniEnvPtr.curFile)
         let curFile = jniEnvPtr.curFile.getOrThrow()
-        let jclass = jclassCache.CreateJClassAccess(ctx, method.classTypeJniName, jniEnvPtr)
-        if (let None <- jclass) {
-            return None
-        }
-        let jmethod = jmethodIdCache.CreateJMethodIdAccess(ctx, method, CloneExpr(jclass.getOrThrow()), jniEnvPtr)
-        if (let None <- jmethod) {
-            return None
-        }
+        let jclass = jclassCache.CreateJClassAccess(ctx, method.classTypeJniName, jniEnvPtr) ?? return None
+        let jmethod = jmethodIdCache.CreateJMethodIdAccess(ctx, method, CloneExpr(jclass), jniEnvPtr) ?? return None
         let block = CreateBlock(ArrayList<Node>(), Some(retTy))
         var jniArgs: Option<FuncArg> = None
         if (!args.isEmpty()) {
-            let jvalues = ConvertToJValues(args)
-            if (let None <- jvalues) {
-                return None
-            }
-            let argVar = CreateTmpVArrayVarDecl(jvalues.getOrThrow(), curFile)
+            let jvalues = ConvertToJValues(args) ?? return None
+            let argVar = CreateTmpVArrayVarDecl(jvalues, curFile)
             block.body.add(argVar, at: 0)
             let argRef = WithinFile<RefExpr>(CreateRefExpr(argVar), curFile)
             if (let Some(ty) <- argVar.GetTy()) {
@@ -396,14 +367,14 @@ public class ASTFactory {
         }
         var callInit: Option<Expr> = None
         if (method.isStatic) {
-            callInit = jni.CreateStaticJavaMethodCall(retTy, jniEnvPtr, jclass.getOrThrow(), jmethod.getOrThrow(),
+            callInit = jni.CreateStaticJavaMethodCall(retTy, jniEnvPtr, jclass, jmethod,
                 jniArgs)
         } else if (isVirtual) {
             callInit = jni.CreateVirtualInstanceJavaMethodCall(retTy, jniEnvPtr, jobjectInstance.getOrThrow(),
-                jmethod.getOrThrow(), jniArgs)
+                jmethod, jniArgs)
         } else {
             callInit = jni.CreateNonvirtualJavaMethodCall(retTy, jniEnvPtr, jobjectInstance.getOrThrow(),
-                jclass.getOrThrow(), jmethod.getOrThrow(), jniArgs)
+                jclass, jmethod, jniArgs)
         }
         if (let None <- callInit) {
             return None
@@ -460,21 +431,15 @@ public class ASTFactory {
         field: JavaMemberSignature, ty: Ty, scope: ClassLikeDecl): Option<Block> {
         CJC_NULLPTR_CHECK(jniEnvPtr.curFile)
         let curFile = jniEnvPtr.curFile.getOrThrow()
-        let jclass = jclassCache.CreateJClassAccess(ctx, field.classTypeJniName, jniEnvPtr)
-        if (let None <- jclass) {
-            return None
-        }
-        let jfield = jfieldIdCache.CreateJFieldIdAccess(ctx, field, CloneExpr(jclass.getOrThrow()), jniEnvPtr)
-        if (let None <- jfield) {
-            return None
-        }
+        let jclass = jclassCache.CreateJClassAccess(ctx, field.classTypeJniName, jniEnvPtr) ?? return None
+        let jfield = jfieldIdCache.CreateJFieldIdAccess(ctx, field, CloneExpr(jclass), jniEnvPtr) ?? return None
         let block = CreateBlock(ArrayList<Node>(), Some(ty))
         var callInit: Option<Expr> = None
         if (field.isStatic) {
-            callInit = jni.CreateGetStaticJavaFieldCall(ty, jniEnvPtr, jclass.getOrThrow(), jfield.getOrThrow())
+            callInit = jni.CreateGetStaticJavaFieldCall(ty, jniEnvPtr, jclass, jfield)
         } else {
             callInit = jni.CreateGetInstanceJavaFieldCall(ty, jniEnvPtr, jobjectInstance.getOrThrow(),
-                jfield.getOrThrow())
+                jfield)
         }
         if (let None <- callInit) {
             return None
@@ -509,33 +474,25 @@ public class ASTFactory {
 
     private func CreateJavaFieldSetCall(ctx: AfterTypeCheckContext, jniEnvPtr: Expr, jobjectInstance: Option<Expr>,
         field: JavaMemberSignature, ty: Ty, value: Expr): Option<Block> {
-        let jclass = jclassCache.CreateJClassAccess(ctx, field.classTypeJniName, jniEnvPtr)
-        if (let None <- jclass) {
-            return None
-        }
-        let jfield = jfieldIdCache.CreateJFieldIdAccess(ctx, field, CloneExpr(jclass.getOrThrow()), jniEnvPtr)
-        if (let None <- jfield) {
-            return None
-        }
-        let jniValue = if (ty.kind == TypeKind.TYPE_BOOLEAN) {
+        let jclass = jclassCache.CreateJClassAccess(ctx, field.classTypeJniName, jniEnvPtr) ?? return None
+        let jfield = jfieldIdCache.CreateJFieldIdAccess(ctx, field, CloneExpr(jclass), jniEnvPtr) ?? return None
+        let jniValueOpt = if (ty.kind == TypeKind.TYPE_BOOLEAN) {
             ilib.CreateJValueExpr(value)
         } else if (ty.IsPrimitive()) {
             Some(value)
         } else {
             ilib.CreateJObjectExpr(value)
         }
-        if (let None <- jniValue) {
-            return None
-        }
+        let jniValue = jniValueOpt ?? return None
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
         let block = CreateBlock(ArrayList<Node>(), Some(unitTy))
         var setCall: Option<Expr> = None
         if (field.isStatic) {
-            setCall = jni.CreateSetStaticJavaFieldCall(ty, jniEnvPtr, jclass.getOrThrow(), jfield.getOrThrow(),
-                jniValue.getOrThrow())
+            setCall = jni.CreateSetStaticJavaFieldCall(ty, jniEnvPtr, jclass, jfield,
+                jniValue)
         } else {
             setCall = jni.CreateSetInstanceJavaFieldCall(ty, jniEnvPtr, jobjectInstance.getOrThrow(),
-                jfield.getOrThrow(), jniValue.getOrThrow())
+                jfield, jniValue)
         }
         if (let None <- setCall) {
             return None

@@ -2,7 +2,7 @@ package cjcj::sema.NativeFFI.Java
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.{GetJavaMemberName, GetParamTys, Utils}
+import cjcj::sema.NativeFFI.{BodyOf, GetJavaMemberName, GetParamTys, TyOf, Utils}
 import cjcj::utils.CJC_ASSERT
 
 private enum JavaMemberKind <: Equatable<JavaMemberKind> {
@@ -83,8 +83,8 @@ public class JavaMemberSignature <: Hashable & Equatable<JavaMemberSignature> {
         CJC_ASSERT(!method.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.FINALIZER))
         CJC_ASSERT(IsMirror(outerDecl) || IsImpl(outerDecl))
         let className = JavaClassSignature.FromDecl(outerDecl)
-        let body = method.funcBody.getOrThrow()
-        let signature = utils.GetJavaTypeSignature(body.retType.getOrThrow().GetTy().getOrThrow(),
+        let body = BodyOf(method)
+        let signature = utils.GetJavaTypeSignature(TyOf(body.retType.getOrThrow()),
             GetParamTys(body.paramLists[0]), fullPackageName: method.fullPackageName)
         return JavaMemberSignature(className, GetJavaMemberName(method), signature, JavaMemberKind.METHOD,
             isStatic: method.TestAttr(Attribute.STATIC))
@@ -95,7 +95,7 @@ public class JavaMemberSignature <: Hashable & Equatable<JavaMemberSignature> {
         CJC_ASSERT(ctor.TestAttr(Attribute.CONSTRUCTOR))
         let outerDecl = (ctor.outerDecl.getOrThrow() as ClassLikeDecl).getOrThrow()
         let className = JavaClassSignature.FromDecl(outerDecl)
-        let paramTys = GetParamTys(ctor.funcBody.getOrThrow().paramLists[0])
+        let paramTys = GetParamTys(BodyOf(ctor).paramLists[0])
         var signature = "("
         for (paramTy in paramTys) {
             signature = signature + utils.GetJavaTypeSignature(paramTy)
@@ -112,7 +112,7 @@ public class JavaMemberSignature <: Hashable & Equatable<JavaMemberSignature> {
         let outerDecl = (propDecl.outerDecl.getOrThrow() as ClassLikeDecl).getOrThrow()
         CJC_ASSERT(IsMirror(outerDecl) || IsImpl(outerDecl))
         let className = JavaClassSignature.FromDecl(outerDecl)
-        let signature = utils.GetJavaTypeSignature(propDecl.GetTy().getOrThrow(), fullPackageName: propDecl.fullPackageName)
+        let signature = utils.GetJavaTypeSignature(TyOf(propDecl), fullPackageName: propDecl.fullPackageName)
         return JavaMemberSignature(className, GetJavaMemberName(propDecl), signature, JavaMemberKind.FIELD,
             isStatic: propDecl.TestAttr(Attribute.STATIC))
     }

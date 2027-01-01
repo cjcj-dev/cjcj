@@ -145,6 +145,21 @@ public func CreateFuncType(ty: FuncTy): FuncType {
     return typeNode
 }
 
+/** The type of a node that type checking must already have resolved. */
+public func TyOf(node: Node): Ty {
+    return node.GetTy().getOrThrow()
+}
+
+/** The body of a function that must have one at this stage. */
+public func BodyOf(fd: FuncDecl): FuncBody {
+    return fd.funcBody.getOrThrow()
+}
+
+/** Clones an expression, keeping it typed as `Expr`. */
+internal func CloneExpr(expr: Expr): Expr {
+    return (ASTCloner.Clone(expr) as Expr).getOrThrow()
+}
+
 public func WithinFile<T>(node: T, curFile: Option<File>): T where T <: Node {
     CJC_NULLPTR_CHECK(curFile)
     node.curFile = curFile
@@ -170,7 +185,7 @@ public func CreateCall(fd: Option<FuncDecl>, curFile: Option<File>,
     }
 
     let funcDecl = fd.getOrThrow()
-    let funcTy = (funcDecl.GetTy().getOrThrow() as FuncTy).getOrThrow()
+    let funcTy = (TyOf(funcDecl) as FuncTy).getOrThrow()
     return CreateCallExpr(WithinFile<RefExpr>(CreateRefExpr(funcDecl), curFile), args, fd, funcTy.retTy,
         CallKind.CALL_DECLARED_FUNCTION)
 }
@@ -212,7 +227,7 @@ public func CreateMemberCall(receiver: Option<Expr>, fd: Option<FuncDecl>,
     CJC_NULLPTR_CHECK(receiver)
     CJC_NULLPTR_CHECK(fd)
     let funcDecl = fd.getOrThrow()
-    let funcTy = (funcDecl.GetTy().getOrThrow() as FuncTy).getOrThrow()
+    let funcTy = (TyOf(funcDecl) as FuncTy).getOrThrow()
     let memberAccess = CreateMemberAccess(receiver.getOrThrow(), funcDecl)
     if (let Some(baseExpr) <- memberAccess.baseExpr) {
         CopyBasicInfo(baseExpr, memberAccess)
@@ -242,7 +257,7 @@ public func CreateMemberCall(typeManager: TypeManager, receiver: Expr, vd: VarDe
     args!: ArrayList<FuncArg> = ArrayList<FuncArg>()): CallExpr {
     let _ = typeManager
     CJC_NULLPTR_CHECK(receiver.GetTy())
-    let vdTy = vd.GetTy().getOrThrow()
+    let vdTy = TyOf(vd)
     CJC_ASSERT(vdTy.IsFunc() || vdTy.IsCFunc())
     let funcTy = (vdTy as FuncTy).getOrThrow()
     CJC_ASSERT(funcTy.paramTys.size == args.size)
@@ -269,9 +284,10 @@ public func CreateBoolMatch(selector: Expr, trueBranch: Expr, falseBranch: Expr,
     falsePattern.literal = CreateLitConstExpr(LitConstKind.BOOL, "false", boolTy)
     falsePattern.SetTy(boolTy)
 
-    let matchCases = ArrayList<MatchCase>()
-    matchCases.add(CreateMatchCase(truePattern, trueBranch))
-    matchCases.add(CreateMatchCase(falsePattern, falseBranch))
+    let matchCases = ArrayList<MatchCase>([
+        CreateMatchCase(truePattern, trueBranch),
+        CreateMatchCase(falsePattern, falseBranch)
+    ])
     let matchExpr = CreateMatchExpr(selector, matchCases, ty)
     AddCurFile(matchExpr, file: selector.curFile)
     return matchExpr
@@ -289,7 +305,7 @@ public func GetStringDecl(importManager: SemaImportManager): StructDecl {
 private func LambdaParamTys(params: ArrayList<FuncParam>): ArrayList<Ty> {
     let paramTys = ArrayList<Ty>()
     for (param in params) {
-        paramTys.add(param.GetTy().getOrThrow())
+        paramTys.add(TyOf(param))
     }
     return paramTys
 }
@@ -305,8 +321,7 @@ private func BuildReturningLambdaBody(nodes: ArrayList<Node>, retTy: Ty): (Array
     if (let Some(cloned) <- (ASTCloner.Clone(lastExpr) as Expr)) {
         retValue = cloned
     }
-    let unsafeNodes = ArrayList<Node>()
-    unsafeNodes.add(retValue)
+    let unsafeNodes = ArrayList<Node>([retValue])
     let unsafeBlock = CreateBlock(unsafeNodes, retTy)
     unsafeBlock.EnableAttr(Attribute.UNSAFE)
     return (bodyNodes, unsafeBlock)
@@ -389,7 +404,7 @@ public func GetArrayOperationKind(decl: Decl): ArrayOperationKind {
     if (let Some(funcDecl) <- (decl as FuncDecl)) {
         let funcName = funcDecl.identifier.Val()
         if (funcName == ARRAY_SUBSCRIPT_IDENT) {
-            let paramsNumber = funcDecl.funcBody.getOrThrow().paramLists[0].params.size
+            let paramsNumber = BodyOf(funcDecl).paramLists[0].params.size
             if (paramsNumber == 1) {
                 return ArrayOperationKind.GET
             } else if (paramsNumber == 2) {
@@ -495,7 +510,7 @@ extend BaseMangler {
 public func GetMangledMethodName(mangler: BaseMangler, params: ArrayList<FuncParam>, methodName: String): String {
     var name = methodName
     for (param in params) {
-        let paramTy = param.GetTy().getOrThrow()
+        let paramTy = TyOf(param)
         name += mangler.MangleType(paramTy).replace(".", "_")
     }
     return name
@@ -573,7 +588,7 @@ public func GetTypeByName(typeName: String): Type {
 public func GetInstantyForGenericTy(decl: Decl, actualTyArgMap: HashMap<String, Ty>,
     typeManager: TypeManager): Option<Ty> {
     let actualTypeArgs = ArrayList<Ty>()
-    for (typeArg in decl.GetTy().getOrThrow().typeArgs) {
+    for (typeArg in TyOf(decl).typeArgs) {
         if (let Some(actualTy) <- actualTyArgMap.get(typeArg.name)) {
             actualTypeArgs.add(actualTy)
         }
@@ -643,24 +658,22 @@ private func UnwrapAliasTy(ty: Ty): Ty {
     var current = ty
     while (let Some(aliasTy) <- (current as TypeAliasTy)) {
         let decl = aliasTy.declPtr.getOrThrow()
-        current = decl.typeNode.getOrThrow().GetTy().getOrThrow()
+        current = TyOf(decl.typeNode.getOrThrow())
     }
     return current
 }
 
 public func CreateReadPointerCall(importManager: SemaImportManager, typeManager: TypeManager, pointer: Expr): Expr {
-    let ptrTy = UnwrapAliasTy(pointer.GetTy().getOrThrow())
+    let ptrTy = UnwrapAliasTy(TyOf(pointer))
     CJC_ASSERT(ptrTy.IsPointer())
     let fd = importManager.GetCoreDecl<FuncDecl>("readPointer").getOrThrow()
     let ref = WithinFile<RefExpr>(CreateRefExpr(fd), pointer.curFile)
     ref.instTys.add(ptrTy)
-    ref.SetTy(typeManager.GetInstantiatedTy(fd.GetTy().getOrThrow(), GenerateTypeMapping(fd, ref.instTys)))
+    ref.SetTy(typeManager.GetInstantiatedTy(TyOf(fd), GenerateTypeMapping(fd, ref.instTys)))
     let int64Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
     let zero = WithinFile<LitConstExpr>(CreateLitConstExpr(LitConstKind.INTEGER, "0", int64Ty), pointer.curFile)
     let elemTy = ptrTy.typeArgs[0]
-    let args = ArrayList<FuncArg>()
-    args.add(CreateFuncArg((ASTCloner.Clone(pointer) as Expr).getOrThrow()))
-    args.add(CreateFuncArg(zero))
+    let args = ArrayList<FuncArg>([CreateFuncArg(CloneExpr(pointer)), CreateFuncArg(zero)])
     let call = CreateCallExpr(ref, args, Some(fd), Some(elemTy), CallKind.CALL_INTRINSIC_FUNCTION)
     call.EnableAttr(Attribute.UNSAFE)
     call.SetTy(elemTy)
@@ -668,14 +681,13 @@ public func CreateReadPointerCall(importManager: SemaImportManager, typeManager:
 }
 
 public func CreateGetPointerAddressCall(importManager: SemaImportManager, typeManager: TypeManager, pointer: Expr): Expr {
-    CJC_ASSERT(pointer.GetTy().getOrThrow().IsPointer())
+    CJC_ASSERT(TyOf(pointer).IsPointer())
     let fd = GetGetPointerAddressIntrinsicDecl(importManager)
     let ref = WithinFile<RefExpr>(CreateRefExpr(fd), pointer.curFile)
-    ref.instTys.add(pointer.GetTy().getOrThrow().typeArgs[0])
+    ref.instTys.add(TyOf(pointer).typeArgs[0])
     let uintTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UINT_NATIVE)
-    ref.SetTy(typeManager.GetFunctionTy([pointer.GetTy().getOrThrow()], uintTy))
-    let args = ArrayList<FuncArg>()
-    args.add(CreateFuncArg((ASTCloner.Clone(pointer) as Expr).getOrThrow()))
+    ref.SetTy(typeManager.GetFunctionTy([TyOf(pointer)], uintTy))
+    let args = ArrayList<FuncArg>([CreateFuncArg(CloneExpr(pointer))])
     let call = CreateCallExpr(ref, args, Some(fd), Some(uintTy), CallKind.CALL_INTRINSIC_FUNCTION)
     call.EnableAttr(Attribute.UNSAFE)
     return call

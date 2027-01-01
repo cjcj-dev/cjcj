@@ -3,6 +3,7 @@ package cjcj::sema.NativeFFI.Java
 import cjcj::ast.*
 import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
 import cjcj::sema.NativeFFI.IsJArray
+import cjcj::sema.NativeFFI.TyOf
 import cjcj::utils.INTEROPLIB_CFFI_JAVA_ENTITY
 
 private enum JavaTypePosition { | IN | OUT | BOTH }
@@ -59,7 +60,7 @@ class JavaInteropTypeChecker {
 
     private func IsJavaCompatible(ty: Ty, pos: JavaTypePosition): Bool {
         if (IsSupported(ty, pos)) {
-            if ((ty as ClassLikeTy).isSome() && IsJArray(ty)) {
+            if ((ty is ClassLikeTy) && IsJArray(ty)) {
                 return IsJavaCompatible(ty.typeArgs[0])
             }
             return true
@@ -72,12 +73,12 @@ class JavaInteropTypeChecker {
     }
 
     private func CheckParamTypes(fd: FuncDecl, kind: DiagKindRefactor): Unit {
-        let body = fd.funcBody ?? return
+        let body = fd.funcBody ?? return ()
         let outer = fd.outerDecl.getOrThrow()
         let isJavaArray = IsJArray(outer)
         for (params in body.paramLists) {
             for (param in params.params) {
-                if (!IsJavaCompatible(param.GetTy().getOrThrow(), JavaTypePosition.IN) && !isJavaArray) {
+                if (!IsJavaCompatible(TyOf(param), JavaTypePosition.IN) && !isJavaArray) {
                     let builder = DiagnoseRefactor(diag, kind, param, arguments: [GetJavaClassKind()])
                     builder.AddMainHintArguments(Ty.ToString(param.GetTy()))
                     builder.Emit()
@@ -92,7 +93,7 @@ class JavaInteropTypeChecker {
     private func CheckMethodTypes(fd: FuncDecl): Unit {
         if (let Some(body) <- fd.funcBody) {
             if (let Some(retType) <- body.retType) {
-                let retTy = retType.GetTy().getOrThrow()
+                let retTy = TyOf(retType)
                 if (!IsJavaCompatible(retTy, JavaTypePosition.OUT) &&
                     (!IsJArray(fd.outerDecl.getOrThrow()) || !retTy.IsGeneric())) {
                     let node: Node = if (!retType.begin.IsZero()) { retType } else { fd }
@@ -108,7 +109,7 @@ class JavaInteropTypeChecker {
     }
 
     private func CheckPropType(property: PropDecl): Unit {
-        if (!IsJavaCompatible(property.GetTy().getOrThrow())) {
+        if (!IsJavaCompatible(TyOf(property))) {
             let kind = if (isImpl) { DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible }
                 else { DiagKindRefactor.sema_java_mirror_prop_must_be_java_mirror }
             let builder = DiagnoseRefactor(diag, kind, property.typeNode.getOrThrow())

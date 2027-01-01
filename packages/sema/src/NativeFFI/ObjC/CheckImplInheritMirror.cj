@@ -1,12 +1,13 @@
 package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.TyOf
 import cjcj::basic.DiagKindRefactor
 
 public class CheckImplInheritMirror <: Handler<TypeCheckContext> {
     // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckImplInheritMirror.cpp:19-48.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
-        let targetTy = ctx.target.GetTy().getOrThrow()
+        let targetTy = TyOf(ctx.target)
         if (!IsObjCImpl(targetTy)) {
             return
         }

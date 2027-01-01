@@ -4,7 +4,7 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateMemberCall, CreateThisRef, WithinFile, WrapReturningLambdaCall}
+import cjcj::sema.NativeFFI.{CreateMemberCall, CreateThisRef, TyOf, WithinFile, WrapReturningLambdaCall}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
 // C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/RewriteObjCPointerAccess.cpp:29-32.
@@ -22,7 +22,7 @@ private func CreateZero(ty: Ty): Expr {
 private func HandleObjCPointerRead(ctx: InteropContext, callExpr: CallExpr): Unit {
     let memberAccess = (callExpr.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
     let receiver = (ASTCloner.Clone(memberAccess.baseExpr.getOrThrow()) as Expr).getOrThrow()
-    let elementType = receiver.GetTy().getOrThrow().typeArgs[0]
+    let elementType = TyOf(receiver).typeArgs[0]
     let rawCType = ctx.typeMapper.Cj2CType(elementType)
     let pointerType = ctx.typeManager.GetPointerTy(rawCType)
     let ptrFieldDecl = ctx.bridge.GetObjCPointerPointerField().getOrThrow()
@@ -35,9 +35,7 @@ private func HandleObjCPointerRead(ctx: InteropContext, callExpr: CallExpr): Uni
     let ptrExpr = ctx.factory.CreateUnsafePointerCast(
         CreateMemberAccess(receiver, ptrFieldDecl), rawCType)
     CopyBasicInfo(callExpr, ptrExpr)
-    let callArgs = ArrayList<FuncArg>()
-    callArgs.add(CreateFuncArg(ptrExpr))
-    callArgs.add(CreateFuncArg(CreateZero(int64Type)))
+    let callArgs = ArrayList<FuncArg>([CreateFuncArg(ptrExpr), CreateFuncArg(CreateZero(int64Type))])
     let call = WithinFile<CallExpr>(CreateCallExpr(readPointerRef, callArgs, Some(readPointerFunc),
         Some(rawCType), CallKind.CALL_INTRINSIC_FUNCTION), callExpr.curFile)
     let wrappedCall = ctx.factory.WrapEntity(call, elementType, withRetain: Retain.RETAINED)
@@ -50,8 +48,8 @@ private func HandleObjCPointerWrite(ctx: InteropContext, callExpr: CallExpr): Un
     let receiver = (ASTCloner.Clone(memberAccess.baseExpr.getOrThrow()) as Expr).getOrThrow()
     CJC_ASSERT(callExpr.args.size == 1)
     let valueArg = (ASTCloner.Clone(callExpr.args[0].expr.getOrThrow()) as Expr).getOrThrow()
-    CJC_ASSERT_WITH_MSG(!receiver.GetTy().getOrThrow().typeArgs.isEmpty(), "ObjCPointer typeArgs is empty")
-    let elementType = receiver.GetTy().getOrThrow().typeArgs[0]
+    CJC_ASSERT_WITH_MSG(!TyOf(receiver).typeArgs.isEmpty(), "ObjCPointer typeArgs is empty")
+    let elementType = TyOf(receiver).typeArgs[0]
     let rawCType = ctx.typeMapper.Cj2CType(elementType)
     let pointerType = ctx.typeManager.GetPointerTy(rawCType)
     let ptrFieldDecl = ctx.bridge.GetObjCPointerPointerField().getOrThrow()
@@ -66,10 +64,11 @@ private func HandleObjCPointerWrite(ctx: InteropContext, callExpr: CallExpr): Un
     let ptrExpr = ctx.factory.CreateUnsafePointerCast(
         CreateMemberAccess(receiver, ptrFieldDecl), rawCType)
     CopyBasicInfo(callExpr, ptrExpr)
-    let callArgs = ArrayList<FuncArg>()
-    callArgs.add(CreateFuncArg(ptrExpr))
-    callArgs.add(CreateFuncArg(CreateZero(int64Type)))
-    callArgs.add(CreateFuncArg(ctx.factory.UnwrapEntity(valueArg)))
+    let callArgs = ArrayList<FuncArg>([
+        CreateFuncArg(ptrExpr),
+        CreateFuncArg(CreateZero(int64Type)),
+        CreateFuncArg(ctx.factory.UnwrapEntity(valueArg))
+    ])
     let call = WithinFile<CallExpr>(CreateCallExpr(writePointerRef, callArgs, Some(writePointerFunc),
         Some(unitType), CallKind.CALL_INTRINSIC_FUNCTION), callExpr.curFile)
     ctx.factory.SetDesugarExpr(callExpr, call)
@@ -90,12 +89,12 @@ public class RewriteObjCPointerAccess <: Handler<InteropContext> {
                     return VisitAction.WALK_CHILDREN
                 }
                 if (funcDecl.identifier.Val() == OBJCPOINTER_READ_METHOD && callExpr.args.isEmpty() &&
-                    IsObjCCompatible(callExpr.GetTy().getOrThrow())) {
+                    IsObjCCompatible(TyOf(callExpr))) {
                     HandleObjCPointerRead(ctx, callExpr)
                     return VisitAction.WALK_CHILDREN
                 }
                 if (funcDecl.identifier.Val() == OBJCPOINTER_WRITE_METHOD && callExpr.args.size == 1 &&
-                    IsObjCCompatible(callExpr.args[0].GetTy().getOrThrow())) {
+                    IsObjCCompatible(TyOf(callExpr.args[0]))) {
                     HandleObjCPointerWrite(ctx, callExpr)
                     return VisitAction.WALK_CHILDREN
                 }
@@ -191,12 +190,13 @@ public class RewriteObjCFuncCall <: Handler<InteropContext> {
                 let pointer = CreateMemberCall(
                     WithinFile<RefExpr>(CreateRefExpr(tmpVar), node.curFile), fptrAccessor)
                 let call = ctx.factory.CreateFuncCallViaOpaquePointer(pointer,
-                    ctx.typeMapper.Cj2CType(callExpr.GetTy().getOrThrow()), unwrappedArguments)
+                    ctx.typeMapper.Cj2CType(TyOf(callExpr)), unwrappedArguments)
                 call.curFile = node.curFile
-                let block = ArrayList<Node>()
-                block.add(tmpVar)
-                block.add(ctx.factory.WrapEntity(call, callExpr.GetTy().getOrThrow(),
-                    withRetain: Retain.RETAINED))
+                let block = ArrayList<Node>([
+                    tmpVar,
+                    ctx.factory.WrapEntity(call, TyOf(callExpr),
+                        withRetain: Retain.RETAINED)
+                ])
                 ctx.factory.SetDesugarExpr(callExpr, WrapReturningLambdaCall(ctx.typeManager, block))
                 return VisitAction.WALK_CHILDREN
             })
@@ -234,7 +234,7 @@ public class RewriteObjCBlockConstruction <: Handler<InteropContext> {
                     return VisitAction.WALK_CHILDREN
                 }
                 let arg = callExpr.args[0]
-                if (!arg.GetTy().getOrThrow().IsFunc()) {
+                if (!TyOf(arg).IsFunc()) {
                     return VisitAction.WALK_CHILDREN
                 }
                 let clonedArg = (ASTCloner.Clone(arg.expr.getOrThrow()) as Expr).getOrThrow()

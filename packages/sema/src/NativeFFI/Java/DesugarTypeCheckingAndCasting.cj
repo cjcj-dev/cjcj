@@ -4,8 +4,8 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.{DiagKindRefactor, DiagnosticEngine}
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateBoolMatch, CreateCall, CreateJavaRefCall, CreateType, GetJavaJniClassName,
-    InteropLibBridge, Utils, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CreateBoolMatch, CreateCall, CreateJavaRefCall, CreateType, GetJavaJniClassName,
+    InteropLibBridge, TyOf, Utils, WithinFile}
 import cjcj::utils.V_COMPILER
 
 private class PatternVar {
@@ -46,18 +46,14 @@ public class DesugarTypeCheckingAndCasting {
         if (let None <- expr) {
             return false
         }
-        let castDecl = Ty.GetDeclOfTy(typeNode.getOrThrow().GetTy())
-        let objDecl = Ty.GetDeclOfTy(expr.getOrThrow().GetTy())
-        if (let None <- castDecl) {
+        let castDeclOpt = Ty.GetDeclOfTy(typeNode.getOrThrow().GetTy())
+        let objDeclOpt = Ty.GetDeclOfTy(expr.getOrThrow().GetTy())
+        let castDecl = castDeclOpt ?? return false
+        let objDecl = objDeclOpt ?? return false
+        if ((castDecl as ClassLikeDecl).isNone() || (objDecl as ClassLikeDecl).isNone()) {
             return false
         }
-        if (let None <- objDecl) {
-            return false
-        }
-        if ((castDecl.getOrThrow() as ClassLikeDecl).isNone() || (objDecl.getOrThrow() as ClassLikeDecl).isNone()) {
-            return false
-        }
-        let castClass = castDecl.getOrThrow()
+        let castClass = castDecl
         return IsMirror(castClass) || IsImpl(castClass)
     }
 
@@ -78,22 +74,13 @@ public class DesugarTypeCheckingAndCasting {
 
     private func CreateIsInstanceCall(jObjectVar: VarDecl, classTy: Ty, curFile: Option<File>): Option<Expr> {
         let isInstanceOfDecl = ilib.GetIsInstanceOf()
-        if (let None <- isInstanceOfDecl) {
-            return None
-        }
-        let fd = isInstanceOfDecl.getOrThrow()
-        let envCall = ilib.CreateGetJniEnvCall(curFile)
-        if (let None <- envCall) {
-            return None
-        }
+        let fd = isInstanceOfDecl ?? return None
+        let envCall = ilib.CreateGetJniEnvCall(curFile) ?? return None
         let javaRefExpr = CreateJavaRefCall(WithinFile<RefExpr>(CreateRefExpr(jObjectVar), curFile))
-        let nameTy = fd.funcBody.getOrThrow().paramLists[0].params[2].GetTy().getOrThrow()
+        let nameTy = TyOf(BodyOf(fd).paramLists[0].params[2])
         let nameLit = CreateLitConstExpr(LitConstKind.STRING, GetJavaJniClassName(utils, classTy), nameTy)
         nameLit.curFile = curFile
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg(envCall.getOrThrow()))
-        args.add(CreateFuncArg(javaRefExpr))
-        args.add(CreateFuncArg(nameLit))
+        let args = ArrayList<FuncArg>([CreateFuncArg(envCall), CreateFuncArg(javaRefExpr), CreateFuncArg(nameLit)])
         if (let Some(call) <- CreateCall(isInstanceOfDecl, curFile, args: args)) {
             return Some(call)
         }
@@ -101,13 +88,13 @@ public class DesugarTypeCheckingAndCasting {
     }
 
     private func CreateNewGlobalJavaRef(javaRef: Expr, curFile: Option<File>): Option<Expr> {
-        let asObject = ilib.CreateAsJniJobjectCall(javaRef)
-        let env = ilib.CreateGetJniEnvCall(curFile)
-        if (asObject.isNone() || env.isNone()) { return None }
-        asObject.getOrThrow().curFile = curFile
-        let globalRef = ilib.CreateNewGlobalRefCall(env.getOrThrow(), asObject.getOrThrow(), false)
-        if (globalRef.isNone()) { return None }
-        if (let Some(entity) <- ilib.CreateJavaEntityJobjectCall(globalRef.getOrThrow())) {
+        let asObjectOpt = ilib.CreateAsJniJobjectCall(javaRef)
+        let envOpt = ilib.CreateGetJniEnvCall(curFile)
+        let asObject = asObjectOpt ?? return None
+        let env = envOpt ?? return None
+        asObject.curFile = curFile
+        let globalRef = ilib.CreateNewGlobalRefCall(env, asObject, false) ?? return None
+        if (let Some(entity) <- ilib.CreateJavaEntityJobjectCall(globalRef)) {
             return Some(entity)
         }
         return None
@@ -115,20 +102,13 @@ public class DesugarTypeCheckingAndCasting {
 
     private func CreateJObjectCast(jObjectVar: VarDecl, castDecl: ClassLikeDecl, castTy: Ty,
         curFile: Option<File>): Option<Expr> {
-        let isInstanceCall = CreateIsInstanceCall(jObjectVar, castTy, curFile)
-        if (let None <- isInstanceCall) {
-            return None
-        }
+        let isInstanceCall = CreateIsInstanceCall(jObjectVar, castTy, curFile) ?? return None
         let javarefExpr = CreateJavaRefCall(WithinFile<RefExpr>(CreateRefExpr(jObjectVar), curFile))
-        let globalRef = CreateNewGlobalJavaRef(javarefExpr, curFile)
-        if (globalRef.isNone()) { return None }
-        let unwrapped = ilib.UnwrapJavaEntity(globalRef.getOrThrow(), castTy, castDecl)
-        if (let None <- unwrapped) {
-            return None
-        }
-        let trueBranch = utils.CreateOptionSomeCall(unwrapped.getOrThrow(), castTy)
+        let globalRef = CreateNewGlobalJavaRef(javarefExpr, curFile) ?? return None
+        let unwrapped = ilib.UnwrapJavaEntity(globalRef, castTy, castDecl) ?? return None
+        let trueBranch = utils.CreateOptionSomeCall(unwrapped, castTy)
         let falseBranch = utils.CreateOptionNoneRef(castTy)
-        return Some(CreateBoolMatch(isInstanceCall.getOrThrow(), trueBranch, falseBranch, utils.GetOptionTy(castTy)))
+        return Some(CreateBoolMatch(isInstanceCall, trueBranch, falseBranch, utils.GetOptionTy(castTy)))
     }
 
     private func DesugarIsExpression(ie: IsExpr): Unit {
@@ -136,25 +116,17 @@ public class DesugarTypeCheckingAndCasting {
             return
         }
         let curFile = ie.curFile
-        let castTy = ie.isType.getOrThrow().GetTy().getOrThrow()
-        let jObjectDecl = utils.GetJObjectDecl()
-        if (let None <- jObjectDecl) {
-            return
-        }
-        let jObject = jObjectDecl.getOrThrow()
+        let castTy = TyOf(ie.isType.getOrThrow())
+        let jObject = utils.GetJObjectDecl() ?? return ()
         let jObjVarPattern = WithinFile<VarPattern>(CreateVarPattern(V_COMPILER, jObject.GetTy()), curFile)
         jObjVarPattern.varDecl.getOrThrow().curFile = curFile
-        let isInstanceCall = CreateIsInstanceCall(jObjVarPattern.varDecl.getOrThrow(), castTy, curFile)
-        if (let None <- isInstanceCall) {
-            return
-        }
+        let isInstanceCall = CreateIsInstanceCall(jObjVarPattern.varDecl.getOrThrow(), castTy, curFile) ?? return ()
         let left = ie.leftExpr.getOrThrow()
         let ctxExpr = (ASTCloner.Clone(left) as Expr).getOrThrow()
-        let typePattern = CreateTypePattern(jObjVarPattern, CreateType(jObject.GetTy().getOrThrow()), ctxExpr)
+        let typePattern = CreateTypePattern(jObjVarPattern, CreateType(TyOf(jObject)), ctxExpr)
         typePattern.needRuntimeTypeCheck = true
         typePattern.matchBeforeRuntime = false
-        let cases = ArrayList<MatchCase>()
-        cases.add(CreateMatchCase(typePattern, isInstanceCall.getOrThrow()))
+        let cases = ArrayList<MatchCase>([CreateMatchCase(typePattern, isInstanceCall)])
         let boolTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
         let falseLit = CreateLitConstExpr(LitConstKind.BOOL, "false", boolTy)
         falseLit.curFile = curFile
@@ -167,33 +139,23 @@ public class DesugarTypeCheckingAndCasting {
             return
         }
         let curFile = ae.curFile
-        let castTy = ae.asType.getOrThrow().GetTy().getOrThrow()
-        let castDeclNode = Ty.GetDeclOfTy(Some(castTy))
-        if (let None <- castDeclNode) {
+        let castTy = TyOf(ae.asType.getOrThrow())
+        let castDeclNode = Ty.GetDeclOfTy(Some(castTy)) ?? return ()
+        if (let None <- (castDeclNode as ClassLikeDecl)) {
             return
         }
-        if (let None <- (castDeclNode.getOrThrow() as ClassLikeDecl)) {
-            return
-        }
-        let castDecl = (castDeclNode.getOrThrow() as ClassLikeDecl).getOrThrow()
-        let jObjectDecl = utils.GetJObjectDecl()
-        if (let None <- jObjectDecl) {
-            return
-        }
-        let jObject = jObjectDecl.getOrThrow()
+        let castDecl = (castDeclNode as ClassLikeDecl).getOrThrow()
+        let jObject = utils.GetJObjectDecl() ?? return ()
         let jObjVarPattern = WithinFile<VarPattern>(CreateVarPattern(V_COMPILER, jObject.GetTy()), curFile)
         jObjVarPattern.varDecl.getOrThrow().curFile = curFile
-        let isInstanceMatch = CreateJObjectCast(jObjVarPattern.varDecl.getOrThrow(), castDecl, castTy, curFile)
-        if (let None <- isInstanceMatch) {
-            return
-        }
+        let isInstanceMatch = CreateJObjectCast(jObjVarPattern.varDecl.getOrThrow(), castDecl, castTy, curFile) ??
+            return ()
         let left = ae.leftExpr.getOrThrow()
         let ctxExpr = (ASTCloner.Clone(left) as Expr).getOrThrow()
-        let typePattern = CreateTypePattern(jObjVarPattern, CreateType(jObject.GetTy().getOrThrow()), ctxExpr)
+        let typePattern = CreateTypePattern(jObjVarPattern, CreateType(TyOf(jObject)), ctxExpr)
         typePattern.needRuntimeTypeCheck = true
         typePattern.matchBeforeRuntime = false
-        let cases = ArrayList<MatchCase>()
-        cases.add(CreateMatchCase(typePattern, isInstanceMatch.getOrThrow()))
+        let cases = ArrayList<MatchCase>([CreateMatchCase(typePattern, isInstanceMatch)])
         let noneRef = utils.CreateOptionNoneRef(castTy)
         noneRef.curFile = curFile
         cases.add(CreateMatchCase(WildcardPattern(), noneRef))
@@ -227,7 +189,7 @@ public class DesugarTypeCheckingAndCasting {
                     }
                     if (let Some(initializer) <- ilib.UnwrapJavaEntity(globalRef.getOrThrow(), patternVar.ty, classLike)) {
                         let castedVar = WithinFile<VarDecl>(
-                            CreateTmpVarDecl(Some(CreateType(classLike.GetTy().getOrThrow())), Some(initializer)), curFile)
+                            CreateTmpVarDecl(Some(CreateType(TyOf(classLike))), Some(initializer)), curFile)
                         castedVar.SetTy(patternVar.ty)
                         mapping.add(DeclPair(patternVar.decl, castedVar))
                         block.body.add(castedVar)
@@ -257,16 +219,12 @@ public class DesugarTypeCheckingAndCasting {
         if (typePatterns.isEmpty()) {
             return
         }
-        let jObjectDecl = utils.GetJObjectDecl()
-        if (let None <- jObjectDecl) {
-            return
-        }
-        let jObject = jObjectDecl.getOrThrow()
+        let jObject = utils.GetJObjectDecl() ?? return ()
         let patternVars = ArrayList<PatternVar>()
         let guards = ArrayList<Expr>()
         for (pat in typePatterns) {
             if (let Some(inner) <- pat.pattern) {
-                if ((inner as WildcardPattern).isSome()) {
+                if ((inner is WildcardPattern)) {
                     if (let Some(typeNode) <- pat.typeNode) {
                         if (let Some(ty) <- typeNode.GetTy()) {
                             let varPat = CreateVarPattern(V_COMPILER, Some(ty))
@@ -280,9 +238,9 @@ public class DesugarTypeCheckingAndCasting {
             if (let Some(varPat) <- (innerPat as VarPattern)) {
                 if (let Some(originalTy) <- varPat.GetTy()) {
                     if (let Some(varDecl) <- varPat.varDecl) {
-                        pat.typeNode = Some(CreateType(jObject.GetTy().getOrThrow()))
-                        varPat.SetTy(jObject.GetTy().getOrThrow())
-                        varDecl.SetTy(jObject.GetTy().getOrThrow())
+                        pat.typeNode = Some(CreateType(TyOf(jObject)))
+                        varPat.SetTy(TyOf(jObject))
+                        varDecl.SetTy(TyOf(jObject))
                         patternVars.add(PatternVar(varDecl, originalTy))
                         if (let Some(check) <- CreateIsInstanceCall(varDecl, originalTy, matchCase.curFile)) {
                             guards.add(check)
@@ -296,10 +254,8 @@ public class DesugarTypeCheckingAndCasting {
             return
         }
         var guard = guards[guards.size - 1]
-        var idx = guards.size - 2
-        while (idx >= 0) {
+        for (idx in (guards.size - 2)..=0 : -1) {
             guard = CreateBinaryExpr(guards[idx], guard, TokenKind.AND)
-            idx = idx - 1
         }
         if (let Some(oldGuard) <- matchCase.patternGuard) {
             let intro = CastAndSubstituteVars(oldGuard, patternVars)

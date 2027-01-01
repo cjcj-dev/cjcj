@@ -2,6 +2,7 @@ package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor
+import cjcj::sema.NativeFFI.TyOf
 import cjcj::sema.NativeFFI.GetForeignNameAnnotation
 
 // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckForeignName.cpp:22-37.
@@ -11,10 +12,7 @@ private func MustHaveForeignName(member: Decl): Bool {
     }
 
     let fd = (member as FuncDecl).getOrThrow()
-    if (fd.funcBody.isNone()) {
-        return false
-    }
-    let funcBody = fd.funcBody.getOrThrow()
+    let funcBody = fd.funcBody ?? return false
     if (funcBody.paramLists.isEmpty() || funcBody.paramLists[0].params.isEmpty()) {
         return false
     }
@@ -36,7 +34,7 @@ public class CheckForeignName <: Handler<TypeCheckContext> {
                 continue
             }
 
-            if (IsObjCImpl(ctx.target.GetTy().getOrThrow()) &&
+            if (IsObjCImpl(TyOf(ctx.target)) &&
                 !memberDecl.TestAttr(Attribute.PUBLIC)) {
                 continue
             }

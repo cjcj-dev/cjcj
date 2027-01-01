@@ -5,15 +5,15 @@ import cjcj::ast.*
 import cjcj::mangle.BaseMangler
 import cjcj::modules.SemaImportManager
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateMemberCall, CreateReadPointerCall, CreateType, GetJavaFQName, GetJavaMemberName,
-    GetMangledJniInitCjObjectFuncName, GetMangledMethodName, Utils}
+import cjcj::sema.NativeFFI.{BodyOf, CreateMemberCall, CreateReadPointerCall, CreateType, GetJavaFQName,
+    GetJavaMemberName, GetMangledJniInitCjObjectFuncName, GetMangledMethodName, TyOf, Utils}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
 private func GetUnderlyingTy(ty: Ty): Ty {
     if (let Some(aliasTy) <- (ty as TypeAliasTy)) {
         let decl = aliasTy.declPtr.getOrThrow()
         let typeNode = decl.typeNode.getOrThrow()
-        return GetUnderlyingTy(typeNode.GetTy().getOrThrow())
+        return GetUnderlyingTy(TyOf(typeNode))
     }
     return ty
 }
@@ -62,11 +62,11 @@ public class JniBridge {
         let _ = importManager
         let _ = mangler
         let _ = utils
-        return GetUnderlyingTy(jniEnvPtrDecl.getOrThrow().GetTy().getOrThrow())
+        return GetUnderlyingTy(TyOf(jniEnvPtrDecl.getOrThrow()))
     }
 
     private func GetJniJobjectDeclTy(): Ty {
-        return GetUnderlyingTy(jniJobjectDecl.getOrThrow().GetTy().getOrThrow())
+        return GetUnderlyingTy(TyOf(jniJobjectDecl.getOrThrow()))
     }
 
     private func GetRegistryIdJavaTy(): Ty {
@@ -114,8 +114,8 @@ public class JniBridge {
     public func GetJniMethodName(method: FuncDecl): String {
         let sampleJavaName = GetJavaMemberName(method)
         let fqname = GetJavaFQName(method.outerDecl.getOrThrow())
-        CJC_ASSERT_WITH_MSG(!method.funcBody.getOrThrow().paramLists.isEmpty(), "paramLists cannot be empty")
-        let mangledFuncName = GetMangledMethodName(mangler, method.funcBody.getOrThrow().paramLists[0].params,
+        CJC_ASSERT_WITH_MSG(!BodyOf(method).paramLists.isEmpty(), "paramLists cannot be empty")
+        let mangledFuncName = GetMangledMethodName(mangler, BodyOf(method).paramLists[0].params,
             sampleJavaName)
         return GetJavaNativeFunctionName(fqname, mangledFuncName)
     }
@@ -123,7 +123,7 @@ public class JniBridge {
     public func GetJniInitCjObjectFuncName(ctor: FuncDecl, isGeneratedCtor: Bool): String {
         let fqname = GetJavaFQName(ctor.outerDecl.getOrThrow())
         var mangledFuncName = GetMangledJniInitCjObjectFuncName(mangler,
-            ctor.funcBody.getOrThrow().paramLists[0].params, isGeneratedCtor)
+            BodyOf(ctor).paramLists[0].params, isGeneratedCtor)
         if ((ctor.outerDecl.getOrThrow() as EnumDecl).isSome()) {
             mangledFuncName = ctor.identifier.Val() + mangledFuncName
         }
@@ -170,18 +170,16 @@ public class JniBridge {
     }
 
     public func CreateNewObjectCall(env: Expr, jclass: Expr, jmethod: Expr): Option<Expr> {
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jclass) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jmethod) as Expr).getOrThrow())
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jclass) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jmethod) as Expr).getOrThrow()
+        ])
         return CallInterface("NewObject", env, args, None)
     }
 
     public func CreateNewObjectACall(env: Expr, jclass: FuncArg, jmethod: FuncArg, jniArgs: FuncArg): Option<Expr> {
         let args = ArrayList<Expr>()
-        let extra = ArrayList<FuncArg>()
-        extra.add(jclass)
-        extra.add(jmethod)
-        extra.add(jniArgs)
+        let extra = ArrayList<FuncArg>([jclass, jmethod, jniArgs])
         return CallInterface("NewObjectA", env, args, Some(extra))
     }
 
@@ -189,14 +187,14 @@ public class JniBridge {
         jniArgs: Option<FuncArg>): Option<Expr> {
         let tag = JniTypeTag(retTy)
         let name = if (jniArgs.isSome()) { "CallNonvirtual${tag}MethodA" } else { "CallNonvirtual${tag}Method" }
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jobject) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jclass) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jmethod) as Expr).getOrThrow())
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jobject) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jclass) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jmethod) as Expr).getOrThrow()
+        ])
         var extra: Option<ArrayList<FuncArg>> = None
         if (let Some(arg) <- jniArgs) {
-            let more = ArrayList<FuncArg>()
-            more.add(arg)
+            let more = ArrayList<FuncArg>([arg])
             extra = Some(more)
         }
         return CallInterface(name, env, args, extra)
@@ -206,13 +204,13 @@ public class JniBridge {
         jniArgs: Option<FuncArg>): Option<Expr> {
         let tag = JniTypeTag(retTy)
         let name = if (jniArgs.isSome()) { "Call${tag}MethodA" } else { "Call${tag}Method" }
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jobject) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jmethod) as Expr).getOrThrow())
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jobject) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jmethod) as Expr).getOrThrow()
+        ])
         var extra: Option<ArrayList<FuncArg>> = None
         if (let Some(arg) <- jniArgs) {
-            let more = ArrayList<FuncArg>()
-            more.add(arg)
+            let more = ArrayList<FuncArg>([arg])
             extra = Some(more)
         }
         return CallInterface(name, env, args, extra)
@@ -222,13 +220,13 @@ public class JniBridge {
         jniArgs: Option<FuncArg>): Option<Expr> {
         let tag = JniTypeTag(retTy)
         let name = if (jniArgs.isSome()) { "CallStatic${tag}MethodA" } else { "CallStatic${tag}Method" }
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jclass) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jmethod) as Expr).getOrThrow())
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jclass) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jmethod) as Expr).getOrThrow()
+        ])
         var extra: Option<ArrayList<FuncArg>> = None
         if (let Some(arg) <- jniArgs) {
-            let more = ArrayList<FuncArg>()
-            more.add(arg)
+            let more = ArrayList<FuncArg>([arg])
             extra = Some(more)
         }
         return CallInterface(name, env, args, extra)
@@ -236,37 +234,41 @@ public class JniBridge {
 
     public func CreateGetInstanceJavaFieldCall(ty: Ty, env: Expr, jobject: Expr, jfield: Expr): Option<Expr> {
         CJC_ASSERT(ty.kind != TypeKind.TYPE_UNIT)
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jobject) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jfield) as Expr).getOrThrow())
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jobject) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jfield) as Expr).getOrThrow()
+        ])
         return CallInterface("Get${JniTypeTag(ty)}Field", env, args, None)
     }
 
     public func CreateGetStaticJavaFieldCall(ty: Ty, env: Expr, jclass: Expr, jfield: Expr): Option<Expr> {
         CJC_ASSERT(ty.kind != TypeKind.TYPE_UNIT)
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jclass) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jfield) as Expr).getOrThrow())
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jclass) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jfield) as Expr).getOrThrow()
+        ])
         return CallInterface("GetStatic${JniTypeTag(ty)}Field", env, args, None)
     }
 
     public func CreateSetInstanceJavaFieldCall(ty: Ty, env: Expr, jobject: Expr, jfield: Expr,
         value: Expr): Option<Expr> {
         CJC_ASSERT(ty.kind != TypeKind.TYPE_UNIT)
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jobject) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jfield) as Expr).getOrThrow())
-        args.add(value)
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jobject) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jfield) as Expr).getOrThrow(),
+            value
+        ])
         return CallInterface("Set${JniTypeTag(ty)}Field", env, args, None)
     }
 
     public func CreateSetStaticJavaFieldCall(ty: Ty, env: Expr, jclass: Expr, jfield: Expr,
         value: Expr): Option<Expr> {
         CJC_ASSERT(ty.kind != TypeKind.TYPE_UNIT)
-        let args = ArrayList<Expr>()
-        args.add((ASTCloner.Clone(jclass) as Expr).getOrThrow())
-        args.add((ASTCloner.Clone(jfield) as Expr).getOrThrow())
-        args.add(value)
+        let args = ArrayList<Expr>([
+            (ASTCloner.Clone(jclass) as Expr).getOrThrow(),
+            (ASTCloner.Clone(jfield) as Expr).getOrThrow(),
+            value
+        ])
         return CallInterface("SetStatic${JniTypeTag(ty)}Field", env, args, None)
     }
 
@@ -325,13 +327,8 @@ public class JniNativeInterfaceBridge {
 
     public func CreateMemberCallByName(name: String, envPtr: Expr, args: ArrayList<Expr>,
         extra: Option<ArrayList<FuncArg>>): Option<Expr> {
-        let jniMember = FindMember(name)
-        if (let None <- jniMember) {
-            return None
-        }
-        let member = jniMember.getOrThrow()
-        let callArgs = ArrayList<FuncArg>()
-        callArgs.add(CreateFuncArg((ASTCloner.Clone(envPtr) as Expr).getOrThrow()))
+        let member = FindMember(name) ?? return None
+        let callArgs = ArrayList<FuncArg>([CreateFuncArg((ASTCloner.Clone(envPtr) as Expr).getOrThrow())])
         for (arg in args) {
             callArgs.add(CreateFuncArg(arg))
         }
@@ -340,10 +337,7 @@ public class JniNativeInterfaceBridge {
                 callArgs.add(arg)
             }
         }
-        if (let None <- member.GetTy()) {
-            return None
-        }
-        let memberTy = member.GetTy().getOrThrow()
+        let memberTy = member.GetTy() ?? return None
         if (!(memberTy.IsFunc() || memberTy.IsCFunc())) {
             return None
         }

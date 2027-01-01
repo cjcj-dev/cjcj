@@ -9,7 +9,8 @@ import cjcj::mangle.BaseMangler
 import cjcj::modules.SemaImportManager
 import cjcj::option.MaybeString
 import cjcj::sema.{MakeRangeForDeclIdentifier, TypeManager}
-import cjcj::sema.NativeFFI.{GetJavaFQName, GetJavaFQSourceCodeName, HasPredefinedJavaName, InteropLibBridge, IsJArray}
+import cjcj::sema.NativeFFI.{GetJavaFQName, GetJavaFQSourceCodeName, HasPredefinedJavaName, InteropLibBridge, IsJArray,
+    TyOf}
 import cjcj::utils.CJC_ASSERT
 
 // C++ src/Sema/NativeFFI/Java/AfterTypeCheck/DiagsInterop.cpp:16-31.
@@ -63,7 +64,7 @@ private func DiagJavaDeclCannotInheritPureCangjieType(
         let superDeclOpt = Ty.GetDeclOfTy(superType.GetTy())
         CJC_ASSERT(superDeclOpt.isSome())
         let superDecl = superDeclOpt.getOrThrow()
-        let superTy = superDecl.GetTy().getOrThrow()
+        let superTy = TyOf(superDecl)
         if (!IsMirror(superDecl) && !IsImpl(superDecl) && !superTy.IsObject() && !superTy.IsAny()) {
             AddNote(builder, superType,
                 "'" + superType.ToString() + "' is not a java-compatible type")
@@ -79,9 +80,9 @@ private func DiagJavaMirrorChildMustBeAnnotated(
 ): Unit {
     var parentDecl: Option<Decl> = None
     for (parentType in decl.inheritedTypes) {
-        if (let Some(parent) <- (parentType.GetTy().getOrThrow() as ClassTy)) {
+        if (let Some(parent) <- (TyOf(parentType) as ClassTy)) {
             parentDecl = Some<Decl>(parent.decl.getOrThrow())
-        } else if (let Some(parent) <- (parentType.GetTy().getOrThrow() as InterfaceTy)) {
+        } else if (let Some(parent) <- (TyOf(parentType) as InterfaceTy)) {
             parentDecl = Some<Decl>(parent.decl.getOrThrow())
         }
         if (parentDecl.isSome() && IsMirror(parentDecl.getOrThrow())) {
@@ -182,11 +183,7 @@ private func IsInstantiationWithJavaTypeAllowed(ty: Ty): Bool {
 }
 
 private func IsInstantiationWithJavaTypeAllowed(expr: NameReferenceExpr): Bool {
-    let target = expr.GetTarget()
-    if (let None <- target) {
-        return true
-    }
-    let targetDecl = target.getOrThrow()
+    let targetDecl = expr.GetTarget() ?? return true
     if (let Some(ty) <- targetDecl.GetTy()) {
         if (IsInstantiationWithJavaTypeAllowed(ty)) {
             return true
@@ -267,7 +264,7 @@ public class JavaInteropManager {
     private func CheckNonJavaSuperType(decl: ClassLikeDecl): Unit {
         CJC_ASSERT(IsMirror(decl) || IsImpl(decl))
         for (superDecl in decl.GetAllSuperDecls()) {
-            let superTy = superDecl.GetTy().getOrThrow()
+            let superTy = TyOf(superDecl)
             if (!IsMirror(superDecl) && !IsImpl(superDecl) && !superTy.IsObject() && !superTy.IsAny()) {
                 DiagJavaDeclCannotInheritPureCangjieType(diag, decl)
                 decl.EnableAttr(Attribute.IS_BROKEN)
@@ -275,7 +272,7 @@ public class JavaInteropManager {
             }
         }
         if (decl.TestAttr(Attribute.JAVA_EXPORT) &&
-            !IsJavaMirrorSubtype(decl.GetTy().getOrThrow())) {
+            !IsJavaMirrorSubtype(TyOf(decl))) {
             DiagnoseRefactor(diag,
                 DiagKindRefactor.sema_java_mirror_subtype_anno_must_inherit_mirror,
                 decl).Emit()
@@ -285,7 +282,7 @@ public class JavaInteropManager {
 
     // C++ TypeCheckJavaInterop.cpp:310-318.
     private func CheckJavaMirrorSubtypeAttrClassLikeDecl(decl: ClassLikeDecl): Unit {
-        if (IsJavaMirrorSubtype(decl.GetTy().getOrThrow())) {
+        if (IsJavaMirrorSubtype(TyOf(decl))) {
             if (!decl.TestAnyAttr(Attribute.JAVA_EXPORT, Attribute.JAVA_FOREIGN)) {
                 DiagJavaMirrorChildMustBeAnnotated(diag, decl)
                 decl.EnableAttr(Attribute.IS_BROKEN)
@@ -295,7 +292,7 @@ public class JavaInteropManager {
 
     // C++ TypeCheckJavaInterop.cpp:320-331.
     private func CheckExtendDecl(decl: ExtendDecl): Unit {
-        let ty = decl.extendedType.getOrThrow().GetTy().getOrThrow()
+        let ty = TyOf(decl.extendedType.getOrThrow())
         if (!IsMirror(ty) && !IsImpl(ty)) {
             return
         }

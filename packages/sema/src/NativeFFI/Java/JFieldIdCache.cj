@@ -63,26 +63,19 @@ public class JFieldIdCache {
 
     public func CreateJFieldIdAccess(ctx: AfterTypeCheckContext, field: JavaMemberSignature, jclass: Expr,
         envPtr: Expr): Option<Expr> {
-        if (let None <- envPtr.curFile) {
-            return None
-        }
-        let curFile = envPtr.curFile.getOrThrow()
+        let curFile = envPtr.curFile ?? return None
         let fieldVar = GetOrPut(ctx, field, curFile)
         let idTy = ilib.GetJniJfieldIdTy()
         let loaded = ilib.CreateGetFieldIdCall((ASTCloner.Clone(envPtr) as Expr).getOrThrow(),
-            (ASTCloner.Clone(jclass) as Expr).getOrThrow(), field.name, field.signature, field.isStatic)
-        if (let None <- loaded) {
-            return None
-        }
+            (ASTCloner.Clone(jclass) as Expr).getOrThrow(), field.name, field.signature, field.isStatic) ?? return None
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
         let ifNull = ArrayList<Node>()
         let assign = CreateAssignExpr(WithinFile<RefExpr>(CreateRefExpr(fieldVar), curFile),
-            (loaded.getOrThrow() as Expr).getOrThrow(), Some(unitTy))
+            (loaded as Expr).getOrThrow(), Some(unitTy))
         assign.curFile = Some(curFile)
         ifNull.add(assign)
         ifNull.add(WithinFile<RefExpr>(CreateRefExpr(fieldVar), curFile))
-        let ifNotNull = ArrayList<Node>()
-        ifNotNull.add(WithinFile<RefExpr>(CreateRefExpr(fieldVar), curFile))
+        let ifNotNull = ArrayList<Node>([WithinFile<RefExpr>(CreateRefExpr(fieldVar), curFile)])
         let cond = CreateIsPtrNullCheckCall(importManager, typeManager,
             WithinFile<RefExpr>(CreateRefExpr(fieldVar), curFile))
         let ifExpr = CreateIfExpr(cond, CreateBlock(ifNull, Some(idTy)),

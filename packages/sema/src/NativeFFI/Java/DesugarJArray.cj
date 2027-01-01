@@ -4,8 +4,8 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::modules.SemaImportManager
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{AreParamTypeKindsValid, CreateThisCall, CreateThrowExceptionCall, CreateType,
-    GetJavaMirrorWrappingConstructor, GetStringDecl, InteropLibBridge, IsJArray, WithinFile}
+import cjcj::sema.NativeFFI.{AreParamTypeKindsValid, BodyOf, CreateThisCall, CreateThrowExceptionCall, CreateType,
+    GetJavaMirrorWrappingConstructor, GetStringDecl, InteropLibBridge, IsJArray, TyOf, WithinFile}
 
 public class DesugarJArray {
     private let typeManager: TypeManager
@@ -25,10 +25,7 @@ public class DesugarJArray {
         if (let None <- file.curPackage) {
             return true
         }
-        if (let None <- node.curFile) {
-            return true
-        }
-        let nodeFile = node.curFile.getOrThrow()
+        let nodeFile = node.curFile ?? return true
         if (let None <- nodeFile.curPackage) {
             return true
         }
@@ -46,8 +43,7 @@ public class DesugarJArray {
     }
 
     private func IsSizeConstructor(constr: FuncDecl): Bool {
-        let kinds = ArrayList<TypeKind>()
-        kinds.add(TypeKind.TYPE_INT32)
+        let kinds = ArrayList<TypeKind>([TypeKind.TYPE_INT32])
         return IsJArrayConstructor(constr) && AreParamTypeKindsValid(constr, kinds)
     }
 
@@ -55,14 +51,12 @@ public class DesugarJArray {
         if (!IsJArrayConstructor(constr) || !constr.TestAttr(Attribute.COMPILER_ADD)) {
             return false
         }
-        let kinds = ArrayList<TypeKind>()
-        kinds.add(TypeKind.TYPE_INT32)
-        kinds.add(TypeKind.TYPE_STRUCT)
+        let kinds = ArrayList<TypeKind>([TypeKind.TYPE_INT32, TypeKind.TYPE_STRUCT])
         if (!AreParamTypeKindsValid(constr, kinds)) {
             return false
         }
         let strTy = GetStringDecl(importManager).GetTy().getOrThrow()
-        let params = constr.funcBody.getOrThrow().paramLists[0].params
+        let params = BodyOf(constr).paramLists[0].params
         if (let Some(ty) <- params[1].GetTy()) {
             return ty == strTy
         }
@@ -83,7 +77,7 @@ public class DesugarJArray {
     private func InsertJniTypeParamIntoConstructor(constr: FuncDecl): Unit {
         let strTy = GetStringDecl(importManager).GetTy().getOrThrow()
         let jniTypeParam = CreateFuncParam("$jniType", Some(CreateType(strTy)), None, Some(strTy))
-        constr.funcBody.getOrThrow().paramLists[0].params.add(jniTypeParam)
+        BodyOf(constr).paramLists[0].params.add(jniTypeParam)
         if (let Some(declTy) <- constr.GetTy()) {
             if (let Some(fty) <- (declTy as FuncTy)) {
             let paramTys = ArrayList<Ty>()
@@ -113,7 +107,7 @@ public class DesugarJArray {
         }
         let jniEnvVar = CreateTmpVarDecl(None, Some((envCall.getOrThrow() as Expr).getOrThrow()))
         jniEnvVar.curFile = Some(curFile)
-        let paramList = constr.funcBody.getOrThrow().paramLists[0]
+        let paramList = BodyOf(constr).paramLists[0]
         let envRef = WithinFile<RefExpr>(CreateRefExpr(jniEnvVar), curFile)
         let arrayCall = ilib.CreateCFFINewJavaArrayCall(envRef, paramList)
         if (let None <- arrayCall) {
@@ -141,16 +135,14 @@ public class DesugarJArray {
                 if (let Some(wrapping) <- GetJavaMirrorWrappingConstructor(classLike)) {
                     if (let Some(wrappingTy) <- wrapping.GetTy()) {
                         constr.constructorCall = ConstructorCall.OTHER_INIT
-                        let nodes = ArrayList<Node>()
-                        nodes.add(jniEnvVar)
-                        nodes.add(javaref.getOrThrow())
+                        let nodes = ArrayList<Node>([jniEnvVar, javaref.getOrThrow()])
                         let thisCall = CreateThisCall(outer, wrapping, wrappingTy, curFile)
                         let scopeBody = CreateBlock(nodes, ilib.GetJavaEntityTy())
                         scopeBody.curFile = Some(curFile)
                         let exclusive = WrapWithExclusiveScope(ctx, scopeBody, ilib.GetJavaEntityTy().getOrThrow())
                         if (exclusive.isNone()) { constr.EnableAttr(Attribute.IS_BROKEN); return }
                         thisCall.args.add(CreateFuncArg(exclusive.getOrThrow()))
-                        let body = constr.funcBody.getOrThrow().body.getOrThrow()
+                        let body = BodyOf(constr).body.getOrThrow()
                         body.body.clear()
                         body.body.add(thisCall)
                         return
@@ -191,7 +183,7 @@ public class DesugarJArray {
         if (let Some(curFile) <- constr.curFile) {
             let throwExpr = CreateThrowExceptionCall(importManager, typeManager,
                 "Internal error: unhandled call to JArray constructor", curFile)
-            constr.funcBody.getOrThrow().body.getOrThrow().body.add(throwExpr)
+            BodyOf(constr).body.getOrThrow().body.add(throwExpr)
         }
     }
 
@@ -259,25 +251,17 @@ public class DesugarJArray {
 
     private func ReplaceArrayAccess(ctx: AfterTypeCheckContext, file: File, call: CallExpr): Unit {
         let resolved = call.resolvedFunction
-        let owner = resolved.flatMap({ d => d.outerDecl })
-        if (let None <- owner) {
-            return
-        }
-        let outer = owner.getOrThrow()
+        let outer = resolved.flatMap({ d => d.outerDecl }) ?? return ()
         if (!IsJArray(outer) || resolved.getOrThrow().identifier.Val() != "[]" ||
             (call.args.size != 1 && call.args.size != 2)) {
             return
         }
-        let receiver = call.baseFunc.flatMap({ expr => expr as MemberAccess })
-            .flatMap({ member => member.baseExpr })
-        if (let None <- receiver) {
-            return
-        }
-        let array = receiver.getOrThrow()
+        let array = call.baseFunc.flatMap({ expr => expr as MemberAccess })
+            .flatMap({ member => member.baseExpr }) ?? return ()
         if (let None <- array.GetTy()) {
             return
         }
-        let typeArgs = array.GetTy().getOrThrow().typeArgs
+        let typeArgs = TyOf(array).typeArgs
         if (typeArgs.isEmpty()) {
             return
         }
@@ -294,7 +278,7 @@ public class DesugarJArray {
         }
         let arrayExpr = WithinFile<Expr>((ASTCloner.Clone(array) as Expr).getOrThrow(), file)
         if (let Some(body) <- factory.CreateArrayAccess(file, arrayExpr, index, value, elementTy, outer)) {
-            if (let Some(wrapped) <- WrapWithExclusiveScope(ctx, body, body.GetTy().getOrThrow())) {
+            if (let Some(wrapped) <- WrapWithExclusiveScope(ctx, body, TyOf(body))) {
                 call.desugarExpr = Some(wrapped)
                 call.desugarArgs = None
             }

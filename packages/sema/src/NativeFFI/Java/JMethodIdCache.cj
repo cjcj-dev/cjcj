@@ -63,26 +63,20 @@ public class JMethodIdCache {
 
     public func CreateJMethodIdAccess(ctx: AfterTypeCheckContext, method: JavaMemberSignature, jclass: Expr,
         envPtr: Expr): Option<Expr> {
-        if (let None <- envPtr.curFile) {
-            return None
-        }
-        let curFile = envPtr.curFile.getOrThrow()
+        let curFile = envPtr.curFile ?? return None
         let methodVar = GetOrPut(ctx, method, curFile)
         let idTy = ilib.GetJniJmethodIdTy()
         let loaded = ilib.CreateGetMethodIdCall((ASTCloner.Clone(envPtr) as Expr).getOrThrow(),
-            (ASTCloner.Clone(jclass) as Expr).getOrThrow(), method.name, method.signature, method.isStatic)
-        if (let None <- loaded) {
+            (ASTCloner.Clone(jclass) as Expr).getOrThrow(), method.name, method.signature, method.isStatic) ??
             return None
-        }
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
         let ifNull = ArrayList<Node>()
         let assign = CreateAssignExpr(WithinFile<RefExpr>(CreateRefExpr(methodVar), curFile),
-            (loaded.getOrThrow() as Expr).getOrThrow(), Some(unitTy))
+            (loaded as Expr).getOrThrow(), Some(unitTy))
         assign.curFile = Some(curFile)
         ifNull.add(assign)
         ifNull.add(WithinFile<RefExpr>(CreateRefExpr(methodVar), curFile))
-        let ifNotNull = ArrayList<Node>()
-        ifNotNull.add(WithinFile<RefExpr>(CreateRefExpr(methodVar), curFile))
+        let ifNotNull = ArrayList<Node>([WithinFile<RefExpr>(CreateRefExpr(methodVar), curFile)])
         let cond = CreateIsPtrNullCheckCall(importManager, typeManager,
             WithinFile<RefExpr>(CreateRefExpr(methodVar), curFile))
         let ifExpr = CreateIfExpr(cond, CreateBlock(ifNull, Some(idTy)),

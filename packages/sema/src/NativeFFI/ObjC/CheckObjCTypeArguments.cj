@@ -2,6 +2,7 @@ package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor
+import cjcj::sema.NativeFFI.TyOf
 import cjcj::sema.GetSyntaxTypeArguments
 
 // Upstream 1e741869, CheckObjCPointerTypeArguments.cpp.
@@ -49,7 +50,7 @@ public class CheckObjCPointerTypeArguments <: Handler<InteropContext> {
         if (typeUsage.TestAttr(Attribute.COMPILER_ADD)) {
             return
         }
-        let ty = typeUsage.GetTy().getOrThrow()
+        let ty = TyOf(typeUsage)
         if (ty.typeArgs.size != 1 || !IsObjCPointer(ty)) {
             return
         }
@@ -70,7 +71,7 @@ public class CheckObjCPointerTypeArguments <: Handler<InteropContext> {
         let target = call.resolvedFunction ?? return ()
         if (!target.TestAttr(Attribute.CONSTRUCTOR)) { return }
 
-        let ty = call.GetTy().getOrThrow()
+        let ty = TyOf(call)
         if (ty.typeArgs.size != 1 || !IsObjCPointer(ty)) {
             return
         }
@@ -86,11 +87,11 @@ public class CheckObjCPointerTypeArguments <: Handler<InteropContext> {
 private func FindIncompatibleTypeNode(_: InteropContext, tyArg: Type): Type {
     var errorRef: Type = tyArg
     if (let Some(fTy) <- (tyArg as FuncType)) {
-        if (!IsObjCCompatible(fTy.retType.getOrThrow().GetTy().getOrThrow(), TypePosition.OUT)) {
+        if (!IsObjCCompatible(TyOf(fTy.retType.getOrThrow()), TypePosition.OUT)) {
             errorRef = fTy.retType.getOrThrow()
         }
         for (arg in fTy.paramTypes) {
-            if (!IsObjCCompatible(arg.GetTy().getOrThrow(), TypePosition.IN)) {
+            if (!IsObjCCompatible(TyOf(arg), TypePosition.IN)) {
                 errorRef = arg
                 break
             }
@@ -153,7 +154,7 @@ public class CheckObjCFuncTypeArguments <: Handler<InteropContext> {
         if (typeUsage.TestAttr(Attribute.COMPILER_ADD)) {
             return
         }
-        let ty = typeUsage.GetTy().getOrThrow()
+        let ty = TyOf(typeUsage)
         if (ty.typeArgs.size != 1 || !IsObjCFuncOrBlock(ty)) {
             return
         }
@@ -174,7 +175,7 @@ public class CheckObjCFuncTypeArguments <: Handler<InteropContext> {
         let target = call.resolvedFunction ?? return ()
         if (!target.TestAttr(Attribute.CONSTRUCTOR)) { return }
 
-        let ty = call.GetTy().getOrThrow()
+        let ty = TyOf(call)
         if (ty.typeArgs.size != 1 || !IsObjCFuncOrBlock(ty)) {
             return
         }

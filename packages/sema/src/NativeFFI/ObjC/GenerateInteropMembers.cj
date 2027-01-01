@@ -2,6 +2,7 @@ package cjcj::sema.NativeFFI.ObjC
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::utils.CJC_ASSERT
 
 // C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertStringConversions.cpp:29-70.
@@ -11,18 +12,18 @@ public class InsertStringConversions <: Handler<InteropContext> {
             if (let Some(classDecl) <- (mirror as ClassDecl)) {
                 if (IsNSString(classDecl)) {
                     let funcDecl = GetFuncMember(classDecl, IsGeneratedNSStringCtor).getOrThrow()
-                    CJC_ASSERT(funcDecl.funcBody.getOrThrow().paramLists.size > 0)
-                    let funcParams = funcDecl.funcBody.getOrThrow().paramLists[0].params
+                    CJC_ASSERT(BodyOf(funcDecl).paramLists.size > 0)
+                    let funcParams = BodyOf(funcDecl).paramLists[0].params
                     CJC_ASSERT(funcParams.size == 1)
                     let convertCall = ctx.factory.CreateConvertToNSStringCall(
                         CreateRefExpr(funcParams[0]), classDecl, classDecl.curFile)
-                    funcDecl.funcBody.getOrThrow().body.getOrThrow().body.add(convertCall)
+                    BodyOf(funcDecl).body.getOrThrow().body.add(convertCall)
                 }
                 if (IsNSObject(classDecl)) {
                     let funcDecl = GetFuncMember(classDecl, IsGeneratedNSObjectToString).getOrThrow()
                     let nativeHandle = GetNativeHandleField(classDecl).getOrThrow()
                     let convertCall = ctx.factory.CreateDescriptionAsStringCall(CreateRefExpr(nativeHandle))
-                    funcDecl.funcBody.getOrThrow().body.getOrThrow().body.add(convertCall)
+                    BodyOf(funcDecl).body.getOrThrow().body.add(convertCall)
                 }
             }
         }
@@ -49,7 +50,7 @@ public class InsertGetObjCClass <: Handler<InteropContext> {
                 let getObjCClassDecl = ctx.factory.CreateGetObjCClassDecl(interfaceMirror)
                 let nodes = ArrayList<Node>()
                 nodes.add(ctx.factory.CreateThrowStaticMethodCallOnInterfaceExpr(mirror.curFile.getOrThrow()))
-                getObjCClassDecl.funcBody.getOrThrow().body = CreateBlock(nodes, getObjCClassDecl.GetTy())
+                BodyOf(getObjCClassDecl).body = CreateBlock(nodes, getObjCClassDecl.GetTy())
                 interfaceMirror.body.getOrThrow().decls.add(getObjCClassDecl)
             } else if (let Some(classMirror) <- (mirror as ClassDecl)) {
                 let getObjCClassFunc = ctx.factory.CreateGetObjCClass(classMirror)
@@ -81,9 +82,9 @@ public class GenerateObjCImplMembers <: Handler<InteropContext> {
                 let regDataCtor = (ASTCloner.Clone(origin) as FuncDecl).getOrThrow()
                 ctx.astTransformer.TransformToObjCImplRegDataCtorDecl(regDataCtor, impl, regComp)
                 ctx.astInserter.InsertInto(impl, regDataCtor)
-                ctx.astTransformer.TransformToObjCImplUserCtorBody(origin.funcBody.getOrThrow(), regDataCtor,
+                ctx.astTransformer.TransformToObjCImplUserCtorBody(BodyOf(origin), regDataCtor,
                     impl, regComp, ctx.factory.CreateGetCachedClassAccess(
-                        (impl.GetTy().getOrThrow() as ClassLikeTy).getOrThrow(), impl.curFile))
+                        (TyOf(impl) as ClassLikeTy).getOrThrow(), impl.curFile))
             }
         }
     }

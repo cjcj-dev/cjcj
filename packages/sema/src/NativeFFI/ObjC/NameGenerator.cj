@@ -8,6 +8,7 @@ import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.GetSingleArgumentAnnotationValue
 import cjcj::sema.NativeFFI.GetMangledMethodName
 import cjcj::utils.CJC_ABORT
+import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::utils.CJC_ASSERT
 
 // Mirrors Sema/NativeFFI/ObjC/Utils/NameGenerator.cpp:24-32.
@@ -45,7 +46,7 @@ public class NameGenerator {
 
     // Mirrors NameGenerator::GenerateInitCjObjectName(FuncDecl), NameGenerator.cpp:46-56.
     public func GenerateInitCjObjectName(target: FuncDecl): String {
-        let params = target.funcBody.getOrThrow().paramLists[0].params
+        let params = BodyOf(target).paramLists[0].params
         let ctorName = GetObjCDeclName(target)
         let mangledCtorName = GetMangledMethodName(mangler, params, ctorName)
         var name = GetObjCFullDeclName(target.outerDecl.getOrThrow()) + "_" + mangledCtorName
@@ -85,7 +86,7 @@ public class NameGenerator {
 
     // Mirrors NameGenerator::GenerateMethodWrapperName, NameGenerator.cpp:96-129.
     public func GenerateMethodWrapperName(target: FuncDecl): String {
-        let params = target.funcBody.getOrThrow().paramLists[0].params
+        let params = BodyOf(target).paramLists[0].params
         let methodName = GetObjCDeclName(target)
         let mangledMethodName = GetMangledMethodName(mangler, params, methodName)
         let outerDeclName = GetObjCFullDeclName(target.outerDecl.getOrThrow())
@@ -147,7 +148,7 @@ public class NameGenerator {
 
         if (let Some(funcDecl) <- (target as FuncDecl)) {
             if (let None <- funcDecl.funcBody) {
-                if (target.GetTy().getOrThrow().HasGeneric() && !target.identifierForLsp.isEmpty()) {
+                if (TyOf(target).HasGeneric() && !target.identifierForLsp.isEmpty()) {
                     var actualEnumName = target.identifier.Val().replace("$", "")
                     if (let Some(pos) <- actualEnumName.indexOf(target.identifierForLsp)) {
                         actualEnumName = actualEnumName[0..pos] + "_" + actualEnumName[pos..]
@@ -156,9 +157,9 @@ public class NameGenerator {
                 }
                 return target.identifier.Val()
             }
-            let funcBody = funcDecl.funcBody.getOrThrow()
+            let funcBody = BodyOf(funcDecl)
             if (funcBody.paramLists.isEmpty() || funcBody.paramLists[0].params.isEmpty()) {
-                if (target.GetTy().getOrThrow().HasGeneric() && !target.identifierForLsp.isEmpty()) {
+                if (TyOf(target).HasGeneric() && !target.identifierForLsp.isEmpty()) {
                     var actualEnumName = target.identifier.Val().replace("$", "")
                     if (let Some(pos) <- actualEnumName.indexOf(target.identifierForLsp)) {
                         actualEnumName = actualEnumName[0..pos] + "_" + actualEnumName[pos..]
@@ -229,7 +230,7 @@ public class NameGenerator {
             }
         }
 
-        let funcBody = target.funcBody.getOrThrow()
+        let funcBody = BodyOf(target)
         var actualArgumentSize: Int64 = 0
         for (paramList in funcBody.paramLists) {
             actualArgumentSize += paramList.params.size
@@ -242,23 +243,17 @@ public class NameGenerator {
         }
         if (actualArgumentSize > result.size) {
             let namedTail = ArrayList<String>()
-            var paramListIndex = funcBody.paramLists.size - 1
-            while (paramListIndex >= 0) {
+            for (paramListIndex in (funcBody.paramLists.size - 1)..=0 : -1) {
                 let params = funcBody.paramLists[paramListIndex].params
-                var paramIndex = params.size - 1
-                while (paramIndex >= 0) {
+                for (paramIndex in (params.size - 1)..=0 : -1) {
                     namedTail.add(params[paramIndex].identifier.Val())
                     if (namedTail.size + result.size == actualArgumentSize) {
-                        var tailIndex = namedTail.size - 1
-                        while (tailIndex >= 0) {
+                        for (tailIndex in (namedTail.size - 1)..=0 : -1) {
                             result.add(namedTail[tailIndex])
-                            tailIndex--
                         }
                         return result
                     }
-                    paramIndex--
                 }
-                paramListIndex--
             }
         }
         return result

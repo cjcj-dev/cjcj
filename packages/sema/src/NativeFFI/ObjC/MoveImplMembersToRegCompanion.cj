@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.ObjC
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{CreateZeroValue, WithinFile}
+import cjcj::sema.NativeFFI.{CreateZeroValue, TyOf, WithinFile}
 import cjcj::utils.CJC_ASSERT_WITH_MSG
 
 // Upstream a51ced71, AfterTypeCheck/Interop/MoveImplMembersToRegCompanion.cpp:38-62.
@@ -61,7 +61,7 @@ private func RewireMovedField(vd: VarDecl, target: MoveTarget, ctx: InteropConte
         ctx.astTransformer.TransformToObjCImplProxyProp(proxy, vd, target.regCompField)
         vd.isVar = true
         if (vd.initializer.isNone()) {
-            vd.initializer = Some(CreateZeroValue(ctx.importManager, ctx.typeManager, vd.GetTy().getOrThrow()))
+            vd.initializer = Some(CreateZeroValue(ctx.importManager, ctx.typeManager, TyOf(vd)))
         }
     }
     OpenUpForRegCompanions(vd)
@@ -108,11 +108,9 @@ private func RegionOf(cd: ClassDecl): Region {
 }
 
 private func IsNamedOnAnotherInstance(node: Node): Bool {
-    let ma = node as MemberAccess
-    if (ma.isNone()) {
-        return false
-    }
-    let base = ma.getOrThrow().baseExpr.getOrThrow() as RefExpr
+    let maOpt = node as MemberAccess
+    let ma = maOpt ?? return false
+    let base = ma.baseExpr.getOrThrow() as RefExpr
     if (let Some(ref) <- base) {
         if (ref.isThis || ref.isSuper) {
             return false
@@ -150,13 +148,10 @@ private func GetCalleeNamedOnSelf(call: CallExpr): Option<Decl> {
 }
 
 private func FindImportedMovedMember(ctx: InteropContext, impl: ClassDecl, proxy: Decl): Option<Decl> {
-    let regCompanion = ctx.GetRegCompanion(impl)
-    if (regCompanion.isNone()) {
-        return None
-    }
+    let regCompanion = ctx.GetRegCompanion(impl) ?? return None
     if (let Some(accessor) <- (proxy as FuncDecl)) {
         if (let Some(proxyProperty) <- accessor.propDecl) {
-            for (member in regCompanion.getOrThrow().GetMemberDecls()) {
+            for (member in regCompanion.GetMemberDecls()) {
                 if (member is VarDecl && member.identifier.Val() == proxyProperty.identifier.Val()) {
                     return Some(member)
                 }
@@ -164,7 +159,7 @@ private func FindImportedMovedMember(ctx: InteropContext, impl: ClassDecl, proxy
             return None
         }
     }
-    for (member in regCompanion.getOrThrow().GetMemberDecls()) {
+    for (member in regCompanion.GetMemberDecls()) {
         if (member is FuncDecl && member.identifier.Val() == proxy.identifier.Val() &&
             member.GetTy() == proxy.GetTy()) {
             return Some(member)
@@ -193,15 +188,12 @@ private func ResolveToImportedMovedMember(ctx: InteropContext, call: CallExpr): 
     if (impl.isNone() || impl.getOrThrow().fullPackageName == ctx.pkg.fullPackageName) {
         return
     }
-    let moved = FindImportedMovedMember(ctx, impl.getOrThrow(), proxy.getOrThrow())
-    if (moved.isNone()) {
-        return
-    }
-    if (let Some(fd) <- (moved.getOrThrow() as FuncDecl)) {
+    let moved = FindImportedMovedMember(ctx, impl.getOrThrow(), proxy.getOrThrow()) ?? return ()
+    if (let Some(fd) <- (moved as FuncDecl)) {
         RetargetCallee(call, fd)
         return
     }
-    let field = WithinFile<RefExpr>(CreateRefExpr((moved.getOrThrow() as VarDecl).getOrThrow()), call.curFile)
+    let field = WithinFile<RefExpr>(CreateRefExpr((moved as VarDecl).getOrThrow()), call.curFile)
     var access: Expr = field
     if ((proxy.getOrThrow() as FuncDecl).getOrThrow().isSetter) {
         CJC_ASSERT_WITH_MSG(!call.args.isEmpty(), "expected the value a property setter is called with")

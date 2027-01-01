@@ -1,21 +1,20 @@
 package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::basic.DiagKindRefactor
 
 public class CheckTopLevelFuncTypes <: Handler<TypeCheckContext> {
     // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckTopLevelFuncTypes.cpp:19-43.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
-        let fd = ctx.target as FuncDecl
-        if (fd.isNone()) {
-            return
-        }
+        let fdOpt = ctx.target as FuncDecl
+        let fd = fdOpt ?? return ()
 
-        let funcDecl = fd.getOrThrow()
-        let funcBody = funcDecl.funcBody.getOrThrow()
+        let funcDecl = fd
+        let funcBody = BodyOf(funcDecl)
         for (paramList in funcBody.paramLists) {
             for (param in paramList.params) {
-                if (!IsObjCCompatible(param.GetTy().getOrThrow(), TypePosition.IN)) {
+                if (!IsObjCCompatible(TyOf(param), TypePosition.IN)) {
                     let builder = DiagnoseRefactor(ctx.diag,
                         DiagKindRefactor.sema_objc_interop_toplevel_param_must_be_objc_compatible,
                         param.typeNode.getOrThrow(), funcDecl.identifier.Val())
@@ -26,7 +25,7 @@ public class CheckTopLevelFuncTypes <: Handler<TypeCheckContext> {
             }
         }
         if (let Some(retType) <- funcBody.retType) {
-            if (!IsObjCCompatible(retType.GetTy().getOrThrow(), TypePosition.OUT)) {
+            if (!IsObjCCompatible(TyOf(retType), TypePosition.OUT)) {
                 let builder = DiagnoseRefactor(ctx.diag,
                     DiagKindRefactor.sema_objc_interop_toplevel_ret_must_be_objc_compatible,
                     retType, funcDecl.identifier.Val())
