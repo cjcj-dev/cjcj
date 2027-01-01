@@ -1,6 +1,5 @@
 package cjcj::ast
 
-import cjcj::utils.CJC_NULLPTR_CHECK
 import std.collection.*
 import std.sync.AtomicOptionReference
 
@@ -267,14 +266,11 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public func GetMemberDeclPtrs(): ArrayList<Decl> {
         let results = ArrayList<Decl>(0)
         if (let Some(classDecl) <- (this as ClassDecl)) {
-            CJC_NULLPTR_CHECK(classDecl.body)
-            for (decl in classDecl.body.getOrThrow().decls) { results.add(decl) }
+            for (decl in requireSyntax(classDecl.body).decls) { results.add(decl) }
         } else if (let Some(interfaceDecl) <- (this as InterfaceDecl)) {
-            CJC_NULLPTR_CHECK(interfaceDecl.body)
-            for (decl in interfaceDecl.body.getOrThrow().decls) { results.add(decl) }
+            for (decl in requireSyntax(interfaceDecl.body).decls) { results.add(decl) }
         } else if (let Some(structDecl) <- (this as StructDecl)) {
-            CJC_NULLPTR_CHECK(structDecl.body)
-            for (decl in structDecl.body.getOrThrow().decls) { results.add(decl) }
+            for (decl in requireSyntax(structDecl.body).decls) { results.add(decl) }
         } else if (let Some(enumDecl) <- (this as EnumDecl)) {
             for (constructor in enumDecl.constructors) { results.add(constructor) }
             for (decl in enumDecl.members) { results.add(decl) }
@@ -804,8 +800,7 @@ public class TypeAliasDecl <: Decl {
         if (let Some(value) <- generic) {
             out += value.ToString()
         }
-        CJC_NULLPTR_CHECK(typeNode)
-        out += " = " + typeNode.getOrThrow().ToString()
+        out += " = " + requireSyntax(typeNode).ToString()
         return out
     }
 }
@@ -1129,8 +1124,7 @@ public class StructDecl <: InheritableDecl {
         if (let Some(value) <- hasConstOrFrozenInit) {
             return value
         }
-        CJC_NULLPTR_CHECK(body)
-        let decls = body.getOrThrow().decls
+        let decls = requireSyntax(body).decls
         var has = false
         for (decl in decls) {
             if (decl.TestAttr(Attribute.CONSTRUCTOR) && (decl.IsConst() || decl.HasAnno(AnnotationKind.FROZEN))) {
@@ -1232,8 +1226,7 @@ public class ClassDecl <: ClassLikeDecl {
         if (let Some(value) <- hasConstOrFrozenInit) {
             return value
         }
-        CJC_NULLPTR_CHECK(body)
-        let decls = body.getOrThrow().decls
+        let decls = requireSyntax(body).decls
         var has = false
         for (decl in decls) {
             if (decl.TestAttr(Attribute.CONSTRUCTOR) && (decl.IsConst() || decl.HasAnno(AnnotationKind.FROZEN))) {

@@ -9,6 +9,7 @@ public import cjcj::lex.{
     StringPartKindIndex, Token, TokenKind, TokenKindIndex, TokenKindLiteral, TokenKindValue, TokenPrecedence, TokenVecMap
 }
 public import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex, OverflowStrategyName}
+import cjcj::utils.CJC_ASSERT
 import std.collection.*
 
 // C++ AST consumes these support types from Basic/Lex/Utils. The public imports
@@ -128,6 +129,19 @@ public func EscapeToJsonString(input: String): String {
         }
     }
     return builder.toString()
+}
+
+// Missing required syntax aborts in debug builds and throws in release builds.
+internal func requireSyntax<T>(node: Option<T>): T where T <: Node {
+    if (let Some(value) <- node) { return value }
+    CJC_ASSERT(false)
+    return node.getOrThrow()
+}
+
+internal func joinSyntax<T>(values: ArrayList<T>, delimiter: String): String where T <: Node {
+    let parts = ArrayList<String>(values.size)
+    for (value in values) { parts.add(value.ToString()) }
+    return JoinStrings(parts, delimiter)
 }
 
 public func JoinStrings(values: ArrayList<String>, delimiter: String): String {
