@@ -149,13 +149,6 @@ static Align getPayloadAlign(const Module &M) {
   return commonAlignment(Align(alignEight), getObjectHeadSize(M));
 }
 
-// A reference slot inside the payload is pointer sized and pointer aligned
-// relative to the payload start: 4 on ARM32 and wasm32, 8 on 64-bit targets.
-static Align getRefSlotAlign(const Module &M) {
-  return commonAlignment(getPayloadAlign(M),
-                         M.getDataLayout().getPointerSize(0));
-}
-
 static uint32_t getArrayHeadSize(const Module &M) {
   if (!isWasmModule(M))
     return ArrayHeadSize;
@@ -1013,7 +1006,7 @@ private:
         AS1ToAS0 = Builder.CreateAddrSpaceCast(CI.getArgOperand(2),
                                                Builder.getPtrTy());
         NewInst = new StoreInst(CI.getArgOperand(0), AS1ToAS0, false,
-                                getRefSlotAlign(*M), CI.getIterator());
+                                getBarrierCopyAlign(AS1ToAS0, &CI), CI.getIterator());
         break;
       case Intrinsic::cj_gcread_ref:
         if (!canReplaceBarrierCall(CI, 0)) {
@@ -1023,7 +1016,7 @@ private:
         AS1ToAS0 = Builder.CreateAddrSpaceCast(CI.getArgOperand(1),
                                                Builder.getPtrTy());
         NewInst = new LoadInst(CI.getType(), AS1ToAS0, "", false,
-                               getRefSlotAlign(*M), CI.getIterator());
+                               getBarrierCopyAlign(AS1ToAS0, &CI), CI.getIterator());
         break;
       case Intrinsic::cj_gcwrite_struct:
         if (!canReplaceBarrierCall(CI, 0)) {

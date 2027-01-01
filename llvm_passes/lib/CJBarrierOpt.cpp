@@ -61,29 +61,24 @@ namespace llvm {
 Instruction *createStoreOrMems(CallBase *CI, IRBuilder<> &Builder) {
   if (!CI)
     return nullptr;
-  const DataLayout &DL = CI->getModule()->getDataLayout();
-  auto ABIAlign = [&DL](Type *Ty) {
-    if (auto *VecTy = dyn_cast<VectorType>(Ty))
-      return DL.getABITypeAlign(VecTy->getElementType());
-    return DL.getABITypeAlign(Ty);
-  };
   Instruction *NewInst = nullptr;
   switch (CI->getIntrinsicID()) {
   case Intrinsic::cj_gcwrite_ref:
   case Intrinsic::cj_gcwrite_static_ref: {
     Value *Val = cangjie::getValueArg(CI);
-    NewInst = Builder.CreateAlignedStore(Val, cangjie::getPointerArg(CI),
-                                         ABIAlign(Val->getType()));
+    Value *Slot = cangjie::getPointerArg(CI);
+    NewInst = Builder.CreateAlignedStore(Val, Slot, getBarrierCopyAlign(Slot, CI));
     break;
   }
   case Intrinsic::cj_gcread_ref:
-  case Intrinsic::cj_gcread_static_ref:
-    NewInst = Builder.CreateAlignedLoad(CI->getType(),
-                                        cangjie::getPointerArg(CI),
-                                        ABIAlign(CI->getType()));
+  case Intrinsic::cj_gcread_static_ref: {
+    Value *Slot = cangjie::getPointerArg(CI);
+    NewInst = Builder.CreateAlignedLoad(CI->getType(), Slot,
+                                        getBarrierCopyAlign(Slot, CI));
     NewInst->takeName(CI);
     CI->replaceAllUsesWith(NewInst);
     break;
+  }
   case Intrinsic::cj_gcwrite_struct:
   case Intrinsic::cj_gcread_struct:
   case Intrinsic::cj_gcwrite_static_struct:
@@ -858,7 +853,7 @@ private:
     for (auto &BB : *F) {
       bool IsSafepointBB = false;
       for (auto &I : BB) {
-        if (isa<LoadInst>(&I) && containsGCPtrType(I.getType())) {
+        if (isa<LoadInst>(&I) && isMemoryContainsGCPtrType(I.getType())) {
           fillUses(UsesMaps[&I], &I);
         }
         if (auto SI = dyn_cast<StoreInst>(&I)) {
@@ -895,8 +890,7 @@ private:
           continue;
         }
 
-        if (!containsGCPtrType(CB->getType()) &&
-            !isMemoryContainsGCPtrType(CB->getType())) {
+        if (!isMemoryContainsGCPtrType(CB->getType())) {
           continue;
         }
         fillUses(UsesMaps[CB], CB);
@@ -965,7 +959,12 @@ private:
       auto *ST = dyn_cast_or_null<StructType>(Ty);
       if (!ST || !ST->isSized())
         return std::nullopt;
-      uint64_t Extent = DL.getTypeAllocSize(ST);
+      TypeSize Size = DL.getTypeAllocSize(ST);
+      if (Size.isScalable())
+        return std::nullopt;
+      uint64_t Extent = Size.getFixedValue();
+      if (Offset == 0 && Bytes == Extent)
+        return isMemoryContainsGCPtrType(ST);
       if (Offset > Extent)
         return std::nullopt;
       if (Bytes > Extent - Offset) {

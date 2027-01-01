@@ -18,8 +18,7 @@ bool isSafepointCall(CallBase *CB);
 bool isInt8AS1Pty(Type *T);
 bool isInt8AS0Pty(Value *V);
 
-/// Alignment that may be promised for one operand of the plain copy replacing
-/// a struct or array barrier. \p CxtI is the barrier being replaced.
+/// Proven alignment of one memory operand of the barrier being replaced.
 Align getBarrierCopyAlign(Value *Ptr, const Instruction *CxtI);
 }
 

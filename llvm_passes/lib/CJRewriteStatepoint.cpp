@@ -527,20 +527,7 @@ static Value *findBaseDefiningValue(Value *I, DefiningValueMapTy &Cache,
       return CPN;
     }
 
-    // If we find a cast instruction here, it means we've found a cast which is
-    // not simply a pointer cast (i.e. an inttoptr).  We don't know how to
-    // handle int->ptr conversion.
-    // assert(!isa<CastInst>(Def) && "Not support inttoptr")
-    if (isa<CastInst>(Def)) {
-#ifndef NDEBUG
-      auto *IntToPtrI = dyn_cast<IntToPtrInst>(Def);
-      assert(!isGCPointerType(IntToPtrI->getOperand(0)->getType()) &&
-             "IntToPtr is now allowed to be used to convert int to gc-pointer");
-      assert(!isMemoryContainsGCPtrType(IntToPtrI->getOperand(0)->getType()) &&
-             "IntToPtr is now allowed to be used to convert int to memory type "
-             "which contains gc-pointer");
-#endif
-    }
+    // An underlying inttoptr is handled by the base rule above.
     auto *BDV = findBaseDefiningValue(Def, Cache, KnownBases);
     Cache[CI] = BDV;
     return BDV;
@@ -1478,8 +1465,7 @@ static void CreateGCRelocates(ArrayRef<Value *> LiveVariables,
     auto AS = Ty->getScalarType()->getPointerAddressSpace();
     Type *NewTy = PointerType::get(M->getContext(), AS);
     if (auto *VT = dyn_cast<VectorType>(Ty))
-      NewTy = FixedVectorType::get(NewTy,
-                                   cast<FixedVectorType>(VT)->getNumElements());
+      NewTy = VectorType::get(NewTy, VT->getElementCount());
     return Intrinsic::getOrInsertDeclaration(M, Intrinsic::cj_gc_relocate, {NewTy});
   };
 
@@ -3461,10 +3447,30 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
          "need function body to rewrite statepoints in");
   assert(shouldRewriteStatepointsIn(F) && "mismatch in rewrite decision");
 
-  // Opaque alloca pointers hide their payload from SSA liveness. Reject
-  // unlowered vector slots before any early return or stack layout analysis.
+  // Reject unsupported vector shapes before changing the IR. Opaque alloca
+  // pointers hide their payload from SSA liveness.
+  auto IsScalableGCVector = [](Type *Ty) {
+    return isa<ScalableVectorType>(Ty) && isGCPointerType(Ty->getScalarType());
+  };
+  for (Argument &Arg : F.args()) {
+    if (IsScalableGCVector(Arg.getType())) {
+      F.getContext().emitError("unsupported scalable GC pointer vector in " +
+                               F.getName());
+      return false;
+    }
+  }
   for (Instruction &I : instructions(F)) {
+    if (isa<GetElementPtrInst>(I) && isa<ScalableVectorType>(I.getType())) {
+      F.getContext().emitError(&I, "unsupported scalable vector GEP in " +
+                                      F.getName());
+      return false;
+    }
     auto *AI = dyn_cast<AllocaInst>(&I);
+    if (IsScalableGCVector(AI ? AI->getAllocatedType() : I.getType())) {
+      F.getContext().emitError(&I, "unsupported scalable GC pointer vector in " +
+                                      F.getName());
+      return false;
+    }
     if (AI && containsGCVector(AI->getAllocatedType()))
       report_fatal_error("Unscalarized GC pointer vector alloca in " +
                          F.getName() + ". Run cj-scalarize-gc-vectors before "
@@ -3581,11 +3587,8 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
       }
   }
 
-  // Nasty workaround - The base computation code in the main algorithm doesn't
-  // consider the fact that a GEP can be used to convert a scalar to a vector.
-  // The right fix for this is to integrate GEPs into the base rewriting
-  // algorithm properly, this is just a short term workaround to prevent
-  // crashes by canonicalizing such GEPs into fully vector GEPs.
+  // Base tracking follows the pointer operand lane by lane. A scalar base
+  // indexed by a vector therefore needs a splat matching the GEP result.
   for (Instruction &I : instructions(F)) {
     if (!isa<GetElementPtrInst>(I))
       continue;
@@ -3594,19 +3597,10 @@ bool CJRewriteStatepoint::runOnFunction(Function &F, DominatorTree &DT,
       MadeChange |= markReceiverField(cast<GetElementPtrInst>(I),
                                      F.getParent()->getDataLayout());
 
-    unsigned VF = 0;
-    for (unsigned i = 0; i < I.getNumOperands(); i++)
-      if (auto *OpndVTy = dyn_cast<VectorType>(I.getOperand(i)->getType())) {
-        assert(VF == 0 ||
-               VF == cast<FixedVectorType>(OpndVTy)->getNumElements());
-        VF = cast<FixedVectorType>(OpndVTy)->getNumElements();
-      }
-
-    // It's the vector to scalar traversal through the pointer operand which
-    // confuses base pointer rewriting, so limit ourselves to that case.
-    if (!I.getOperand(0)->getType()->isVectorTy() && VF != 0) {
+    auto *VT = dyn_cast<FixedVectorType>(I.getType());
+    if (VT && I.getOperand(0)->getType()->isPointerTy()) {
       IRBuilder<> B(&I);
-      auto *Splat = B.CreateVectorSplat(VF, I.getOperand(0));
+      auto *Splat = B.CreateVectorSplat(VT->getElementCount(), I.getOperand(0));
       I.setOperand(0, Splat);
       MadeChange = true;
     }

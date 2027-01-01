@@ -8,7 +8,6 @@
 #include "llvm/IR/Module.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CommandLine.h"
-#include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/Local.h"
 using namespace llvm;
 
@@ -22,21 +21,20 @@ bool llvm::containsGCVector(Type *Ty) {
   return Ty->isVectorTy() && isGCPointerType(Ty->getScalarType());
 }
 
-bool llvm::isMemoryContainsGCPtrType(Type *) {
-  // Opaque pointers carry no pointee type. Aggregate layouts are recovered
-  // from site metadata by CJGCLiveAnalysis before this query is needed.
-  return false;
+bool llvm::isMemoryContainsGCPtrType(Type *Ty) {
+  if (auto *ST = dyn_cast<StructType>(Ty))
+    return llvm::any_of(ST->elements(), isMemoryContainsGCPtrType);
+  // A flexible array member contributes no slots to the fixed storage.
+  if (auto *AT = dyn_cast<ArrayType>(Ty))
+    return AT->getNumElements() != 0 &&
+           isMemoryContainsGCPtrType(AT->getElementType());
+  return isGCPointerType(Ty->getScalarType());
 }
 
 Align llvm::getBarrierCopyAlign(Value *Ptr, const Instruction *CxtI) {
-  const Module &M = *CxtI->getModule();
-  const DataLayout &DL = M.getDataLayout();
-  // The struct and array barriers copy reference-carrying aggregates. With
-  // 8-byte references those are 8-byte aligned.
-  if (!Triple(M.getTargetTriple()).isWasm() && DL.getPointerSize(1) >= 8)
-    return Align(8);
-  // A 32-bit aggregate can be aligned to 4 bytes or less, and a field can sit at
-  // any multiple of that. Promise only what the pointer itself proves.
+  const DataLayout &DL = CxtI->getModule()->getDataLayout();
+  // A packed field may be less aligned than its type, even on a managed
+  // object. Recover the stack alignment through address-space casts.
   APInt Offset(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);
   const Value *Base = Ptr->stripAndAccumulateConstantOffsets(
       DL, Offset, /*AllowNonInbounds=*/true);
