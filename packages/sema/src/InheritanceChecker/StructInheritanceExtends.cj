@@ -120,26 +120,11 @@ extend StructInheritanceChecker {
         extendedDecl: Option<Decl>
     ): TypeSubst {
         let out = TypeSubst()
-        if (let None <- extendedDecl) {
-            return out
-        }
-        let realExtendedDecl = extendedDecl.getOrThrow()
-        if (let None <- curDecl.extendedType) {
-            return out
-        }
-        if (let None <- otherExtend.extendedType) {
-            return out
-        }
-        let curExtendedType = curDecl.extendedType.getOrThrow()
-        let otherExtendedType = otherExtend.extendedType.getOrThrow()
-        if (let None <- curExtendedType.GetTy()) {
-            return out
-        }
-        if (let None <- otherExtendedType.GetTy()) {
-            return out
-        }
-        let curExtendedTy = curExtendedType.GetTy().getOrThrow()
-        let otherExtendedTy = otherExtendedType.GetTy().getOrThrow()
+        let realExtendedDecl = extendedDecl ?? return out
+        let curExtendedType = curDecl.extendedType ?? return out
+        let otherExtendedType = otherExtend.extendedType ?? return out
+        let curExtendedTy = curExtendedType.GetTy() ?? return out
+        let otherExtendedTy = otherExtendedType.GetTy() ?? return out
         let mappingOfExtendedToCur = GenerateTypeMapping(realExtendedDecl, curExtendedTy.typeArgs)
         let mappingOfExtendedToOther = GenerateTypeMapping(realExtendedDecl, otherExtendedTy.typeArgs)
         if (let Some(originalTy) <- realExtendedDecl.GetTy()) {
@@ -331,10 +316,7 @@ extend StructInheritanceChecker {
         if ((let None <- (curDecl as ExtendDecl)) || !curDecl.IsExportedDecl()) {
             return
         }
-        if (let None <- interfaceSig.decl) {
-            return
-        }
-        let interfaceDecl = interfaceSig.decl.getOrThrow()
+        let interfaceDecl = interfaceSig.decl ?? return ()
         for (child in implDecls.Get(interfaceDecl.identifier.Val())) {
             if (let None <- child.decl) {
                 continue

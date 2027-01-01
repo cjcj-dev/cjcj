@@ -10,37 +10,19 @@ extend StructInheritanceChecker {
         if (checkingDecls.isEmpty()) {
             return
         }
-        if (let None <- interfaceSig.decl) {
-            return
-        }
-        if (let None <- child.decl) {
-            return
-        }
-        let interfaceDecl = interfaceSig.decl.getOrThrow()
-        let childDecl = child.decl.getOrThrow()
-        if (let None <- childDecl.outerDecl) {
-            return
-        }
-        let childOuter = childDecl.outerDecl.getOrThrow()
+        let interfaceDecl = interfaceSig.decl ?? return ()
+        let childDecl = child.decl ?? return ()
+        let childOuter = childDecl.outerDecl ?? return ()
         if (let None <- (childOuter as ExtendDecl)) {
             return
         }
         let childOuterExtend = (childOuter as ExtendDecl).getOrThrow()
-        if (let None <- childOuterExtend.extendedType) {
-            return
-        }
-        let extendedType = childOuterExtend.extendedType.getOrThrow()
-        if (let None <- extendedType.GetTarget()) {
-            return
-        }
-        let childOuterDecl = extendedType.GetTarget().getOrThrow()
+        let extendedType = childOuterExtend.extendedType ?? return ()
+        let childOuterDecl = extendedType.GetTarget() ?? return ()
         if (IsExtendImplementationInCurrentCheck(childOuterDecl)) {
             return
         }
-        if (let None <- childOuterDecl.GetTy()) {
-            return
-        }
-        let childOuterTy = childOuterDecl.GetTy().getOrThrow()
+        let childOuterTy = childOuterDecl.GetTy() ?? return ()
         if (!childOuterTy.HasGeneric()) {
             return
         }

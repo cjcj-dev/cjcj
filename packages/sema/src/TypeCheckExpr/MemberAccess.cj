@@ -632,10 +632,7 @@ extend TypeChecker {
     }
 
     private func InferInstanceAccess(ctx: ASTContext, ma: MemberAccess): Unit {
-        if (let None <- ma.baseExpr) {
-            return
-        }
-        let baseExpr = ma.baseExpr.getOrThrow()
+        let baseExpr = ma.baseExpr ?? return ()
         if (Ty.IsInitialTy(baseExpr.GetTy())) {
             return
         }
@@ -648,10 +645,7 @@ extend TypeChecker {
     }
 
     private func GetBaseDeclInMemberAccess(ctx: ASTContext, ma: MemberAccess): Option<Decl> {
-        if (let None <- ma.baseExpr) {
-            return None
-        }
-        let baseExpr = ma.baseExpr.getOrThrow()
+        let baseExpr = ma.baseExpr ?? return None
         let _ = SynthesizeWithNegCache(ctx, SynPos.EXPR_ARG, baseExpr)
         return GetRealTarget(baseExpr, baseExpr.GetTarget())
     }

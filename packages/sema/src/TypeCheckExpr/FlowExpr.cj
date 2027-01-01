@@ -56,11 +56,8 @@ internal func SynFlowExpr(typeManager: TypeManager, ctx: ASTContext, be: BinaryE
             return (true, existingTy)
         }
     }
-    if ((let None <- be.leftExpr) || (let None <- be.rightExpr)) {
-        return (true, TypeManager.GetInvalidTy())
-    }
-    let leftExpr = be.leftExpr.getOrThrow()
-    let rightExpr = be.rightExpr.getOrThrow()
+    let leftExpr = be.leftExpr ?? return (true, TypeManager.GetInvalidTy())
+    let rightExpr = be.rightExpr ?? return (true, TypeManager.GetInvalidTy())
     rightExpr.isInFlowExpr = true
     try (cs = typeManager.constraints.CommitScope()) {
         try (ds = DiagSuppressor(diag)) {
@@ -144,11 +141,8 @@ internal func ChkFlowExpr(typeManager: TypeManager, ctx: ASTContext, target: Ty,
             return typeManager.CheckTypeCompatibility(existingTy, target) != TypeCompatibility.INCOMPATIBLE
         }
     }
-    if ((let None <- be.leftExpr) || (let None <- be.rightExpr)) {
-        return false
-    }
-    let leftExpr = be.leftExpr.getOrThrow()
-    let rightExpr = be.rightExpr.getOrThrow()
+    let leftExpr = be.leftExpr ?? return false
+    let rightExpr = be.rightExpr ?? return false
     rightExpr.isInFlowExpr = true
     try (cs = typeManager.constraints.CommitScope()) {
         try (ds = DiagSuppressor(diag)) {

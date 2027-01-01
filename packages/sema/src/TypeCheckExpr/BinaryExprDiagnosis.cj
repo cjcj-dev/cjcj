@@ -15,11 +15,8 @@ internal func DiagnoseForBinaryExpr(typeManager: TypeManager, be: BinaryExpr,
         if (Ty.IsTyCorrect(pivot.GetTy()) || !pivot.ShouldDiagnose(allowCompilerAdd: true)) {
             return
         }
-        if ((let None <- pivot.leftExpr) || (let None <- pivot.rightExpr)) {
-            return
-        }
-        let leftExpr = pivot.leftExpr.getOrThrow()
-        let rightExpr = pivot.rightExpr.getOrThrow()
+        let leftExpr = pivot.leftExpr ?? return ()
+        let rightExpr = pivot.rightExpr ?? return ()
         if (Ty.IsInitialTy(leftExpr.GetTy())) {
             try (ds = DiagSuppressor(diag)) {
                 let _ = SynBinaryOperand(typeManager, leftExpr, synthesizer)
@@ -59,11 +56,8 @@ internal func DiagnoseForBinaryExpr(typeManager: TypeManager, be: BinaryExpr,
         }
     }
     let finalPivot = pivotStack[pivotStack.size - 1]
-    if ((let None <- finalPivot.leftExpr) || (let None <- finalPivot.rightExpr)) {
-        return
-    }
-    let finalLeft = finalPivot.leftExpr.getOrThrow()
-    let finalRight = finalPivot.rightExpr.getOrThrow()
+    let finalLeft = finalPivot.leftExpr ?? return ()
+    let finalRight = finalPivot.rightExpr ?? return ()
     let _ = SynBinaryOperand(typeManager, finalLeft, synthesizer)
     let _ = SynBinaryOperand(typeManager, finalRight, synthesizer)
     if (ReplaceIdealTy(typeManager, finalLeft, diag: diag) && ReplaceIdealTy(typeManager, finalRight, diag: diag)) {

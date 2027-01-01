@@ -215,10 +215,7 @@ internal func IsBuiltinTypeAlias(decl: Decl, kind: TypeKind): Bool {
 }
 
 public func IsCallOfBuiltInType(ce: CallExpr, kind: TypeKind): Bool {
-    if (let None <- ce.baseFunc) {
-        return false
-    }
-    let baseFunc = ce.baseFunc.getOrThrow()
+    let baseFunc = ce.baseFunc ?? return false
     if (let None <- baseFunc.GetTarget()) {
         return false
     }

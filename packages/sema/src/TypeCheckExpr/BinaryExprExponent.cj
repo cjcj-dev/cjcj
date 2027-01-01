@@ -108,11 +108,8 @@ internal func SynExpoExpr(impl: TypeCheckerImpl, be: BinaryExpr, ctx: Option<AST
     synthesizer: Option<BinaryOperandSynthesizer>, checker: Option<BinaryOperandChecker>,
     diag: Option<BasicDiagnosticEngine>): Ty {
     let typeManager = impl.typeManager
-    if ((let None <- be.leftExpr) || (let None <- be.rightExpr)) {
-        return BinaryInvalid(be)
-    }
-    let leftExpr = be.leftExpr.getOrThrow()
-    let rightExpr = be.rightExpr.getOrThrow()
+    let leftExpr = be.leftExpr ?? return BinaryInvalid(be)
+    let rightExpr = be.rightExpr ?? return BinaryInvalid(be)
     let _ = SynBinaryOperand(typeManager, leftExpr, synthesizer)
     let _ = TcReplaceIdeal(typeManager, leftExpr)
     let baseTy = leftExpr.GetTy() ?? TypeManager.GetInvalidTy()

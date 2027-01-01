@@ -106,10 +106,7 @@ extend StructInheritanceChecker {
     }
 
     internal func CheckPropertyInheritance(parent: MemberSignature, childSig: MemberSignature): Unit {
-        if (let None <- parent.decl) {
-            return
-        }
-        let parentDecl = parent.decl.getOrThrow()
+        let parentDecl = parent.decl ?? return ()
         let child = childSig.decl.getOrThrow()
         if (parentDecl.astKind != ASTKind.PROP_DECL) {
             return

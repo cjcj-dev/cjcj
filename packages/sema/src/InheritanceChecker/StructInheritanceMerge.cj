@@ -81,10 +81,7 @@ extend StructInheritanceChecker {
         child: MemberSignature,
         inheritedInterfaces!: Bool = false
     ): MemberSignature {
-        if (let None <- child.decl) {
-            return child
-        }
-        let childDecl = child.decl.getOrThrow()
+        let childDecl = child.decl ?? return child
         let updated = child.Clone()
         var needImplement = inheritedInterfaces
         if (let Some(outer) <- childDecl.outerDecl) {

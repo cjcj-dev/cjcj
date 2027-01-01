@@ -29,10 +29,7 @@ extend StructInheritanceChecker {
     }
 
     internal func CheckSameNameInheritanceInfo(parent: MemberSignature, child: Decl): Unit {
-        if (let None <- parent.decl) {
-            return
-        }
-        let parentDecl = parent.decl.getOrThrow()
+        let parentDecl = parent.decl ?? return ()
         let name = child.identifier.Val()
         let childStatic = if (child.TestAttr(Attribute.STATIC)) { "static" } else { "non-static" }
         let parentStatic = if (parentDecl.TestAttr(Attribute.STATIC)) { "static" } else { "non-static" }
@@ -61,10 +58,7 @@ extend StructInheritanceChecker {
     }
 
     internal func CheckInheritanceAttributes(parent: MemberSignature, child: Decl): Unit {
-        if (let None <- parent.decl) {
-            return
-        }
-        let parentDecl = parent.decl.getOrThrow()
+        let parentDecl = parent.decl ?? return ()
         if (child.astKind != parentDecl.astKind || (parentDecl.astKind != ASTKind.PROP_DECL && !parentDecl.IsFunc())) {
             return
         }
@@ -129,14 +123,8 @@ extend StructInheritanceChecker {
     }
 
     internal func CheckImplementationRelation(parent: MemberSignature, child: MemberSignature): Bool {
-        if (let None <- parent.decl) {
-            return false
-        }
-        if (let None <- child.decl) {
-            return false
-        }
-        let parentDecl = parent.decl.getOrThrow()
-        let childDecl = child.decl.getOrThrow()
+        let parentDecl = parent.decl ?? return false
+        let childDecl = child.decl ?? return false
         if (!parentDecl.IsFunc()) {
             return false
         }
@@ -226,10 +214,7 @@ extend StructInheritanceChecker {
     }
 
     internal func CheckMutModifierCompatible(parent: MemberSignature, child: Decl): Unit {
-        if (let None <- parent.decl) {
-            return
-        }
-        let parentDecl = parent.decl.getOrThrow()
+        let parentDecl = parent.decl ?? return ()
         if (!parentDecl.IsFunc()) {
             return
         }

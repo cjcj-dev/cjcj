@@ -365,21 +365,12 @@ private func CheckUsageOfDeprecatedParameters(
         return
     }
     let callExpr = (usage as CallExpr).getOrThrow()
-    if (let None <- callExpr.resolvedFunction) {
-        return
-    }
-    let funcDecl = callExpr.resolvedFunction.getOrThrow()
-    if (let None <- funcDecl.funcBody) {
-        return
-    }
-    let funcBody = funcDecl.funcBody.getOrThrow()
+    let funcDecl = callExpr.resolvedFunction ?? return ()
+    let funcBody = funcDecl.funcBody ?? return ()
     if (funcBody.paramLists.isEmpty()) {
         return
     }
-    if (let None <- callExpr.desugarArgs) {
-        return
-    }
-    let args = callExpr.desugarArgs.getOrThrow()
+    let args = callExpr.desugarArgs ?? return ()
     for (paramList in funcBody.paramLists) {
         let params = paramList.params
         if (params.size != args.size) {
@@ -401,14 +392,8 @@ private func TypeCheckReferenceCheckUsageOfDeprecatedSetter(
     assignExpr: AssignExpr,
     state: TypeCheckReferenceDeprecationState
 ): Unit {
-    if (let None <- assignExpr.leftValue) {
-        return
-    }
-    let leftValue = assignExpr.leftValue.getOrThrow()
-    if (let None <- leftValue.GetTarget()) {
-        return
-    }
-    let target = leftValue.GetTarget().getOrThrow()
+    let leftValue = assignExpr.leftValue ?? return ()
+    let target = leftValue.GetTarget() ?? return ()
     if (let None <- (target as PropDecl)) {
         return
     }
@@ -571,10 +556,7 @@ private func TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecated(
     tm: TypeManager,
     classDecl: ClassDecl
 ): Unit {
-    if (let None <- classDecl.body) {
-        return
-    }
-    let body = classDecl.body.getOrThrow()
+    let body = classDecl.body ?? return ()
     for (member in body.decls) {
         TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecatedFunction(diag, tm, classDecl, member)
         TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecatedProperty(diag, tm, classDecl, member)

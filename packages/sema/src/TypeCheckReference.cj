@@ -104,14 +104,8 @@ private func CheckIllegalMemberHelper(
     errorStr: String,
     nre: NameReferenceExpr
 ): Unit {
-    if (let None <- nre.GetTarget()) {
-        return
-    }
-    let target = nre.GetTarget().getOrThrow()
-    if (let None <- target.outerDecl) {
-        return
-    }
-    let targetOuter = target.outerDecl.getOrThrow()
+    let target = nre.GetTarget() ?? return ()
+    let targetOuter = target.outerDecl ?? return ()
     let isMemberDecl = target.astKind == ASTKind.VAR_DECL || target.astKind == ASTKind.PROP_DECL ||
         target.astKind == ASTKind.FUNC_DECL
     let isInstanceMember = isMemberDecl && targetOuter.IsNominalDecl() &&
@@ -188,10 +182,7 @@ private func CheckMemberAccessInCtorParamOrCtorArg(
     ctx: ASTContext,
     fd: FuncDecl
 ): Unit {
-    if (let None <- fd.funcBody) {
-        return
-    }
-    let funcBody = fd.funcBody.getOrThrow()
+    let funcBody = fd.funcBody ?? return ()
     for (paramList in funcBody.paramLists) {
         for (param in paramList.params) {
             if (let Some(assignment) <- param.assignment) {

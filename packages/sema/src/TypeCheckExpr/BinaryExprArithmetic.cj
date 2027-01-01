@@ -106,11 +106,8 @@ private func SynBuiltinBinaryFromLeft(typeManager: TypeManager, be: BinaryExpr,
     synthesizer!: Option<BinaryOperandSynthesizer> = None,
     checker!: Option<BinaryOperandChecker> = None, diag!: Option<BasicDiagnosticEngine> = None): Ty {
     let _ = isArithmetic
-    if ((let None <- be.leftExpr) || (let None <- be.rightExpr)) {
-        return BinaryInvalid(be)
-    }
-    let leftExpr = be.leftExpr.getOrThrow()
-    let rightExpr = be.rightExpr.getOrThrow()
+    let leftExpr = be.leftExpr ?? return BinaryInvalid(be)
+    let rightExpr = be.rightExpr ?? return BinaryInvalid(be)
     let leftTy = SynBinaryOperand(typeManager, leftExpr, synthesizer)
     let targetLeft = TcReplaceIdeal(typeManager, leftExpr)
     let isWellTyped = Ty.IsTyCorrect(leftTy) && Ty.IsTyCorrect(targetLeft) &&
