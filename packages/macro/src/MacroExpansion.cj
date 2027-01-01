@@ -548,18 +548,20 @@ public class MacroExpansion {
         if (MacroExpandFailed(invocation.newTokens) || macCall.status == MacroEvalStatus.FAIL) {
             return
         }
-        let nodes = ArrayList<Node>()
-        if (!invocation.newTokens.isEmpty()) {
+        let nodes = if (invocation.newTokens.isEmpty()) {
+            ArrayList<Node>(0)
+        } else {
             let opts = ci.GetGlobalOptions()
             let generatedParser = CreateMacroParser(invocation.newTokens.toArray(), ci.GetDiag(),
                 ci.GetDiag().GetSourceManager(), opts, attachComment: opts.enableAddCommentToAst)
-            generatedParser.SetPrimaryDecl(macCall.RequireInvocation().outerDeclIdent)
+            generatedParser.SetPrimaryDecl(invocation.outerDeclIdent)
             generatedParser.EnableCustomAnno()
-            let parsedNodes = if (let Some(scopeKind) <- invocation.scopeKind) {
+            if (let Some(scopeKind) <- invocation.scopeKind) {
                 generatedParser.ParseNodes(toParsedScopeKind(scopeKind), macCall.RequireNode(),
                     modifiers: macCall.GetModifiers(), annos: macCall.GetAnnotations())
             } else {
-                let parsedExprKind = match (invocation.exprKind.getOrThrow()) {
+                let exprKind = invocation.exprKind ?? throw IllegalStateException("macro expansion has no parse context")
+                let parsedExprKind = match (exprKind) {
                     case ExprKind.ALL => ParsedExprKind.ALL
                     case ExprKind.VAR_INIT => ParsedExprKind.VAR_INIT
                     case ExprKind.INDEX_EXPR => ParsedExprKind.INDEX_EXPR
@@ -577,9 +579,6 @@ public class MacroExpansion {
                 }
                 generatedParser.ParseNodes(parsedExprKind, macCall.RequireNode(), modifiers: macCall.GetModifiers(),
                     annos: macCall.GetAnnotations())
-            }
-            for (parsedNode in parsedNodes) {
-                nodes.add(parsedNode)
             }
         }
         for (node in nodes) {

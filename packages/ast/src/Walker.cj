@@ -61,18 +61,16 @@ public class Walker {
     private var visitPre: Option<(Node) -> VisitAction> = None
     private var visitPost: Option<(Node) -> VisitAction> = None
     private var walkExprDesugar: Bool = true
-    private let useLocalVisited: Bool
     private var inWalk: Bool = false
     private var hasActiveBodyResults: Bool = false
     private var activeBodyResultsSnapshot: Option<BodyTypeckResults> = None
     private var parallelForeignVisits: Option<HashSet<Int64>> = None
-    private var localVisited: Option<HashSet<Int64>> = None
+    private let localVisited: Option<HashSet<Int64>>
 
     public init(node: Node, visitPre!: Option<(Node) -> VisitAction> = None,
         visitPost!: Option<(Node) -> VisitAction> = None, walkExprDesugar!: Bool = true,
         localVisits!: Bool = false) {
-        useLocalVisited = localVisits
-        if (localVisits) { localVisited = Some(HashSet<Int64>()) }
+        localVisited = if (localVisits) { Some(HashSet<Int64>()) } else { None }
         root = node
         id = GetNextWalkerID()
         this.visitPre = visitPre
@@ -82,7 +80,7 @@ public class Walker {
 
     public init(node: Node, walkerID: UInt32, visitPre!: Option<(Node) -> VisitAction> = None,
         visitPost!: Option<(Node) -> VisitAction> = None, walkExprDesugar!: Bool = true) {
-        useLocalVisited = false
+        localVisited = None
         root = node
         id = walkerID
         this.visitPre = visitPre
@@ -92,7 +90,7 @@ public class Walker {
 
     private func beginWalkScope(): Unit {
         inWalk = true
-        activeBodyResultsSnapshot = if (useLocalVisited) { None } else { CurrentBodyResults() }
+        activeBodyResultsSnapshot = if (localVisited.isSome()) { None } else { CurrentBodyResults() }
         hasActiveBodyResults = activeBodyResultsSnapshot.isSome()
     }
 
@@ -133,14 +131,14 @@ public class Walker {
     private func tryMarkVisited(curNode: Node): Bool {
         // Check the modifier ordinal without loading the boxed enum on every visit.
         let isModifier = curNode.astKindIndex == 1u8
-        if (!useLocalVisited && !hasActiveBodyResults) {
+        if (let Some(visited) <- localVisited) {
+            // Concurrent read-only walkers must not publish marks into their shared input.
+            return isModifier || visited.add(curNode.objectId)
+        }
+        if (!hasActiveBodyResults) {
             if (!isModifier && curNode.visitedByWalkerID == id) { return false }
             curNode.visitedByWalkerID = id
             return true
-        }
-        if (useLocalVisited) {
-            // Concurrent read-only walkers must not publish marks into their shared input.
-            return isModifier || localVisited.getOrThrow().add(curNode.objectId)
         }
         if (let Some(results) <- activeBodyResultsSnapshot) {
             if (!isModifier) {

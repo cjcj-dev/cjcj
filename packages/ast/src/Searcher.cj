@@ -357,30 +357,22 @@ public class PosSearchApi {
 public class Sort {
     public init() {}
 
+    private static func commonOrSpecificPath(node: Node): Option<String> {
+        if (let Some(file) <- node.curFile && (file.isCommon || file.isSpecific)) { return file.filePath }
+        return None
+    }
+
     public static func PosAsc(left: Symbol, right: Symbol): Bool {
         if (let Some(leftNode) <- left.node) {
             if (let Some(rightNode) <- right.node) {
-                let leftIsCjmp = if (let Some(leftFile) <- leftNode.curFile) {
-                    leftFile.isCommon || leftFile.isSpecific
-                } else {
-                    false
-                }
-                let rightIsCjmp = if (let Some(rightFile) <- rightNode.curFile) {
-                    rightFile.isCommon || rightFile.isSpecific
-                } else {
-                    false
-                }
-                if (leftIsCjmp != rightIsCjmp) {
-                    return !leftIsCjmp
-                }
-                if (leftIsCjmp) {
-                    let leftPath = leftNode.curFile.getOrThrow().filePath
-                    let rightPath = rightNode.curFile.getOrThrow().filePath
-                    if (leftPath != rightPath) {
-                        return leftPath < rightPath
-                    }
-                } else if (leftNode.begin.fileID != rightNode.begin.fileID) {
-                    return leftNode.begin.fileID < rightNode.begin.fileID
+                match ((commonOrSpecificPath(leftNode), commonOrSpecificPath(rightNode))) {
+                    case (Some(a), Some(b)) => if (a != b) { return a < b }
+                    case (None, Some(_)) => return true
+                    case (Some(_), None) => return false
+                    case (None, None) =>
+                        if (leftNode.begin.fileID != rightNode.begin.fileID) {
+                            return leftNode.begin.fileID < rightNode.begin.fileID
+                        }
                 }
                 if (leftNode.begin < rightNode.begin) {
                     return true

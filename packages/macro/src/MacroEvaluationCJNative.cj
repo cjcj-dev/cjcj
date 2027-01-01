@@ -96,8 +96,7 @@ private func RecordResetNotification(mi: CPointer<Unit>, kind: UInt32, typeBytes
     let id = unsafe { CPointer<Int64>(mi).read() }
     let entry = synchronized(macroInvokeTableLock) { macroInvokeTable.get(id) }
     // The submitting owner detects a missing notification after GetTaskRet.
-    if (entry.isNone()) { return -1 }
-    let mInvoke = entry.getOrThrow()
+    let mInvoke = entry ?? return -1
     synchronized(mInvoke.mtx) {
         var status: Int32 = 0
         try {

@@ -267,9 +267,7 @@ func registerMacroCtx(macCall: MacroCall): (Int64, CPointer<Int64>) {
 
 func unregisterMacroCtx(id: Int64, handle: CPointer<Int64>): Unit {
     let macCall = synchronized(macroCtxLock) {
-        let value = macroCtxTable.get(id).getOrThrow()
-        macroCtxTable.remove(id)
-        value
+        macroCtxTable.remove(id) ?? throw IllegalStateException("macro context is not registered")
     }
     for (ptr in macCall.recordMacroInfo) {
         if (!ptr.isNull()) {
@@ -283,7 +281,7 @@ func unregisterMacroCtx(id: Int64, handle: CPointer<Int64>): Unit {
 func lookupMacroCtx(fptr: CPointer<Unit>): MacroCall {
     let id = unsafe { CPointer<Int64>(fptr).read() }
     return synchronized(macroCtxLock) {
-        macroCtxTable.get(id).getOrThrow()
+        macroCtxTable.get(id) ?? throw IllegalStateException("macro context is not registered")
     }
 }
 
