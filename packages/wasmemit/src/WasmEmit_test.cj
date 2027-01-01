@@ -342,6 +342,68 @@ private func BuildRawArrayElementProbe(): Array<UInt8> {
     emitted.wasmBytes
 }
 
+// Boxes a struct and tests the box against its own type and against another struct type.
+private func BuildBoxedTypeTestProbe(): Array<UInt8> {
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "boxtype")
+    let i64Ty = types.GetBuiltinTy(TypeKind.TYPE_INT64)
+    func addStruct(name: String): ChirTypeId {
+        var row = DefSlot()
+        row.name = types.strings.Intern(name)
+        row.sourceName = row.name
+        row.kind = 0 // TYPE_STRUCT
+        let def = types.ReserveDefinition(row)
+        var slot = TypeSlot()
+        slot.kind = UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))
+        slot.defId = def
+        row.typeId = types.InternType(slot, [])
+        var member = ArenaMemberSlot()
+        member.name = types.strings.Intern("value")
+        member.typeId = i64Ty
+        row.members = types.StoreDeclarationIds([types.AddMember(member)])
+        types.SetDefinition(def, row)
+        pkg.definitions.add(def)
+        return row.typeId
+    }
+    func wrap(kind: TypeKind, arg: ChirTypeId): ChirTypeId {
+        var slot = TypeSlot()
+        slot.kind = UInt8(TypeKindIndex(kind))
+        types.InternType(slot, [arg])
+    }
+    let boxedTy = addStruct("Boxed")
+    let otherTy = addStruct("Other")
+    let exports = HashMap<String, String>()
+    for ((name, target) in [("isBoxed", boxedTy), ("isOther", otherTy)]) {
+        var fnRow = FuncSlot()
+        fnRow.name = types.strings.Intern(name)
+        fnRow.sourceName = fnRow.name
+        fnRow.signature = types.GetFuncTy([], types.GetBoolTy())
+        fnRow.defined = true
+        let fnId = types.AddFunction(fnRow)
+        let body = ChirFuncArena(types, functionId: fnId)
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        body.SetRootGroup(group)
+        body.SetGroupEntry(group, entry)
+        let ret = body.CreateValue(ARENA_LOCAL, types.GetBoolTy())
+        body.SetGroupParameters(group, [], returnValue: ret)
+        let addr = body.CreateValue(ARENA_LOCAL, wrap(TypeKind.TYPE_REFTYPE, boxedTy))
+        body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: addr, payload: [UInt64(boxedTy)])
+        let value = body.CreateValue(ARENA_LOCAL, boxedTy)
+        body.AppendExpr(entry, ExprKind.LOAD, [addr], result: value)
+        let box = body.CreateValue(ARENA_LOCAL, wrap(TypeKind.TYPE_REFTYPE, wrap(TypeKind.TYPE_BOXTYPE, boxedTy)))
+        body.AppendExpr(entry, ExprKind.BOX, [value], result: box)
+        body.AppendExpr(entry, ExprKind.INSTANCEOF, [box], result: ret, payload: [UInt64(target)])
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        body.Freeze(verify: true)
+        pkg.AddFunctionBody(fnId, body)
+        exports[name] = name
+    }
+    let emitted = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+    if (!emitted.ok) { throw Exception(String.join(emitted.diagnostics, delimiter: ", ")) }
+    emitted.wasmBytes
+}
+
 private func BuildAbsProbe(): WasmEmitResult {
     let types = ChirTypeArena()
     let pkg = ChirArenaPackage(types, name: "abs")
@@ -715,6 +777,9 @@ WebAssembly.instantiate(wasm, { cj: {
     // Length, element size, then the packed elements.
     assert.deepEqual([0, 4, 8, 12].map(offset => view.getInt32(array + offset, true)), [2, 4, -7, 42]);
     process.stdout.write('ok');
+  } else if (mode === 'boxedType') {
+    assert.deepEqual([e.isBoxed(), e.isOther()], [1, 0]);
+    process.stdout.write('ok');
   } else if (mode === 'enumPayload') {
     for (const flag of [0, 1]) {
       const args = [flag, -123456789, -(1n << 40n)];
@@ -1054,6 +1119,11 @@ class WasmBinaryTest {
     @TestCase
     func boxUnboxToRefDereferencesAggregatePayloadAndPreservesScalarSlot(): Unit {
         runProbe(BuildBoxUnboxRefProbe(), "boxref", "ok")
+    }
+
+    @TestCase
+    func boxedStructCarriesItsTypeId(): Unit {
+        runProbe(BuildBoxedTypeTestProbe(), "boxedType", "ok")
     }
 
     @TestCase
