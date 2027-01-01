@@ -8,6 +8,7 @@ import std.env.{getCommand, getVariable, getVariables}
 import std.fs.{Directory, removeIfExists}
 import std.fs.File as FSFile
 import std.process.executeWithOutput
+import std.time.MonoTime
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -87,6 +88,97 @@ class UpstreamBackport0101Test {
                 "class A { init() { let mk = { => A() }; let alias = mk; let _ = alias() } }"]) {
                 ExpectRejected(decl + "\nmain() { let _ = A() }\n", "recursive constructor calling detected")
             }
+        }
+    }
+
+    @TestCase
+    func constructorRecursionMayEndInAnException(): Unit {
+        Isolated("constructorRecursionMayEndInAnException") { =>
+            let tail = "func tail(a: Array<Int64>, i: Int64): ?T { try { T(a, i) } catch (_: Exception) { None } }\n"
+            let list = "class T { let v: Int64\n let rest: ?T\n init(a: Array<Int64>, i: Int64) { "
+            for (program in [
+                // An imported function.
+                "import std.collection.*\nclass N { let v: Int64\n let next: ?N\n init(it: Iterator<Int64>) { " +
+                    "v = it.next().getOrThrow(); next = parse(it) } }\n" +
+                    "func parse(it: Iterator<Int64>): ?N { try { N(it) } catch (_: Exception) { None } }\n",
+                // An array bound, also through a helper and inside the arguments of the recursive call.
+                list + "v = a[i]; rest = tail(a, i) } }\n" + tail,
+                list + "v = at(a, i); rest = tail(a, i) } }\nfunc at(a: Array<Int64>, i: Int64): Int64 { a[i] }\n" + tail,
+                list + "v = 0; rest = tail(a, a[i]) } }\n" + tail,
+                // A zero divisor, an overflow and a narrowing conversion.
+                list + "v = 6 / i; rest = tail(a, i) } }\n" + tail,
+                list + "v = 6 % i; rest = tail(a, i) } }\n" + tail,
+                list + "v = 0; rest = tail(a, i + 1) } }\n" + tail,
+                list + "v = Int64(Int8(i)); rest = tail(a, i) } }\n" + tail,
+                // A field initializer, a default argument and an overridable member.
+                "let source = [1, 2].iterator()\nclass F { let v: Int64 = source.next().getOrThrow()\n" +
+                    " let next: ?F = parse() }\nfunc parse(): ?F { try { F() } catch (_: Exception) { None } }\n",
+                "class G { let next: ?G\n init(a: Array<Int64>) { next = parse(a) } }\n" +
+                    "func parse(a: Array<Int64>, first!: Int64 = a[0]): ?G { " +
+                    "try { G(a[1..]) } catch (_: Exception) { None } }\n",
+                "abstract class S { public open func read(): Int64 { 1 } }\nclass H { let v: Int64\n let next: ?H\n" +
+                    " init(s: S) { v = s.read(); next = parse(s) } }\n" +
+                    "func parse(s: S): ?H { try { H(s) } catch (_: Exception) { None } }\n"]) {
+                ExpectAccepted(program + "main() {}\n")
+            }
+        }
+    }
+
+    @TestCase
+    func handledExceptionsDoNotEndConstructorRecursion(): Unit {
+        Isolated("handledExceptionsDoNotEndConstructorRecursion") { =>
+            for (decl in ["class A { init() { try { throw Exception() } catch (_: Exception) {}\n foo() } }\n",
+                "class A { init() { quiet(); foo() } }\n" +
+                    "func quiet(): Unit { try { println(1 / 0) } catch (_) {} }\n",
+                "class A { init() { ping(3); foo() } }\n" +
+                    "func ping(n: Int64): Unit { if (n > 0) { pong(n) } }\nfunc pong(n: Int64): Unit { ping(n) }\n",
+                "open class B { init() {} }\nclass A <: B { init() { super(); foo() } }\n",
+                "enum E { X(Int64) | Y }\nclass A { let e: E = X(1)\n init() { foo() } }\n",
+                "class A { init() { run { => A() } } }\nfunc run(f: () -> A): Unit { let _ = f() }\n"]) {
+                ExpectRejected(decl + "func foo(): Unit { let _ = A() }\nmain() { let _ = A() }\n",
+                    "recursive constructor calling detected")
+            }
+            // Only an exception of another type escapes the handler.
+            ExpectAccepted("class A { init(n: Int64) { check(n); foo(n) } }\nfunc foo(n: Int64): Unit { let _ = A(n) }\n" +
+                "func check(n: Int64): Unit { try { println(1 / n) } catch (_: IllegalArgumentException) {} }\nmain() {}\n")
+        }
+    }
+
+    // Every function calls the next eight, so one walk of the call graph per call site is quadratic.
+    private func ConstructorCallingChain(length: Int64, call: String): String {
+        let source = StringBuilder()
+        for (i in 0..length) {
+            source.append("func f${i}(x: Int64): Int64 {\n")
+            for (j in 1..9 where i + j < length) { source.append("    let v${j} = f${i + j}(x)\n") }
+            source.append("    x\n}\n")
+        }
+        source.append("class A {\n    init(x: Int64, c: Bool) { " + call + " }\n}\nmain() {}\n")
+        return source.toString()
+    }
+
+    private func CompileTime(source: String): Int64 {
+        let start = MonoTime.now()
+        let (success, output) = CompileToChir(source, 1)
+        if (!success) { println(output) }
+        @Assert(success)
+        return (MonoTime.now() - start).toMilliseconds()
+    }
+
+    @TestCase
+    func constructorCheckReadsEachHelperOnce(): Unit {
+        Isolated("constructorCheckReadsEachHelperOnce") { =>
+            // The first constructor calls nothing, so it measures everything except the check.
+            let skipped = ConstructorCallingChain(300, "if (c) { let _ = 0 }")
+            let checked = ConstructorCallingChain(300, "let v = f0(x); let w = f1(x)")
+            var linear = false
+            // Retry, because other processes can slow down either compilation.
+            for (_ in 0..3 where !linear) {
+                let base = CompileTime(skipped)
+                let time = CompileTime(checked)
+                println("300 functions: ${time} ms, without the check ${base} ms")
+                linear = time <= base * 3 / 2 + 500
+            }
+            @Expect(linear)
         }
     }
 
