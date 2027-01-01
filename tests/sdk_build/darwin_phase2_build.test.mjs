@@ -176,6 +176,7 @@ for (const { key, arch, python, triple } of targets) {
       put(source + '/cjpm.toml', 'compile-option = "-O2"\n');
       put(source + '/packages/chir/src/Enums.cj', fs.readFileSync(repo + '/packages/chir/src/Enums.cj'));
       put(source + '/schema/StdxChirFormat.fbs');
+      put(source + '/schema/chir-attributes.txt');
       put(host + '/tools/bin/cjpm', 'linux');
       put(native + '/third_party/llvm/lib/libLLVM.dylib');
       put(native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');

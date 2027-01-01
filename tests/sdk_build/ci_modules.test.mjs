@@ -2001,6 +2001,8 @@ test("native seed installs the checkout's StdxChirFormat.fbs over the native bas
   const installed = fs.readFileSync(path.join(sdk, chir), 'utf8');
   for (const field of [/^\s*NATIVE_ENTRY\b/m, /^\s*cffiWrapperKind:/m, /^\s*alignment:/m]) assert.match(installed, field);
   assert.equal(installed, fs.readFileSync(path.join(repo, chir), 'utf8'));
+  const attributes = 'schema/chir-attributes.txt';
+  assert.equal(fs.readFileSync(path.join(sdk, attributes), 'utf8'), fs.readFileSync(path.join(repo, attributes), 'utf8'));
   // The AST schema still pairs with the native base's AST library.
   assert.equal(fs.readFileSync(path.join(sdk, 'schema/StdAstFormat.fbs'), 'utf8'), 'native');
   assert.equal(fs.readFileSync(path.join(native, chir), 'utf8'), older);

@@ -242,6 +242,7 @@ test('build-compiler rejects --incremental on stage1 and clears release/bin befo
   put(path.join(src, 'packages/basic/src/Version.cj'), 'public let CANGJIE_VERSION: String = "0.0.1"\n');
   put(path.join(src, 'packages/chir/src/Enums.cj'), fs.readFileSync(path.join(repo, 'packages/chir/src/Enums.cj'), 'utf8'));
   put(path.join(src, 'schema/StdxChirFormat.fbs'), 'table Dummy {}\n');
+  put(path.join(src, 'schema/chir-attributes.txt'));
   put(path.join(src, 'runtime_shim/build_shim.mjs'), 'process.exit(0);\n');
   for (const obj of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc']) {
     put(path.join(src, 'runtime_shim/' + obj + '.o'), 'obj');
@@ -343,6 +344,7 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   put(path.join(src, 'packages/basic/src/Version.cj'), 'public let CANGJIE_VERSION: String = "0.0.1"\n');
   put(path.join(src, 'packages/chir/src/Enums.cj'), fs.readFileSync(path.join(repo, 'packages/chir/src/Enums.cj'), 'utf8'));
   put(path.join(src, 'schema/StdxChirFormat.fbs'), 'table Dummy {}\n');
+  put(path.join(src, 'schema/chir-attributes.txt'));
   put(path.join(src, 'runtime_shim/build_shim.mjs'), 'process.exit(0);\n');
   for (const obj of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc']) {
     put(path.join(src, 'runtime_shim/' + obj + '.o'), 'obj');

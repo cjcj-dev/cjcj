@@ -163,6 +163,7 @@ test('stage3 builds forward gen/use through legacy and modern cjpm, then train a
   put(file('source/cjpm.toml'), manifest);
   put(file('source/packages/cjc/cjpm.toml'), '[package]\nname = "cjc"\n');
   put(file('source/schema/StdxChirFormat.fbs'));
+  put(file('source/schema/chir-attributes.txt'));
   put(file('source/packages/chir/src/Enums.cj'), 'public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(file('source/runtime_shim/build_shim.mjs'), `
 import fs from 'node:fs';

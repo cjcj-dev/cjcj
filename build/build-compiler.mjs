@@ -290,38 +290,6 @@ export async function prepareTrimpath(
   await fs.writeFile(file, result);
 }
 
-export function wireAttributeHeader(source, existing = '') {
-  const body = /public func AttributeIndex\(attr: Attribute\): Int64 \{([\s\S]*?)\n\}/.exec(
-    source,
-  )?.[1];
-  if (!body) throw Error('missing CHIR AttributeIndex definition');
-  const arms = [...body.matchAll(/case Attribute\.(\w+) => (\d+)\s*$/gm)];
-  if (!arms.length || arms.length !== (body.match(/\bcase\b/g) || []).length)
-    throw Error('unsupported CHIR AttributeIndex definition');
-  const wire = arms
-    .map(([, name, bit]) => ({ name, bit: Number(bit) }))
-    .filter((row) => row.bit < 64)
-    .sort((left, right) => left.bit - right.bit);
-  if (!wire.length || wire.some((row, index) => row.bit !== index))
-    throw Error('noncontiguous CHIR wire attribute bits');
-  const enumBlock =
-    'enum class Attribute {\n' +
-    wire.map((row) => '    ' + row.name + ',\n').join('') +
-    '    ATTR_END\n};';
-  if (
-    existing &&
-    /\bclass\s+AttributeInfo\s*\{/.test(existing) &&
-    /enum class Attribute\s*\{[\s\S]*?\};/.test(existing)
-  ) {
-    return existing.replace(/enum class Attribute\s*\{[\s\S]*?\};/, enumBlock);
-  }
-  return (
-    '#pragma once\n#include <cstdint>\n\nnamespace Cangjie::CHIR {\n' +
-    enumBlock +
-    '\nconstexpr std::uint64_t ATTR_SIZE = 64;\n}\n'
-  );
-}
-
 export async function resolveProductBinary(binDir, phase = 'product', { windows = false } = {}) {
   const names = windows
     ? [...['cjc', 'cjc@cjcj', 'cjcj::cjc'].map((name) => `${name}.exe`), 'cjcj.exe']
@@ -1226,17 +1194,8 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       if (darwinCross) checkDarwinSignature(out + '/bin/cjc', darwinCross);
     }
     const schema = 'schema/StdxChirFormat.fbs';
-    const header = out + '/include/cangjie/CHIR/IR/AttributeInfo.h';
-    copyTree(source + '/' + schema, out + '/' + schema);
-    ensureDir(path.dirname(header));
-    const existingHeader = sync.existsSync(header) ? await fs.readFile(header, 'utf8') : '';
-    await fs.writeFile(
-      header,
-      wireAttributeHeader(
-        await fs.readFile(source + '/packages/chir/src/Enums.cj', 'utf8'),
-        existingHeader,
-      ),
-    );
+    for (const file of [schema, 'schema/chir-attributes.txt'])
+      copyTree(source + '/' + file, out + '/' + file);
     ensureDir(out + '/include/flatbuffers');
     run(
       (crossSdk || native) + '/third_party/flatbuffers/bin/flatc' + hostExe,

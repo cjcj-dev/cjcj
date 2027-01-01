@@ -17,7 +17,7 @@ import { effectiveLinkOptions, stage1LinkOptions } from '../../build/compiler/li
 import { buildWindowsCompilerOverrideLinkOption, verifyWindowsCxxRuntimeImports, withWindowsCompilerLinks } from '../../build/compiler/windows.mjs';
 import {
   buildUnixCompilerOverrideLinkOption, cjpmBuildEnvironment, cjpmSupportsCliOverrides,
-  compilerCliOverrideArgs, installCompilerBinaries, prepareTrimpath, startStage, wireAttributeHeader,
+  compilerCliOverrideArgs, installCompilerBinaries, prepareTrimpath, startStage,
   withUnixCompilerRpath,
 } from '../../build/build-compiler.mjs';
 import {stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
@@ -347,7 +347,7 @@ function compilerFixture(t){
   const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs','build/wasip2/layout.mjs','build/wasip3/layout.mjs',
     ...['lib','compiler','package'].flatMap(dir=>fs.readdirSync(path.join(repo,'build',dir)).map(name=>`build/${dir}/${name}`)),
-    'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','packages/chir/src/Enums.cj',
+    'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','schema/chir-attributes.txt','packages/chir/src/Enums.cj',
     'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjselfhost_llvmshim.cpp','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
     put(src+'/'+file,fs.readFileSync(path.join(repo,file)));
   const env={...process.env,CC:dir+'/bin/cc',CXX:dir+'/bin/cc',CMAKE_CXX_COMPILER_LAUNCHER:'',CMAKE_C_COMPILER_LAUNCHER:'',
@@ -591,11 +591,13 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 `,0o755);
   const debuggerLib='/runtime/lib/'+tuple+'/libboundscheck.so';
   put(native+debuggerLib,'native cjdb');
+  const attributeHeader='/include/cangjie/CHIR/IR/AttributeInfo.h';
+  put(native+attributeHeader,'enum class Attribute { NATIVE };\nclass AttributeInfo {};\n');
   put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM.so.23.1','N LLVM');
   put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
   put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
-  put(src+'/schema/StdxChirFormat.fbs');put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
+  put(src+'/schema/StdxChirFormat.fbs');put(src+'/schema/chir-attributes.txt');put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(parent+'/bin/cjc','old compiler');
   put(parent+'/bin/cjc-frontend','old compiler');
   put(parent+'/tools/bin/chir-dis','old compiler');
@@ -611,6 +613,9 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
     assert.equal(fs.readFileSync(out+debuggerLib,'utf8'),'native cjdb');
+    assert.equal(fs.readFileSync(out+attributeHeader,'utf8'),fs.readFileSync(native+attributeHeader,'utf8'));
+    for(const rel of ['schema/StdxChirFormat.fbs','schema/chir-attributes.txt'])
+      assert.equal(fs.readFileSync(out+'/'+rel,'utf8'),fs.readFileSync(src+'/'+rel,'utf8'),rel);
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),stage);
     assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
@@ -722,12 +727,12 @@ test('bootstrap and final std pass the host budget to build.py',linux,t=>{
   }
 });
 
-for(const kind of ['compiler','wire','missing']){
+for(const kind of ['compiler','declaration','missing']){
   test('final std --include: '+kind+' header',linux,t=>{
     const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so',true);
     const include=dir+'/include',header=include+'/cangjie/CHIR/IR/AttributeInfo.h';
     if(kind==='compiler')put(header,'namespace Cangjie::CHIR { class AttributeInfo {}; }');
-    if(kind==='wire')put(header,wireAttributeHeader(fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8')));
+    if(kind==='declaration')put(header,'class AttributeInfo;');
     const child=spawnSync(process.execPath,[path.join(repo,'build/build-stdlib.mjs'),'--stage','final-stdlib',
       '--platform','linux-x64','--sources',src,'--sdk',sdk,'--runtime',rt,'--include','include','--out',out],
       {cwd:dir,encoding:'utf8'});
@@ -742,7 +747,7 @@ for(const kind of ['compiler','wire','missing']){
       assert.equal(fs.existsSync(log),false,'invalid header reached build.py');
       assert.equal(child.status,1,child.error?.message||child.stderr);
       assert.ok(child.stderr.includes(header),child.stderr);
-      assert.match(child.stderr,kind==='wire'?/defining class AttributeInfo/:/ENOENT/);
+      assert.match(child.stderr,kind==='declaration'?/defining class AttributeInfo/:/ENOENT/);
     }
   });
 }
@@ -816,10 +821,9 @@ test('SDK environments resolve overrides and replace blank runtime heap settings
 
 function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',include=dir+'/native/include';
-  const rel='/cangjie/CHIR/IR/AttributeInfo.h',wire=wireAttributeHeader(fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8'));
-  put(sdk+'/include'+rel,wire);
+  const rel='/cangjie/CHIR/IR/AttributeInfo.h',sdkHeader='class AttributeInfo {}; // SDK\n';
+  put(sdk+'/include'+rel,sdkHeader);
   if(kind==='compiler')put(include+rel,'class AttributeInfo {};');
-  if(kind==='wire')put(include+rel,wire);
   if(kind==='declaration')put(include+rel,'/* class AttributeInfo {} */\nclass AttributeInfo;');
   for(const home of [sdk,host])put(home+'/bin/cjc','',0o755);
   put(src+'/stdx/build.py',`import json, os, shutil, sys
@@ -831,7 +835,7 @@ with open('calls.jsonl','a') as f:
   if(kind!=='omitted')args.push('--include','native/include');
   const child=spawnSync(process.execPath,[path.join(repo,'build/build-extras.mjs'),...args],{cwd:dir,env:{...process.env,...env},encoding:'utf8'});
   const log=src+'/stdx/calls.jsonl',calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse):[];
-  return {sdk,include,wire,rel,child,calls};
+  return {sdk,include,sdkHeader,rel,child,calls};
 }
 
 test('native Darwin stdx passes --target-toolchain /usr/bin while Linux does not',linux,t=>{
@@ -864,16 +868,16 @@ test('extras passes both CMake launchers to stdx build.py when configured',linux
   }
 });
 
-test('stdx build receives the native include and preserves the SDK wire header',linux,t=>{
-  const {sdk,include,wire,rel,child,calls}=stdxStage(t);
+test('stdx build receives the native include and preserves the SDK header',linux,t=>{
+  const {sdk,include,sdkHeader,rel,child,calls}=stdxStage(t);
   assert.equal(child.status,0,child.stderr);
   assert.deepEqual(calls.map(c=>c.args[0]),['clean','build','install']);
   assert.deepEqual(calls[1].args.filter(arg=>arg.startsWith('--include=')),['--include='+include]);
-  assert.equal(fs.readFileSync(sdk+'/include'+rel,'utf8'),wire);
+  assert.equal(fs.readFileSync(sdk+'/include'+rel,'utf8'),sdkHeader);
 });
 
 test('stdx rejects unusable compiler headers before clean',linux,t=>{
-  for(const kind of ['omitted','missing','wire','declaration']){
+  for(const kind of ['omitted','missing','declaration']){
     const {child,calls,include,rel}=stdxStage(t,kind);
     assert.deepEqual(calls,[],kind+' reached build.py');
     assert.equal(child.status,1,child.stderr);
@@ -2264,14 +2268,14 @@ test('cross tar materializes chained pcre2 links only when dereference is select
   }
 });
 
-const wireHeader=()=>wireAttributeHeader(fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8'));
+const sdkHeader='class AttributeInfo {}; // SDK\n';
 function crossStage(t,row,{header='compiler',withAst=true}={}){
   const [target,tuple,triple,name]=row,ios=target.startsWith('ios-'),android=target.startsWith('android-');
   const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,ios?'.dylib':'.so',withAst);
   const include=src+'/compiler/include',rel='/cangjie/CHIR/IR/AttributeInfo.h';
   if(header==='compiler')put(include+rel,'namespace Cangjie::CHIR { class AttributeInfo {}; }');
-  if(header==='wire')put(include+rel,wireHeader());
-  put(sdk+'/include'+rel,wireHeader());
+  if(header==='declaration')put(include+rel,'class AttributeInfo;');
+  put(sdk+'/include'+rel,sdkHeader);
   const bin=dir+'/bin',ndk=dir+'/NDK',ohos=dir+'/Harmony SDK',xcode=dir+'/Xcode Toolchain';
   const pre=ndk+'/toolchains/llvm/prebuilt/linux-x86_64';
   const tool=ios?xcode+'/bin':android?pre+'/bin':ohos+'/native/llvm/bin';
@@ -2330,8 +2334,8 @@ install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/libcangjie-ast-support.a" DESTINATIO
   return {child,calls,stdlib,out,sdk,include,tool,sysroot,resource,ndk,ios,android,link};
 }
 
-test('six cross targets reject omitted, missing and wire compiler headers before clean',linux,t=>{
-  for(const row of crossRows)for(const header of ['omitted','missing','wire']){
+test('six cross targets reject omitted, missing and declaration-only compiler headers before clean',linux,t=>{
+  for(const row of crossRows)for(const header of ['omitted','missing','declaration']){
     const {child,calls}=crossStage(t,row,{header});
     assert.deepEqual(calls,[],row[0]+' '+header+' reached build.py');
     assert.equal(child.status,1,child.stderr);
@@ -2362,7 +2366,7 @@ for(const row of crossRows){
     assert.equal(fs.readFileSync(stdlib+'/module-path','utf8'),moduleDir);assert.equal(fs.realpathSync(link),moduleDir);
     for(const root of [out+'.work/sdk',out])assert.equal(fs.readFileSync(root+'/lib/'+tuple+'/libcangjie-ast-support.a','utf8'),'AST '+target);
     assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.ast.cjo','utf8'),'std');
-    assert.equal(fs.readFileSync(sdk+'/include/cangjie/CHIR/IR/AttributeInfo.h','utf8'),wireHeader());
+    assert.equal(fs.readFileSync(sdk+'/include/cangjie/CHIR/IR/AttributeInfo.h','utf8'),sdkHeader);
     const ast=out+'.work/ast.build';
     assert.equal(fs.existsSync(out+'.work/ast.source/third_party/boundscheck'),false);
     assert.match(fs.readFileSync(path.dirname(include)+'/CMakeLists.txt','utf8'),/unexpected boundscheck download/);
@@ -2609,7 +2613,7 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     const manifest=fs.readFileSync(repo+'/packages/cjc/cjpm.toml','utf8');
     put(source+'/packages/cjc/cjpm.toml',manifest);put(source+'/cjpm.toml','compile-option = "-O2"\n');
     put(source+'/packages/chir/src/Enums.cj',fs.readFileSync(repo+'/packages/chir/src/Enums.cj'));
-    put(source+'/schema/StdxChirFormat.fbs');
+    put(source+'/schema/StdxChirFormat.fbs');put(source+'/schema/chir-attributes.txt');
     const passes='third_party/llvm/lib/libcjcj-llvm-passes.a';
     put(parent+'/'+passes,'arm');
     for(const rel of ['third_party/llvm/lib/libLLVM.dylib',passes,'third_party/llvm/bin/opt','third_party/flatbuffers/bin/flatc'])
@@ -3591,7 +3595,7 @@ printf 'built' > "$tdir/release/bin/cjc"
   put(src+'/cjpm.toml',origToml);
   put(src+'/packages/cjc/cjpm.toml',origPkgToml);
   put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
-  put(src+'/schema/StdxChirFormat.fbs');
+  put(src+'/schema/StdxChirFormat.fbs');put(src+'/schema/chir-attributes.txt');
   put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(parent+'/bin/cjc','parent');
   put(parent+'/bin/cjc-frontend','parent');
@@ -3742,25 +3746,16 @@ test('startStage with preferHostCjpm refreshes cjpm from host for full-bootstrap
   assert.equal(fs.readFileSync(path.join(out,'bin/cjc'),'utf8'),'prev compiler');
 });
 
-test('wireAttributeHeader preserves class AttributeInfo when updating an installed compiler header',()=>{
+test('schema/chir-attributes.txt lists the wire attributes in AttributeIndex bit order',()=>{
+  const names=fs.readFileSync(path.join(repo,'schema/chir-attributes.txt'),'utf8').split('\n')
+    .map(line=>line.trim()).filter(line=>line&&!line.startsWith('#'));
   const enums=fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8');
-  const existing=[
-    '#ifndef CANGJIE_CHIR_ATTRIBUTEINFO_H',
-    '#include <bitset>',
-    'namespace Cangjie::CHIR {',
-    'enum class Attribute {',
-    '    OLD_STUB,',
-    '    ATTR_END',
-    '};',
-    'class AttributeInfo { std::bitset<64> bits; };',
-    '}',
-    '#endif',
-  ].join('\n');
-  const merged=wireAttributeHeader(enums,existing);
-  assert.match(merged,/\bclass\s+AttributeInfo\s*\{/);
-  assert.match(merged,/EXCLAVE,\n\s*ATTR_END/);
-  assert.doesNotMatch(merged,/OLD_STUB/);
-  assert.doesNotMatch(wireAttributeHeader(enums),/\bclass\s+AttributeInfo\s*\{/);
+  const body=/public func AttributeIndex\(attr: Attribute\): Int64 \{([\s\S]*?)\n\}/.exec(enums)[1];
+  const arms=[...body.matchAll(/case Attribute\.(\w+) => (\d+)\s*$/gm)].map(([,name,bit])=>[name,Number(bit)]);
+  assert.equal(arms.length,body.match(/\bcase\b/g).length,'every AttributeIndex arm is parsed');
+  // Bits from 64 up never reach the serialized 64-bit attribute word.
+  const wire=arms.filter(([,bit])=>bit<64).sort((a,b)=>a[1]-b[1]);
+  assert.deepEqual(names.map((name,bit)=>[name,bit]),wire);
 });
 
 test('startStage takes cjdb libraries from the native compiler without importing its runtime',t=>{
@@ -4417,6 +4412,7 @@ printf 'built' > "$3/release/bin/cjc"
   put(src + '/packages/cjc/cjpm.toml', '[package]\n');
   put(src + '/runtime_shim/build_shim.mjs', `import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
   put(src + '/schema/StdxChirFormat.fbs');
+  put(src + '/schema/chir-attributes.txt');
   put(src + '/packages/chir/src/Enums.cj', 'public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(parent + '/bin/cjc', 'parent');
   put(parent + '/bin/cjc-frontend', 'parent');
