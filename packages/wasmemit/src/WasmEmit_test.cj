@@ -233,6 +233,64 @@ private func BuildBoxUnboxRefProbe(): Array<UInt8> {
     emitted.wasmBytes
 }
 
+// Each export builds an enum value and reads one payload field back through the
+// constructor tuple type, which is how match lowering accesses payloads.
+private func BuildEnumPayloadProbe(): Array<UInt8> {
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "enumpayload")
+    let tagTy = types.GetBuiltinTy(TypeKind.TYPE_UINT32)
+    let payloadTys = [types.GetBoolTy(), types.GetBuiltinTy(TypeKind.TYPE_INT32), types.GetBuiltinTy(TypeKind.TYPE_INT64)]
+    var defRow = DefSlot()
+    defRow.name = types.strings.Intern("Payload")
+    defRow.sourceName = defRow.name
+    defRow.kind = 3 // TYPE_ENUM
+    let enumDef = types.ReserveDefinition(defRow)
+    let enumTy = types.GetEnumTy(enumDef, [])
+    defRow.typeId = enumTy
+    var ctor = ArenaEnumConstructorSlot()
+    ctor.name = types.strings.Intern("Fields")
+    ctor.payloadTypes = types.StoreDeclarationIds(payloadTys)
+    ctor.signature = types.GetFuncTy(payloadTys, enumTy)
+    defRow.constructors = types.StoreDeclarationIds([types.AddEnumConstructor(ctor)])
+    types.SetDefinition(enumDef, defRow)
+    pkg.definitions.add(enumDef)
+    let ctorTupleTy = types.GetTupleTy([tagTy, payloadTys[0], payloadTys[1], payloadTys[2]])
+
+    let exports = HashMap<String, String>()
+    for (i in 0..payloadTys.size) {
+        let name = "field${i}"
+        var fnRow = FuncSlot()
+        fnRow.name = types.strings.Intern(name)
+        fnRow.sourceName = fnRow.name
+        fnRow.signature = types.GetFuncTy(payloadTys, payloadTys[i])
+        fnRow.defined = true
+        let fnId = types.AddFunction(fnRow)
+        let body = ChirFuncArena(types, functionId: fnId)
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        body.SetRootGroup(group)
+        body.SetGroupEntry(group, entry)
+        let params = Array<ValId>(payloadTys.size, {p => body.CreateValue(ARENA_PARAMETER, payloadTys[p], meta: UInt32(p))})
+        let ret = body.CreateValue(ARENA_LOCAL, payloadTys[i])
+        body.SetGroupParameters(group, params, returnValue: ret)
+        let tagLiteral = body.CreateValue(ARENA_LITERAL, tagTy, meta: types.InternIntConstant(tagTy, 0))
+        let tag = body.CreateValue(ARENA_LOCAL, tagTy)
+        body.AppendExpr(entry, ExprKind.CONSTANT, [tagLiteral], result: tag)
+        let value = body.CreateValue(ARENA_LOCAL, enumTy)
+        body.AppendExpr(entry, ExprKind.TUPLE, [tag, params[0], params[1], params[2]], result: value)
+        let fields = body.CreateValue(ARENA_LOCAL, ctorTupleTy)
+        body.AppendExpr(entry, ExprKind.CLASS_STATIC_CAST, [value], result: fields)
+        body.AppendExpr(entry, ExprKind.FIELD, [fields], result: ret, payload: [UInt64(i + 1)])
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        body.Freeze(verify: true)
+        pkg.AddFunctionBody(fnId, body)
+        exports[name] = name
+    }
+    let emitted = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+    if (!emitted.ok) { throw Exception(String.join(emitted.diagnostics, delimiter: ", ")) }
+    emitted.wasmBytes
+}
+
 private func BuildAbsProbe(): WasmEmitResult {
     let types = ChirTypeArena()
     let pkg = ChirArenaPackage(types, name: "abs")
@@ -592,6 +650,12 @@ WebAssembly.instantiate(wasm, { cj: {
     // r0=10 (not 999), r1=100 (mutated via UNBOX_TO_REF), r2=30, scalarRead=20 => 160n
     assert.equal(e.probeBoxStruct(10n, 20n, 30n), 160n);
     process.stdout.write('ok');
+  } else if (mode === 'enumPayload') {
+    for (const flag of [0, 1]) {
+      const args = [flag, -123456789, -(1n << 40n)];
+      assert.deepEqual([e.field0(...args), e.field1(...args), e.field2(...args)], args);
+    }
+    process.stdout.write('ok');
   } else {
     const receiver = new DataView(e.memory.buffer, 1024, 4);
     // Definition order assigns IDs 1 (interface), 2 (named), 3 (closure).
@@ -920,6 +984,11 @@ class WasmBinaryTest {
     @TestCase
     func boxUnboxToRefDereferencesAggregatePayloadAndPreservesScalarSlot(): Unit {
         runProbe(BuildBoxUnboxRefProbe(), "boxref", "ok")
+    }
+
+    @TestCase
+    func enumPayloadsReadBackThroughConstructorTuple(): Unit {
+        runProbe(BuildEnumPayloadProbe(), "enumPayload", "ok")
     }
 
     @TestCase

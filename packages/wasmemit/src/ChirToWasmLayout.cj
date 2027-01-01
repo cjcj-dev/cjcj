@@ -288,15 +288,7 @@ extend ChirWasmEmitter {
                 let sz = 8u32 + 8u32 * maxP
                 return if (sz < 32u32) { 32u32 } else { sz }
             case TypeKind.TYPE_TUPLE =>
-                var off: UInt32 = 0u32
-                for (i in 0..row.argLen) {
-                    let ft = types.TypeArgument(id, i)
-                    let sz = fieldStorageSize(ft)
-                    let al = if (sz > 8u32) { 8u32 } else if (sz == 0u32) { 1u32 } else { sz }
-                    off = (off + al - 1u32) & (!(al - 1u32))
-                    off += sz
-                }
-                return if (off < 8u32) { 8u32 } else { off }
+                return if (row.argLen == 0u32) { 8u32 } else { row.argLen * 8u32 }
             case TypeKind.TYPE_BOXTYPE => 16u32
             case TypeKind.TYPE_VARRAY =>
                 let elem = if (row.argLen > 0u32) { types.TypeArgument(id, 0u32) } else { ARENA_INVALID_ID }
@@ -394,16 +386,14 @@ extend ChirWasmEmitter {
                 if (idx == 0) { return (0u32, ARENA_INVALID_ID) }
                 return (UInt32(8 + (idx - 1) * 8), ARENA_INVALID_ID)
             case TypeKind.TYPE_TUPLE =>
-                var off: UInt32 = 0u32
-                for (i in 0..Int64(row.argLen)) {
-                    let ft = types.TypeArgument(baseTy, UInt32(i))
-                    let sz = fieldStorageSize(ft)
-                    let al = if (sz > 8u32) { 8u32 } else if (sz == 0u32) { 1u32 } else { sz }
-                    off = (off + al - 1u32) & (!(al - 1u32))
-                    if (i == idx) { return (off, ft) }
-                    off += sz
+                // An enum value is read through its constructor tuple (tag, payload...), so tuples
+                // must use the enum's eight-byte slots. No field storage exceeds eight bytes.
+                let fieldTy = if (idx >= 0 && idx < Int64(row.argLen)) {
+                    types.TypeArgument(baseTy, UInt32(idx))
+                } else {
+                    ARENA_INVALID_ID
                 }
-                return (off, ARENA_INVALID_ID)
+                return (UInt32(idx * 8), fieldTy)
             case TypeKind.TYPE_VARRAY =>
                 let elem = if (row.argLen > 0u32) { types.TypeArgument(baseTy, 0u32) } else { ARENA_INVALID_ID }
                 let stride = fieldStorageSize(elem)

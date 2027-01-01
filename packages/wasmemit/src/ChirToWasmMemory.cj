@@ -284,7 +284,7 @@ extend ChirWasmEmitter {
         for (i in 0..nOps) {
             let opId = body.Operand(eid, i)
             let opTy = body.ReadValue(opId).typeId
-            let offset = if (isEnum) { UInt32(Int64(i) * 8) } else { fieldOffsetAndType(resTy, Int64(i))[0] }
+            let (offset, _) = fieldOffsetAndType(resTy, Int64(i))
             f.localGet(ptr)
             emitVal(opId)
             if (isEnum && i == 0u32) {
