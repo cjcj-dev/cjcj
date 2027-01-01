@@ -44,11 +44,24 @@ export const SELF_HOST_LLVM_HANDOFFS = Object.freeze([
   path.posix.dirname(SELF_HOST_LLVM_SHIM),
 ]);
 
-/** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
+/** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}, plus our cjbind.json. */
 export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
 
-// npm postinstall runs after packaging has dropped node_modules. Keep HLE's
-// proxy, redirect and checksum handling, but use the same asset as Prepare.
+// npm postinstall runs after packaging has dropped node_modules, so HLE's
+// downloader fetches cjbind again. cjbind.json gives it the asset Prepare used.
+function cjbindConfig(platform) {
+  const { cjbind } = loadPins().toolchains;
+  if (platform.key === 'darwin-x64')
+    return { unsupportedMessage: `No Intel Mac cjbind release. Build ${cjbind['darwin-x64-source'].url} at ${cjbind.version} and pass its path to hle -b.` };
+  const pin = cjbind[platform.key];
+  return {
+    releaseTag: cjbind.version,
+    binaryUrls: { [platform.os]: pin.url },
+    binarySha256: { [platform.os]: pin.sha256 },
+    allowedDownloadHosts: ['github.com', 'release-assets.githubusercontent.com'],
+  };
+}
+
 function stageDtsParser(parser, sdk, platform) {
   if (!fs.existsSync(parser)) {
     if (fs.existsSync(path.join(sdk, 'tools/bin/hle' + platform.exe))) throw Error('hle parser is missing: ' + parser);
@@ -59,26 +72,9 @@ function stageDtsParser(parser, sdk, platform) {
   for (const name of DTSPARSER_FILES) {
     const from = path.join(parser, name);
     if (!fs.existsSync(from)) continue;
-    const to = path.join(dest, name);
-    if (name !== 'download-binary.js') {
-      fs.copyFileSync(from, to);
-      continue;
-    }
-    const { cjbind } = loadPins().toolchains;
-    if (platform.key === 'darwin-x64') {
-      fs.writeFileSync(to, `console.warn('No Intel Mac cjbind release. Build ${cjbind['darwin-x64-source'].url} at ${cjbind.version} and pass its path to hle -b.');\n`);
-      continue;
-    }
-    const pin = cjbind[platform.key];
-    const script = fs.readFileSync(from, 'utf8');
-    const config = /^const RELEASE_TAG = [\s\S]*?^const ALLOWED_DOWNLOAD_HOSTS = .*;$/m;
-    if (!config.test(script)) throw Error('unknown HLE downloader configuration in ' + from);
-    fs.writeFileSync(to, script.replace(config, [
-      `const RELEASE_TAG = '${cjbind.version}';`,
-      `const BINARY_URLS = ${JSON.stringify({ [platform.os]: pin.url })};`,
-      `const BINARY_SHA256 = ${JSON.stringify({ [platform.os]: pin.sha256 })};`,
-      "const ALLOWED_DOWNLOAD_HOSTS = new Set(['github.com', 'release-assets.githubusercontent.com']);",
-    ].join('\n')));
+    fs.copyFileSync(from, path.join(dest, name));
+    if (name === 'download-binary.js')
+      fs.writeFileSync(path.join(dest, 'cjbind.json'), JSON.stringify(cjbindConfig(platform), null, 2) + '\n');
   }
 }
 

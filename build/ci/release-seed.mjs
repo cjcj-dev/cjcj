@@ -45,7 +45,7 @@ function compareCoreVersions(a, b) {
   return 0;
 }
 
-/** Semver precedence (numeric core; a prerelease sorts before its release). */
+/** Semver 2.0.0 precedence (numeric core; dot-separated prerelease identifiers). */
 export function compareVersions(a, b) {
   const core = compareCoreVersions(a, b);
   if (core) return core;
@@ -54,7 +54,17 @@ export function compareVersions(a, b) {
   if (pa[4] === pb[4]) return 0;
   if (!pa[4]) return 1;
   if (!pb[4]) return -1;
-  return pa[4] < pb[4] ? -1 : 1;
+  const ia = pa[4].split('.');
+  const ib = pb[4].split('.');
+  for (let i = 0; i < Math.min(ia.length, ib.length); i++) {
+    if (ia[i] === ib[i]) continue;
+    const numA = /^\d+$/.test(ia[i]);
+    const numB = /^\d+$/.test(ib[i]);
+    if (numA && numB) return Math.sign(Number(ia[i]) - Number(ib[i]));
+    if (numA !== numB) return numA ? -1 : 1;
+    return ia[i] < ib[i] ? -1 : 1;
+  }
+  return Math.sign(ia.length - ib.length);
 }
 
 /** DEFAULT_SEED_RELEASE.version when it is strictly older than `version`, else '' (no release seed). */

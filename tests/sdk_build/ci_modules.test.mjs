@@ -255,11 +255,19 @@ test('pins helpers export tool versions and validate the pins schema', () => {
   const pins = loadPins();
   assert.deepEqual(pinOutputs(pins), { node: pins.toolchains.node, sccache: pins.toolchains.sccache });
   assert.deepEqual(checkPins(pins, ALL_PLATFORMS), []);
-  for (const name of ['llvm', 'std', 'stdx']) {
+  for (const name of ['llvm', 'std', 'stdx', 'cjcjLibs']) {
     const broken = structuredClone(pins);
     delete broken.repos[name];
-    assert.ok(checkPins(broken, ALL_PLATFORMS).some(problem => problem.startsWith(`repos.${name}.sha `)));
+    assert.ok(checkPins(broken, ALL_PLATFORMS).some(problem => problem.startsWith(`repos.${name}.sha `)), name);
   }
+  const droppedDigest = structuredClone(pins);
+  delete droppedDigest.toolchains.lombok.sha256;
+  delete droppedDigest.crossSdks.wasiSysroot.sha256;
+  delete droppedDigest.toolchains.python['linux-x64'].sha256;
+  const digestProblems = checkPins(droppedDigest, ALL_PLATFORMS);
+  assert.ok(digestProblems.some(p => p.includes('toolchains.lombok.sha256')));
+  assert.ok(digestProblems.some(p => p.includes('crossSdks.wasiSysroot.sha256')));
+  assert.ok(digestProblems.some(p => p.includes('toolchains.python.linux-x64.sha256')));
 });
 
 // ---------------------------------------------------------------- run resolution
@@ -1879,6 +1887,7 @@ test('Cross-built hosts stage verified Linux tools before final std and stage 3'
       'node build/ci.mjs download-wait --name linux-base',
       'node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify',
       'node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64',
+      '[[ ! -d "$RUNNER_TEMP/linux-base/host" ]] || mv "$RUNNER_TEMP/linux-base/host" ../linux-host',
       'rm -rf "$RUNNER_TEMP/linux-base"',
     ]);
     assert.ok(steps.indexOf(download) < steps.indexOf(stage));
@@ -2001,6 +2010,8 @@ test("native seed installs the checkout's StdxChirFormat.fbs over the native bas
   const installed = fs.readFileSync(path.join(sdk, chir), 'utf8');
   for (const field of [/^\s*NATIVE_ENTRY\b/m, /^\s*cffiWrapperKind:/m, /^\s*alignment:/m]) assert.match(installed, field);
   assert.equal(installed, fs.readFileSync(path.join(repo, chir), 'utf8'));
+  const attributes = 'schema/chir-attributes.txt';
+  assert.equal(fs.readFileSync(path.join(sdk, attributes), 'utf8'), fs.readFileSync(path.join(repo, attributes), 'utf8'));
   // The AST schema still pairs with the native base's AST library.
   assert.equal(fs.readFileSync(path.join(sdk, 'schema/StdAstFormat.fbs'), 'utf8'), 'native');
   assert.equal(fs.readFileSync(path.join(native, chir), 'utf8'), older);
@@ -2984,4 +2995,85 @@ test('Prepare uploads stage 2 once with Release refs and fingerprint metadata fo
     assert.match(jobs[job].with.sdk_artifact, /prepare_stage2.*prepare-stage2-/);
     assert.match(jobs[job].with.sdk_run_id, /prepare_stage2.*prepare_run_id/);
   }
+});
+
+test('every workflow build-runtime and build-extras invocation isolates cjpm from rebuilt runtimes', () => {
+  // Published hostSdk cjpm binaries can differ in runtime symbol exports from the runtime under
+  // construction (e.g. removed POSIX/libc forwarding stubs). Any workflow step running cjpm against
+  // a stage2/host-sdk-core tree must supply a self-consistent --host-sdk or --cjpm-sdk.
+  const workflows = {
+    release: workflow('release').jobs,
+    'release-host-sdk': workflow('release-host-sdk').jobs,
+    prepare: workflow('prepare').jobs,
+    ci: workflow('ci').jobs,
+  };
+  let runtimeCalls = 0;
+  let extrasCalls = 0;
+  for (const [wf, jobs] of Object.entries(workflows)) {
+    for (const [jobName, job] of Object.entries(jobs)) {
+      const steps = job.steps ?? [];
+      for (const step of steps) {
+        const lines = String(step.run ?? '').split('\n').map((l) => l.trim());
+        for (const line of lines) {
+          if (/\bnode build\/build-runtime\.mjs\b/.test(line)) {
+            runtimeCalls++;
+            // Only ci.yml FAST_CI runs build-runtime before installing the new runtime into an
+            // unmodified Prepare CI SDK whose cjpm and runtime already match.
+            const isFastCiSeeded = wf === 'ci' && jobName === 'build-and-smoke'
+              && step.name === 'Build and smoke test this checkout (fast incremental)';
+            if (!isFastCiSeeded) {
+              assert.match(line, /--host-sdk\s+\S+/, `${wf}/${jobName}/${step.name}: missing --host-sdk on build-runtime`);
+            }
+          }
+          if (/\bnode build\/build-extras\.mjs\b/.test(line)) {
+            extrasCalls++;
+            // Darwin cross-builds use --host-sdk ../linux-sdk for the Linux cjc compiler, so they
+            // must separately pass --cjpm-sdk ../linux-host for the self-consistent Linux cjpm.
+            if (/--host-sdk\s+\.\.\/linux-sdk\b/.test(line)) {
+              assert.match(line, /--cjpm-sdk\s+\.\.\/linux-host\b/,
+                `${wf}/${jobName}/${step.name}: Darwin cross build-extras must isolate cjpm via --cjpm-sdk ../linux-host`);
+            } else {
+              assert.match(line, /--(?:host|cjpm)-sdk\s+\S+/,
+                `${wf}/${jobName}/${step.name}: missing --host-sdk or --cjpm-sdk on build-extras`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(runtimeCalls >= 10, `expected >= 10 workflow build-runtime calls, saw ${runtimeCalls}`);
+  assert.ok(extrasCalls >= 10, `expected >= 10 workflow build-extras calls, saw ${extrasCalls}`);
+
+  // Verify each of the four cross/host release sites stages the host SDK before invoking cjpm.
+  const release = workflows.release;
+  for (const jobName of ['cjpm-host', 'cjpm-host-from-core']) {
+    const text = release[jobName].steps.map((s) => s.run ?? '').join('\n');
+    assert.match(text, /setup\.mjs host-sdk --platform "\$PLATFORM" --out \.\.\/seed-host/, jobName);
+    assert.match(text, /build-extras\.mjs --only cjpm --sdk \.\.\/cjpm-host --host-sdk \.\.\/seed-host --sources \.\.\/src/, jobName);
+  }
+  for (const jobName of ['cross-std-linux', 'cross-std-darwin', 'cross-std-linux-from-core', 'cross-std-darwin-from-core']) {
+    const steps = release[jobName].steps;
+    const hostIdx = steps.findIndex((s) => /setup\.mjs host-sdk --platform "\$PLATFORM" --out \.\.\/seed-host/.test(s.run ?? ''));
+    const buildIdx = steps.findIndex((s) => /build-runtime\.mjs\b/.test(s.run ?? ''));
+    assert.ok(hostIdx >= 0 && hostIdx < buildIdx, `${jobName}: stage ../seed-host before build-runtime`);
+    assert.equal(steps[hostIdx].if, "steps.cross_cache_restore.outputs.cache-hit != 'true'", jobName);
+    assert.match(steps[buildIdx].run, /build-runtime\.mjs --sdk \.\.\/stage2 --host-sdk \.\.\/seed-host --cross "\$TARGET"/, jobName);
+  }
+  const hostCore = workflows['release-host-sdk']['host-sdk-core'].steps;
+  const stage3 = hostCore.find((s) => s.name === 'Build stage 3');
+  const rebuildRt = hostCore.find((s) => s.name === 'Rebuild pure-Cangjie runtime for the host SDK');
+  assert.doesNotMatch(stage3.run, /rm -rf[^\n]*\.\.\/linux-host/, 'keep ../linux-host alive until after post-stage3 runtime rebuild');
+  assert.match(rebuildRt.run, /host_sdk=\.\.\/base\/host[\s\S]*host_sdk=\.\.\/linux-host[\s\S]*build-runtime\.mjs[^\n]*--host-sdk "\$host_sdk"/);
+});
+
+test('browser-wasm-sdk workflow fails closed on upstream jobs and requires matching release tag and repository', () => {
+  const { jobs } = workflow('browser-wasm-sdk');
+  assert.match(jobs['package-browser-sdk'].if, /needs\.verify-browser-sdk\.result == 'success'/);
+  assert.doesNotMatch(jobs['package-browser-sdk'].if, /!cancelled\(\)/);
+  assert.match(jobs['publish-browser-sdk'].if, /needs\.package-browser-sdk\.result == 'success'/);
+  assert.doesNotMatch(jobs['publish-browser-sdk'].if, /!cancelled\(\)/);
+  assert.equal(jobs['publish-browser-sdk'].env.GH_REPO, '${{ github.repository }}');
+  const uploadRun = jobs['publish-browser-sdk'].steps.map((s) => s.run ?? '').join('\n');
+  assert.match(uploadRun, /\[\[ "\$RELEASE_TAG" == "v\$\{VERSION\}" \]\]/);
+  assert.match(uploadRun, /gh release upload "\$RELEASE_TAG"[^\n]*--repo "\$GH_REPO"/);
 });

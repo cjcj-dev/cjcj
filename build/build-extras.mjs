@@ -49,16 +49,6 @@ import {
 } from './lib/sdk-install.mjs';
 import { CANGJIE_PASSES_ARCHIVE, WASM_STDX_LIBRARIES, assertStdxInstall, assertWasmStdxInstall } from './package/layout.mjs';
 
-export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
-  const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
-  const dstHeader = path.join(interopDir, 'java/src/interoplib/Cangjie.h');
-  if (!fs.statSync(srcHeader, { throwIfNoEntry: false })?.isFile())
-    throw Error('missing SDK runtime header: ' + srcHeader);
-  if (!fs.statSync(dstHeader, { throwIfNoEntry: false })?.isFile())
-    throw Error('missing javaInterop vendored header: ' + dstHeader);
-  copyTree(srcHeader, dstHeader);
-}
-
 export function prepareJavaInteropCjcShim(sdk, work) {
   // Upstream javaInterop build.py extracts libjava.internal.a expecting a single
   // java.internal.o member; force --apc=1 so adaptive -O2 APC does not split it.
@@ -69,6 +59,21 @@ export function prepareJavaInteropCjcShim(sdk, work) {
   const quoted = `'${cjcPath.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(shimPath, `#!/bin/sh\nexec ${quoted} --apc=1 "$@"\n`, { mode: 0o755 });
   return shimDir;
+}
+
+export function prepareJavaInteropClangShim(sdk, work, searchPath) {
+  // c_core.c includes the Cangjie.h next to it, whose RuntimeParam layout is not this
+  // runtime's. Include the SDK header first; the shared CANGJIE_H guard skips the other.
+  const header = path.join(sdk, 'runtime/include/Cangjie.h');
+  if (!fs.statSync(header, { throwIfNoEntry: false })?.isFile()) throw Error('missing SDK runtime header: ' + header);
+  const shimDir = path.join(work, 'java-cjc-bin');
+  const clang = searchPath.split(':').filter(dir => dir && dir !== shimDir)
+    .map(dir => path.join(dir, 'clang')).find(file => fs.existsSync(file));
+  if (!clang) throw Error('Java interop needs clang on PATH: ' + searchPath);
+  ensureDir(shimDir);
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(path.join(shimDir, 'clang'),
+    `#!/bin/sh\nexec ${quote(clang)} -include ${quote(header)} "$@"\n`, { mode: 0o755 });
 }
 
 export function javaInteropBuildEnvironment(env, sdk, work, loader, sharedBudget) {
@@ -540,8 +545,8 @@ async function buildExtras(options, darwinToolsSdk) {
     ensureDir(jenv.HOME);
     if (!/^javac 17(?:\.|$)/.test(runCapture(home + '/bin/javac', ['-version']).trim()))
       throw Error('JDK 17 required');
-    syncJavaInteropRuntimeHeader(sdk, src + '/javaInterop');
     prepareJavaInteropCjcShim(sdk, work);
+    prepareJavaInteropClangShim(sdk, work, jenv.PATH);
     java = {
       cmd: py,
       opts: { cwd: src + '/javaInterop/java', env: jenv },
@@ -647,22 +652,15 @@ async function buildExtras(options, darwinToolsSdk) {
       else await withDarwinWorkSdk(host, work + (darwinCross ? '/stage2-linux-' : '/stage2-arm64-'), buildStdX);
     } else await buildStdX(sdk);
   }
-  const toolsSource = src + '/tools';
-  const tools = darwinToolsSdk && !cjpmTools ? darwinToolsSdk + '/tools-source' : toolsSource;
+  const tools = src + '/tools';
   const buildSdk = darwinToolsSdk || sdk;
   const darwinTarget = darwinToolsSdk && HOST_TRIPLES[platform.platform];
   const targetNode = darwinTarget ? path.resolve(options['target-node']) : process.execPath;
   if (darwinTarget) {
-    // Keep the pinned checkout and the runnable host SDK intact. The tool recipes
+    // Keep the runnable host SDK intact. The tool recipes read CJCJ_DARWIN_TOOL_TARGET,
     // use the staged compiler and both tuples, and link against the final target frontend.
     // The stdx step above already overlaid the target tuple onto this same SDK copy.
     if (!(cjpmOnly || steps.includes('stdx'))) overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
-    copyTree(toolsSource, tools, {
-      filter: (file) => path.basename(file) !== '.git',
-      mode: fs.constants.COPYFILE_FICLONE,
-    });
-    run('git', ['init', '-q'], { cwd: tools });
-    run('git', ['apply', repo + '/build/extras/darwin-x64-tools.patch'], { cwd: tools });
     env = cleanSdkEnvironment(buildSdk, hostKey, env);
     if (darwinCross) env = darwinCrossEnvironment(darwinCross, env);
     env.CJCJ_DARWIN_TOOL_TARGET = darwinTarget;
@@ -767,7 +765,7 @@ async function buildExtras(options, darwinToolsSdk) {
   }
   if (steps.includes('tools')) {
     const sha = runCapture('git', ['-C', repo, 'rev-parse', 'HEAD']).trim();
-    const tsha = runCapture('git', ['-C', toolsSource, 'rev-parse', 'HEAD']).trim();
+    const tsha = runCapture('git', ['-C', tools, 'rev-parse', 'HEAD']).trim();
     const cjo = sdk + '/share/cjcj/cjo';
     const rc = sdk + '/share/cjcj/runtime_shim/cjc_runtime_config.o';
     const shim = sdk + '/share/cjcj/runtime_shim/cjselfhost_llvmshim.o';

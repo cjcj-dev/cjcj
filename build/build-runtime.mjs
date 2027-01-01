@@ -212,8 +212,9 @@ export function installSelfhostRuntimeIntoSdk(runtimeOut, sdkDir, tuple) {
     if (fs.statSync(startup, { throwIfNoEntry: false })?.isFile()) files.push(startup);
   }
   for (const file of files) copyArtifact(file, path.join(sdkDir, path.relative(runtimeOut, file)));
-  // Avoid shadowing the new libraries with leftovers from the bootstrap seed.
+  // Avoid shadowing the new libraries or header with leftovers from the bootstrap seed.
   fs.rmSync(path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.a'), { force: true });
+  fs.rmSync(path.join(sdkDir, 'include/Cangjie.h'), { force: true });
   if (suffix === '.dll') fs.rmSync(path.join(sdkDir, 'lib', tuple, 'libcangjie-runtime.dll.a'), { force: true });
   return { so: shared, archive, modules: names };
 }

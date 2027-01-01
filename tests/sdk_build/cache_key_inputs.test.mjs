@@ -17,7 +17,7 @@ const EXTRAS_JOBS = {
   'host-sdk-extras-tools-linux-aarch64': NON_DARWIN_TOOLS_CMD,
   'host-sdk-extras-stdx-windows-x64': NON_DARWIN_STDX_CMD,
   'host-sdk-extras-tools-windows-x64': NON_DARWIN_TOOLS_CMD,
-  'host-sdk-extras-stdx-darwin': ['node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --sources ../src --include ../base/native/include'],
+  'host-sdk-extras-stdx-darwin': ['node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include'],
   'host-sdk-extras-tools-darwin': ['node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"'],
 };
 
@@ -71,12 +71,17 @@ test('host extras cache recipes hash build-extras.mjs and every module it import
   }
 });
 
-test('the cross-std stdx recipe hashes build-extras.mjs and every module it imports', () => {
+test('the cross-std recipes hash build-runtime.mjs, build-stdlib.mjs, setup.mjs and build-extras.mjs closures', () => {
   const crossJobs = Object.entries(jobs('release.yml')).filter(([name]) => name.startsWith('cross-std-'));
   assert.ok(crossJobs.length > 0);
   for (const [name, { steps }] of crossJobs) {
-    const patterns = hashPatterns(steps.find((step) => step.id === 'cross_cache_key').env.STDX_RECIPE);
-    assert.deepEqual(uncovered('build/build-extras.mjs', patterns), [], name);
+    const key = steps.find((step) => step.id === 'cross_cache_key');
+    const crossPatterns = hashPatterns(key.env.CROSS_STD_RECIPE);
+    for (const entry of ['build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/setup.mjs']) {
+      assert.deepEqual(uncovered(entry, crossPatterns), [], `${name} CROSS_STD_RECIPE (${entry})`);
+    }
+    const stdxPatterns = hashPatterns(key.env.STDX_RECIPE);
+    assert.deepEqual(uncovered('build/build-extras.mjs', stdxPatterns), [], `${name} STDX_RECIPE`);
   }
 });
 
@@ -95,8 +100,12 @@ test('host extras recipes skip release.yml while their build commands stay pinne
   }
 });
 
-test('host tools cache keys hash the LLVM passes archive merged into libcodegen@cjcj.a', () => {
+test('host extras cache keys hash runtime/include and tools hash the LLVM passes archive', () => {
   const release = jobs('release.yml');
+  for (const name of Object.keys(EXTRAS_JOBS)) {
+    const [, stdPaths] = keyStep(release[name].steps).run.match(/^\s*final_std_hash=.* --paths ([^\s)]+)\)$/m);
+    assert.ok(stdPaths.split(',').includes('runtime/include'), `${name}: final_std_hash must cover runtime/include`);
+  }
   for (const name of Object.keys(EXTRAS_JOBS).filter((job) => job.includes('-tools-'))) {
     const [, paths] = keyStep(release[name].steps).run.match(/^\s*frontend_cjo_hash=.* --paths ([^\s)]+)\)$/m);
     assert.deepEqual(paths.split(','), ['share/cjcj/cjo', 'share/cjcj/runtime_shim', CANGJIE_PASSES_ARCHIVE], name);

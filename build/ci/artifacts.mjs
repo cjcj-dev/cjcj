@@ -212,8 +212,8 @@ export async function downloadOverlays({
 
 // For native final-stdlib the static AST library, schema, flatc and LLVM tools
 // must come from the current native base. Cross stages overlay their own tuple.
-// The CHIR schema is this compiler's own wire format: the native base only has
-// the pinned upstream copy, which lacks fields stdx.chir reads.
+// The CHIR schema and attribute list are this compiler's own wire format: the
+// native base only has the pinned upstream schema, which lacks fields stdx.chir reads.
 export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
   installCjdbRuntime(native, sdk, host);
   const ast = 'libcangjie-ast-support.a';
@@ -224,8 +224,8 @@ export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
     fs.rmSync(dest, { recursive: true, force: true });
     copyTree(path.join(native, rel), dest, { mode: fs.constants.COPYFILE_FICLONE });
   }
-  const chirSchema = path.join('schema', 'StdxChirFormat.fbs');
-  copyTree(path.join(repo, chirSchema), path.join(sdk, chirSchema));
+  for (const name of ['StdxChirFormat.fbs', 'chir-attributes.txt'])
+    copyTree(path.join(repo, 'schema', name), path.join(sdk, 'schema', name));
 
   // Exercise code generation without linking against the seed's older runtime.
   const compiler = path.resolve(sdk, 'bin/cjc');

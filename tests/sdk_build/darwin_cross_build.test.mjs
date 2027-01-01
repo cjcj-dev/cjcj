@@ -7,7 +7,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { buildSupport, shimTargetArgs, shimTool, supportArchive } from '../../build/compiler/support.mjs';
-import { effectiveLinkOptions } from '../../build/compiler/link-options.mjs';
 import {
   darwinCrossConfig, darwinLinkerFlags, darwinPackagingExec, darwinToolchain, iosCrossConfig, iosSdkRoot, verifyIosRuntime,
 } from '../../build/lib/darwin-cross.mjs';
@@ -24,7 +23,7 @@ const targets = [
 ];
 
 function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-darwin-phase2-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-darwin-cross-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -176,7 +175,8 @@ for (const { key, arch, python, triple } of targets) {
       put(source + '/cjpm.toml', 'compile-option = "-O2"\n');
       put(source + '/packages/chir/src/Enums.cj', fs.readFileSync(repo + '/packages/chir/src/Enums.cj'));
       put(source + '/schema/StdxChirFormat.fbs');
-      put(host + '/tools/bin/cjpm', 'linux');
+      put(source + '/schema/chir-attributes.txt');
+      put(host + '/tools/bin/cjpm', '#!/bin/sh\necho "--opt-level --override-compile-option --override-link-option"\n', 0o755);
       put(native + '/third_party/llvm/lib/libLLVM.dylib');
       put(native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');
       for (const rel of ['lib/' + tuple, 'runtime/lib/' + tuple, 'modules/' + tuple, 'third_party/flatbuffers/modules'])
@@ -198,7 +198,9 @@ for (const { key, arch, python, triple } of targets) {
         continue;
       }
       assert.equal(fs.readFileSync(source + '/packages/cjc/cjpm.toml', 'utf8'), manifest);
-      const flags = effectiveLinkOptions(fs.readFileSync(dir + '/during', 'utf8'), sdkPlatform(key).platform);
+      assert.equal(fs.readFileSync(dir + '/during', 'utf8'), manifest);
+      const build = calls.find((c) => c.cmd === host + '/tools/bin/cjpm' && c.args[0] === 'build');
+      const flags = option(build.args, '--override-link-option')[0].split(/\s+/);
       assert.ok(flags.includes(native + '/third_party/llvm/lib/libLLVM.dylib'));
       assert.ok(flags.includes('@executable_path/../runtime/lib/' + tuple));
       const shim = calls.find((c) => c.args[0]?.endsWith('build_shim.mjs')).env;
@@ -206,7 +208,6 @@ for (const { key, arch, python, triple } of targets) {
         ['darwin', arch, dir + '/MacOSX.sdk', '/usr/bin/clang-19', '/usr/bin/llvm-ar-19', '/usr/bin/llvm-nm-19']);
       // CANGJIE_HOME is the Linux SDK, whose passes archive is ELF.
       assert.equal(shim.CJCJ_LLVM_PASSES_LIB, native + '/third_party/llvm/lib/libcjcj-llvm-passes.a');
-      const build = calls.find((c) => c.cmd === host + '/tools/bin/cjpm' && c.args[0] === 'build');
       assert.deepEqual(option(build.args, '--target'), [triple]);
       assert.equal(build.env.SDKROOT, dir + '/MacOSX.sdk');
       assert.equal(fs.readFileSync(out + '/bin/cjc', 'utf8'), 'macho');
@@ -255,9 +256,8 @@ for (const { key, arch, python, triple } of targets) {
     assert.equal(stdx.env.CMAKE_TOOLCHAIN_FILE, undefined);
     assert.equal(stdx.env.LDFLAGS, `-fuse-ld=lld ${dir}/compiler-rt/libclang_rt.osx.a`);
     assert.doesNotMatch(`${stdx.env.CFLAGS} ${stdx.env.CXXFLAGS}`, /libclang_rt/);
-    const patch = calls.find((c) => c.cmd === 'git' && c.args[0] === 'apply');
-    assert.ok(patch.args[1].startsWith(repo + '/build/extras/'));
-    const builds = calls.filter((c) => c.args[0]?.endsWith('/tools-source/build.mjs') && c.args[1] === 'build');
+    assert.equal(calls.some((c) => c.cmd === 'git' && ['init', 'apply'].includes(c.args[0])), false);
+    const builds = calls.filter((c) => c.args[0]?.endsWith('/tools/build.mjs') && c.args[1] === 'build');
     assert.deepEqual(builds.map((c) => option(c.args, '--tool')[0]), tools);
     for (const { env } of builds) {
       assert.equal(env.CJCJ_DARWIN_TOOL_TARGET, triple);
@@ -676,12 +676,4 @@ test('a relocation test of a Darwin SDK is refused on Linux before any work', li
   assert.equal(child.status, 1);
   assert.match(child.stderr, /needs a macOS host/);
   assert.deepEqual(calls, []);
-});
-
-test('the tools patch takes every Darwin linker choice from the target', () => {
-  const patch = fs.readFileSync(repo + '/build/extras/darwin-x64-tools.patch', 'utf8');
-  const added = patch.split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).join('\n');
-  assert.doesNotMatch(added, /x86_64-apple-darwin/, 'must serve both architectures');
-  assert.match(added, /process\.platform==='linux'&&!darwinTarget/);
-  for (const tool of ['cjcompat', 'cjcov', 'cjpm', 'hle']) assert.ok(patch.includes(`b/packages/${tool}/build/build.mjs`), tool);
 });

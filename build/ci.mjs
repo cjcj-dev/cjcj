@@ -19,11 +19,12 @@ export function pinOutputs(pins = loadPins()) {
 }
 
 const REQUIRED_REPOS = Object.freeze([
-  'llvm', 'runtime', 'cjcjRuntime', 'compiler', 'std', 'stdx', 'tools', 'javaInterop', 'bounds', 'pcre2', 'flatbuffers',
+  'llvm', 'runtime', 'cjcjRuntime', 'compiler', 'std', 'stdx', 'tools',
+  'javaInterop', 'bounds', 'pcre2', 'flatbuffers', 'cjcjLibs',
 ]);
 const REQUIRED_CROSS_SDKS = Object.freeze(['androidNdk', 'ohos', 'wasiSysroot', 'wasip2']);
 const REQUIRED_TOOLCHAINS = Object.freeze([
-  'node', 'sccache', 'cmakeMacos', 'libxml2', 'windowsLlvmMingw', 'linuxWindowsLlvmMingw',
+  'node', 'sccache', 'lombok', 'cmakeMacos', 'libxml2', 'windowsLlvmMingw', 'linuxWindowsLlvmMingw',
   'linuxCrossMingw', 'staticLibs', 'python', 'cjbind',
 ]);
 
@@ -31,6 +32,11 @@ const REQUIRED_TOOLCHAINS = Object.freeze([
 export function checkPins(pins, platformKeys) {
   const problems = [];
   const { repos = {}, hostSdk = {}, crossSdks = {}, toolchains = {} } = pins;
+  const checkArchivePin = (label, entry) => {
+    if (!/^https?:\/\//.test(entry?.url ?? '')) problems.push(`${label}.url must be an http(s) URL`);
+    if (!/^[0-9a-f]{64}$/.test(entry?.sha256 ?? '')) problems.push(`${label}.sha256 must be 64-hex`);
+    if (entry?.size != null && !(entry.size > 0)) problems.push(`${label}.size must be positive`);
+  };
   for (const name of REQUIRED_REPOS) {
     if (!/^https?:\/\//.test(repos[name]?.url ?? '')) problems.push(`repos.${name}.url must be an http(s) URL`);
     if (!/^[0-9a-f]{40}$/.test(repos[name]?.sha ?? '')) problems.push(`repos.${name}.sha must be a 40-hex commit`);
@@ -49,6 +55,40 @@ export function checkPins(pins, platformKeys) {
   }
   for (const name of REQUIRED_CROSS_SDKS) if (!crossSdks[name]) problems.push(`crossSdks.${name} is missing`);
   for (const name of REQUIRED_TOOLCHAINS) if (!toolchains[name]) problems.push(`toolchains.${name} is missing`);
+  if (crossSdks.wasiSysroot) checkArchivePin('crossSdks.wasiSysroot', crossSdks.wasiSysroot);
+  for (const osName of ['linux', 'windows', 'darwin']) {
+    if (crossSdks.ohos?.[osName]) checkArchivePin(`crossSdks.ohos.${osName}`, crossSdks.ohos[osName]);
+  }
+  if (crossSdks.wasip2) {
+    for (const part of ['sysroot', 'command', 'reactor', 'wasiHttp', 'witBindgen']) {
+      if (crossSdks.wasip2[part]) checkArchivePin(`crossSdks.wasip2.${part}`, crossSdks.wasip2[part]);
+    }
+    for (const group of ['wasmTools', 'wasmToolsP3']) {
+      for (const key of platformKeys) {
+        if (crossSdks.wasip2[group]?.[key]) checkArchivePin(`crossSdks.wasip2.${group}.${key}`, crossSdks.wasip2[group][key]);
+      }
+    }
+  }
+  for (const name of ['lombok', 'cmakeMacos', 'libxml2', 'windowsLlvmMingw', 'linuxWindowsLlvmMingw']) {
+    if (toolchains[name]) checkArchivePin(`toolchains.${name}`, toolchains[name]);
+  }
+  if (toolchains.nodeDarwinX64Sha256 != null && !/^[0-9a-f]{64}$/.test(toolchains.nodeDarwinX64Sha256)) {
+    problems.push('toolchains.nodeDarwinX64Sha256 must be 64-hex');
+  }
+  for (const key of platformKeys) {
+    if (toolchains.sccacheSha256 && !/^[0-9a-f]{64}$/.test(toolchains.sccacheSha256[key] ?? '')) {
+      problems.push(`toolchains.sccacheSha256.${key} must be 64-hex`);
+    }
+  }
+  for (const [key, entry] of Object.entries(toolchains.python ?? {})) checkArchivePin(`toolchains.python.${key}`, entry);
+  for (const [key, entry] of Object.entries(toolchains.cjbind ?? {})) {
+    if (key === 'version') continue;
+    if (entry && typeof entry === 'object' && 'sha' in entry) {
+      if (!/^[0-9a-f]{40}$/.test(entry.sha ?? '')) problems.push(`toolchains.cjbind.${key}.sha must be a 40-hex commit`);
+    } else if (entry && typeof entry === 'object') {
+      checkArchivePin(`toolchains.cjbind.${key}`, entry);
+    }
+  }
   try {
     pinOutputs(pins);
   } catch (error) {

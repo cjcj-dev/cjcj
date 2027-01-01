@@ -8,7 +8,7 @@ import { loadPins } from '../common.mjs';
 // Each release cross-stdlib matrix leg owns exactly one target. Keep this
 // version separate from the old grouped-leg cache entries so a stale archive
 // can never be restored for a differently shaped leg.
-export const CROSS_STD_CACHE_VERSION = 'v2';
+export const CROSS_STD_CACHE_VERSION = 'v3';
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);

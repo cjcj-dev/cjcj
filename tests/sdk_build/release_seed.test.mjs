@@ -34,6 +34,10 @@ test('seed versions parse strictly and compare by semver precedence', () => {
   assert.equal(compareVersions('0.0.4', '0.0.5'), -1);
   assert.equal(compareVersions('0.0.10', '0.0.9'), 1);
   assert.equal(compareVersions('0.1.0-rc.1', '0.1.0'), -1);
+  assert.equal(compareVersions('0.0.11-rc.10', '0.0.11-rc.2'), 1);
+  assert.equal(compareVersions('0.0.11-rc.2', '0.0.11-rc.10'), -1);
+  assert.equal(compareVersions('0.0.11-1', '0.0.11-alpha'), -1);
+  assert.equal(compareVersions('0.0.11-alpha', '0.0.11-alpha.1'), -1);
   assert.equal(compareVersions('0.0.4', '0.0.4'), 0);
   assert.equal(seedReleaseTag('0.0.4'), 'v0.0.4');
 });

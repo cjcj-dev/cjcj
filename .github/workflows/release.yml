@@ -525,7 +525,7 @@ jobs:
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
         RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
         echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host stdx overlay
@@ -676,7 +676,7 @@ jobs:
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
         RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
         echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$TOOLS_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
@@ -950,7 +950,7 @@ jobs:
       run: |
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
         echo "key=host-extras-stdx-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host stdx overlay
@@ -1041,12 +1041,16 @@ jobs:
       with:
         path: *darwin_openssl_path
         key: *darwin_openssl_key
+    - &darwin_extras_linux_host
+      name: Install Linux cjpm host SDK for the Darwin cross-build
+      if: steps.extras_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - name: Cross-build stdx on Linux
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: |-
         # Set here because a cached OpenSSL skips the setup step that exports it.
         export CJCJ_NATIVE_OPENSSL_LIB="$PWD/.darwin-openssl/lib"
-        node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --sources ../src --include ../base/native/include
+        node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include
     - name: Pack host stdx overlay cache
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --extras-stdx-overlay --platform "$PLATFORM" --archive extras-stdx-overlay.tar --dir ../host-sdk --zstd
@@ -1112,7 +1116,7 @@ jobs:
       run: |
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
-        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
+        final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib,runtime/include)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
         echo "key=host-extras-tools-v1-$PLATFORM-$final_std_hash-$frontend_cjo_hash-$STDX_SHA-$TOOLS_SHA-$EXTRAS_SHA-$VERSION-$RECIPE" >> "$GITHUB_OUTPUT"
     - name: Restore cached host tools overlay
@@ -1144,9 +1148,7 @@ jobs:
     - name: Fetch the Darwin node shipped with the SDK tools
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs "$PLATFORM-node" --out "$RUNNER_TEMP/darwin-node"
-    - name: Install Linux cjpm host SDK for the Darwin cross-build
-      if: steps.extras_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
+    - *darwin_extras_linux_host
     - name: Cross-build SDK tools on Linux (with minimal stdx subset)
       if: steps.extras_cache.outputs.cache-hit != 'true'
       run: |-
@@ -1325,6 +1327,7 @@ jobs:
         metadata=()
         [[ "$FROM_PREPARE" != true ]] || metadata=(--compiler-sha "$GITHUB_SHA" --version "$VERSION")
         node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../cjpm-host --verify required "${metadata[@]}"
+        node build/setup.mjs host-sdk --platform "$PLATFORM" --out ../seed-host
         node build/setup.mjs deps --platform "$PLATFORM" --mode full
         node build/setup.mjs sources --repos tools,stdx --out ../src --parallel
     - uses: ./.github/actions/sccache
@@ -1334,7 +1337,7 @@ jobs:
         pin: ${{ steps.pins.outputs.sccache }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build pinned host cjpm and static stdx
-      run: node build/build-extras.mjs --only cjpm --sdk ../cjpm-host --sources ../src
+      run: node build/build-extras.mjs --only cjpm --sdk ../cjpm-host --host-sdk ../seed-host --sources ../src
     - uses: ./.github/actions/sccache
       if: always()
       with:
@@ -1418,11 +1421,12 @@ jobs:
     - name: Compute cross-std artifact cache key
       id: cross_cache_key
       env:
-        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/compiler/cross-ast.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
+        # build-runtime.mjs, build-stdlib.mjs and setup.mjs with every module they import (guarded by cache_key_inputs.test.mjs).
+        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/common.mjs', 'build/compiler/cross-ast.mjs', 'build/compiler/link-options.mjs', 'build/compiler/windows.mjs', 'build/ci.mjs', 'build/ci/artifacts.mjs', 'build/ci/caches.mjs', 'build/ci/stdlib-shards.mjs', 'build/extras/components.mjs', 'build/lib/**', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
         # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
         STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |-
-        compiler_tree=$(git rev-parse HEAD:packages)
+        compiler_tree=$(node build/setup.mjs tree-hash --dir ../stage2 --paths bin,lib,modules,runtime,schema,third_party/llvm/bin,third_party/llvm/lib)
         node build/ci.mjs cross-std-cache-key \
           --platform "$PLATFORM" \
           --target "$TARGET" \
@@ -1483,12 +1487,15 @@ jobs:
         pin: ${{ format('{0}.{1}', steps.base.outputs.refs, steps.pin_hash.outputs.cross) }}
         cache-size: ${{ matrix.kind == 'xcode-ios' && '768M' || '256M' }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
+    - name: Install host SDK for cross runtime build
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true'
+      run: node build/setup.mjs host-sdk --platform "$PLATFORM" --out ../seed-host
     - name: Build cross runtime and stdlib
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: |-
         include=()
         if [[ "$KIND" != wasi ]]; then include=(--include ../src/compiler/include); fi
-        node build/build-runtime.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --out ../runtime
+        node build/build-runtime.mjs --sdk ../stage2 --host-sdk ../seed-host --cross "$TARGET" --sources ../src --out ../runtime
         node build/build-stdlib.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
         if [[ "$TARGET" == wasm32-wasip[23] ]]; then
           test -s "../cross/lib/${TARGET/-/_}_cjnative/wasm-toolchain.id"

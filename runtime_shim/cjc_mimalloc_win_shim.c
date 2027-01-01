@@ -1,6 +1,6 @@
 /* Windows (llvm-mingw-msvcrt) boundary-safe mimalloc (v3.7.1) shim for cjc.exe.
  *
- * Linked conditionally by build/build-compiler.mjs (withWindowsCompilerLinks)
+ * Linked conditionally by build/build-compiler.mjs (buildWindowsCompilerOverrideLinkOption)
  * only when libmimalloc.dll.a is present in the native LLVM artifact and
  * CJCJ_DISABLE_MIMALLOC != 1.
  *

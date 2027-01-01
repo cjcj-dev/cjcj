@@ -167,7 +167,7 @@ test('Release builds each Darwin core in one Linux phase, without the staticlibs
   assert.match(host, /name: Build stage 3\n\s+run: \|-\n/);
   assert.match(host, /\[\[ "\$PLATFORM" != darwin-\* \]\] \|\| host_args=\(--platform "\$PLATFORM" --host-sdk \.\.\/linux-host\)/);
   assert.match(host, /windows-x64\|darwin-\*\) args\+=\(--platform "\$PLATFORM" --native \.\.\/base\/native\)/);
-  assert.match(host, /if: startsWith\(inputs\.platform, 'darwin-'\) && steps\.sdk_cjpm\.outputs\.usable != 'true'\n\s+run: node build\/setup\.mjs host-sdk --platform linux-x64 --out \.\.\/linux-host/);
+  assert.match(host, /name: Install Linux cjpm host SDK for cross builds\n\s+if: inputs\.platform != inputs\.seed_platform && runner\.os == 'Linux' && \(startsWith\(inputs\.platform, 'darwin-'\) \|\| inputs\.platform == 'windows-x64'\)\n\s+run: \|-\n\s+\[\[ -d \.\.\/linux-host \]\] \|\| node build\/setup\.mjs host-sdk --platform "\$SEED_PLATFORM" --out \.\.\/linux-host/);
   // Darwin asks setup.mjs for its own dependencies (Linux compilers plus the Mach-O tools).
   assert.equal(host.match(/\[\[ "\$PLATFORM" != darwin-\* \]\] \|\| deps_platform=\$PLATFORM/g).length, 2);
   // actions/cache hashes the literal path, so equivalent runner.temp paths would not share an entry.

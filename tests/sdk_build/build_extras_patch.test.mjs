@@ -25,6 +25,10 @@ test('build-extras no longer carries upstream source-patching workarounds',()=>{
   assert.equal(fs.existsSync(path.join(repo,'build/extras/source-patches.mjs')),false);
   const src=fs.readFileSync(path.join(repo,'build/build-extras.mjs'),'utf8');
   assert.doesNotMatch(src,/source-patches\.mjs/);
+  assert.doesNotMatch(src,/['"]apply['"]|git apply|\.patch\b/);
+  const extras=path.join(repo,'build/extras');
+  const files=fs.existsSync(extras)?fs.readdirSync(extras,{recursive:true}):[];
+  assert.deepEqual(files.filter(file=>String(file).endsWith('.patch')),[]);
 });
 
 test('the cjpm-only fallback builds reduced stdx and invokes only the pinned cjpm producer', t => {

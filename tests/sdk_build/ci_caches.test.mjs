@@ -37,7 +37,7 @@ test('cross-std cache keys are deterministic and scoped to exact cross inputs', 
   };
   const key = crossStdCacheKey(input);
   assert.equal(key, crossStdCacheKey(structuredClone(input)));
-  assert.match(key, /^cross-std-v2-darwin-arm64-ios-aarch64-[0-9a-f]{64}$/);
+  assert.match(key, /^cross-std-v3-darwin-arm64-ios-aarch64-[0-9a-f]{64}$/);
   assert.notEqual(key, crossStdCacheKey({ ...input, target: 'ios-simulator-aarch64' }));
   assert.notEqual(key, crossStdCacheKey({ ...input, crossPinHash: 'd'.repeat(32) }));
   assert.notEqual(key, crossStdCacheKey({ ...input, refs: 'f'.repeat(40) + '.' + pins.repos.runtime.sha }));
@@ -103,7 +103,8 @@ test('Release cross-std jobs restore and save one cross.tar per target', () => {
     assert.match(String(steps.find((step) => step.name === 'Build cross runtime and stdlib').run), /--cross \"\$TARGET\"/);
     assert.doesNotMatch(String(build.run), /for target in/);
     assert.equal(steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@')).length, 1, name);
-    assert.match(String(key.run), /rev-parse HEAD:packages/);
+    assert.match(String(key.run), /setup\.mjs tree-hash --dir \.\.\/stage2 --paths bin,lib,modules,runtime,schema,third_party\/llvm\/bin,third_party\/llvm\/lib/);
+    assert.doesNotMatch(String(key.run), /rev-parse HEAD:packages/);
     assert.match(String(key.run), /cross-std-cache-key/);
     assert.match(String(key.run), /--stdx-recipe "\$STDX_RECIPE"/);
     assert.match(String(key.run), /--cjpm-host-digest "\$CJPM_HOST_DIGEST"/);

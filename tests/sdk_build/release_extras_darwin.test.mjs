@@ -113,10 +113,14 @@ test('each Darwin half builds, caches and uploads only its own overlay', () => {
       // Both halves link stdx.net.tls, so both need the Darwin OpenSSL.
       assert.match(run, /export CJCJ_NATIVE_OPENSSL_LIB="\$PWD\/\.darwin-openssl\/lib"/, name);
     }
-    // Only the tools are linked with cjbind and ship node; only cjfmt runs a Linux cjpm.
-    const toolInputs = /-node"|--target-node|--cjbind|--cjpm-sdk|setup\.mjs host-sdk|--repos \S*tools|src\/tools/;
+    // Both halves run cjpm via --cjpm-sdk ../linux-host; only tools link cjbind and ship node.
+    const toolInputs = /-node"|--target-node|--cjbind|--repos \S*tools|src\/tools/;
     assert.doesNotMatch(script(job('stdx', lane)), toolInputs);
     assert.match(script(job('tools', lane)), toolInputs);
+    for (const half of ['stdx', 'tools']) {
+      assert.match(script(job(half, lane)), /setup\.mjs host-sdk --platform linux-x64 --out \.\.\/linux-host/, half);
+      assert.match(script(job(half, lane)), /--cjpm-sdk \.\.\/linux-host/, half);
+    }
   }
 });
 
