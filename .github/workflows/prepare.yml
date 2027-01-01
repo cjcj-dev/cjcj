@@ -988,7 +988,7 @@ jobs:
         node build/ci.mjs unpack-sdk --archives ci-sdk.tar.gz --dir ../stage2 --verify none
         node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
         node build/setup.mjs sources --out ../src --repos cjcjRuntime
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../selfhost-runtime --install-into-sdk ../stage2
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --host-sdk ../base/host --sources ../src --out ../selfhost-runtime --install-into-sdk ../stage2
         node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro,runtime-abi
     - name: Archive the stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit != 'true'

@@ -92,7 +92,7 @@ test('Release downloads the pinned Lombok jar for interop',()=>{
   const yaml=fs.readFileSync(path.join(repo,'.github/workflows/release.yml'),'utf8');
   assert.match(yaml,/^\s*run: node build\/setup\.mjs lombok --out \.\.\/jars\s*$/m);
   assert.doesNotMatch(yaml,/\bmvn\b|--profile ci/);
-  assert.match(yaml,/--only cjpm --sdk \.\.\/cjpm-host --sources \.\.\/src/);
+  assert.match(yaml,/--only cjpm --sdk \.\.\/cjpm-host --host-sdk \.\.\/seed-host --sources \.\.\/src/);
   assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
   assert.match(yaml,/--repos tools,stdx,compiler/);
   assert.match(yaml,/repos\+=,javaInterop/);
@@ -2225,7 +2225,7 @@ test('release fetches cross compiler inputs only for native std targets and stdx
       /wasip[23]$/.test(target)
         ? ['build/setup.mjs','cross-sdk','--kind','wasip2','--sdk','../stage2','--out','../cross-sdk']
         : ['build/setup.mjs','cross-sdk','--kind',kind,'--out','../cross-sdk'],
-      ['build/build-runtime.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--out','../runtime'],
+      ['build/build-runtime.mjs','--sdk','../stage2','--host-sdk','../seed-host','--cross',target,'--sources','../src','--out','../runtime'],
       ['build/build-stdlib.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--runtime','../runtime','--out','../cross',
         ...(native?['--include','../src/compiler/include']:[])],
       ...(native?[]:[['build/build-extras.mjs','--only','stdx','--target',target,'--sdk','../stage2','--cjpm-sdk','../cjpm-host','--sources','../src','--out','../cross']]),

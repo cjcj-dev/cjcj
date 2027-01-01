@@ -212,7 +212,13 @@ jobs:
         node build/ci.mjs download-wait --name linux-base
         node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify
         node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64
+        [[ ! -d "$RUNNER_TEMP/linux-base/host" ]] || mv "$RUNNER_TEMP/linux-base/host" ../linux-host
         rm -rf "$RUNNER_TEMP/linux-base"
+    - &linux_host_sdk
+      name: Install Linux cjpm host SDK for cross builds
+      if: inputs.platform != inputs.seed_platform && runner.os == 'Linux' && (startsWith(inputs.platform, 'darwin-') || inputs.platform == 'windows-x64')
+      run: |-
+        [[ -d ../linux-host ]] || node build/setup.mjs host-sdk --platform "$SEED_PLATFORM" --out ../linux-host
     - name: Fetch stdlib sources
       run: &fetch_std node build/setup.mjs sources --out ../src --repos std,cjcjRuntime,pcre2 --parallel
     - &sccache
@@ -227,12 +233,12 @@ jobs:
     - name: Refresh the Linux runtime for a reused compiler
       if: inputs.platform == inputs.seed_platform && (inputs.bootstrap_mode == 'seed' || inputs.incremental)
       run: &refresh_runtime |-
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../pure-runtime --install-into-sdk ../stage2
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --host-sdk ../base/host --sources ../src --out ../pure-runtime --install-into-sdk ../stage2
         rm -rf ../pure-runtime ../pure-runtime.work
     - name: Build pure-Cangjie runtime for cross host stdlib
       if: inputs.platform != inputs.seed_platform && (startsWith(inputs.platform, 'darwin-') || inputs.platform == 'windows-x64')
       run: &build_cross_pure_runtime |-
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../pure-runtime --install-into-sdk ../base/runtime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --host-sdk ../linux-host --sources ../src --out ../pure-runtime --install-into-sdk ../base/runtime
         rm -rf ../pure-runtime ../pure-runtime.work
     - name: Build final stdlib shard
       run: &build_final_std |-
@@ -313,29 +319,10 @@ jobs:
         node build/setup.mjs deps --platform "$deps_platform" --mode full
     - *verify_base
     - *unpack_sdk
-    - name: Check whether the compiler SDK ships a current cjpm
-      id: sdk_cjpm
-      # Packaged SDKs (release seed, Release run, ci-sdk) carry cjpm and the legal files that
-      # build-compiler.mjs takes from --host-sdk. Older stage2 archives may omit cjpm. The pinned official cjpm
-      # lacks the CLI overrides (see requireCjpmCliOverrides), so they mark the newer cjcj-tools one.
-      run: |
-        sdk=$(cd ../stage2 && pwd)
-        usable=false
-        if [[ "$(uname -s)" == Linux && -x "$sdk/tools/bin/cjpm" && -f "$sdk/LICENSE" && -f "$sdk/Open_Source_Software_Notice.docx" ]]; then
-          help=$(CANGJIE_HOME="$sdk" LD_LIBRARY_PATH="$sdk/runtime/lib/linux_$(uname -m)_cjnative:$sdk/tools/lib" "$sdk/tools/bin/cjpm" build --help 2>&1) || help=
-          if [[ "$help" == *--opt-level* && "$help" == *--override-compile-option* && "$help" == *--override-link-option* ]]; then usable=true; fi
-        fi
-        echo "usable=$usable" | tee -a "$GITHUB_OUTPUT"
-    - name: Install Linux cjpm host SDK for the Windows cross-build
-      if: inputs.platform == 'windows-x64' && runner.os == 'Linux' && steps.sdk_cjpm.outputs.usable != 'true'
-      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
-    - name: Install Linux cjpm host SDK for the Darwin cross-build
-      # Stage 3 needs a Linux host SDK if the compiler SDK lacks a usable cjpm.
-      if: startsWith(inputs.platform, 'darwin-') && steps.sdk_cjpm.outputs.usable != 'true'
-      run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - *native_seed
     - *native_seed_incremental
     - *linux_seed
+    - *linux_host_sdk
     - name: Fetch stdlib sources
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: *fetch_std
@@ -346,6 +333,19 @@ jobs:
     - name: Build pure-Cangjie runtime for cross host stdlib
       if: steps.std_cache.outputs.cache-hit != 'true' && inputs.platform != inputs.seed_platform && (startsWith(inputs.platform, 'darwin-') || inputs.platform == 'windows-x64')
       run: *build_cross_pure_runtime
+    - name: Check whether the compiler SDK ships a current cjpm
+      id: sdk_cjpm
+      # Probe after any runtime refresh so an older cjpm whose runtime was just replaced is not selected.
+      # Packaged SDKs (release seed, Release run, ci-sdk) carry cjpm and the legal files that
+      # build-compiler.mjs takes from --host-sdk. Older stage2 archives may omit cjpm.
+      run: |
+        sdk=$(cd ../stage2 && pwd)
+        usable=false
+        if [[ "$(uname -s)" == Linux && -x "$sdk/tools/bin/cjpm" && -f "$sdk/LICENSE" && -f "$sdk/Open_Source_Software_Notice.docx" ]]; then
+          help=$(CANGJIE_HOME="$sdk" LD_LIBRARY_PATH="$sdk/runtime/lib/linux_$(uname -m)_cjnative:$sdk/tools/lib" "$sdk/tools/bin/cjpm" build --help 2>&1) || help=
+          if [[ "$help" == *--opt-level* && "$help" == *--override-compile-option* && "$help" == *--override-link-option* ]]; then usable=true; fi
+        fi
+        echo "usable=$usable" | tee -a "$GITHUB_OUTPUT"
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       env:
@@ -410,7 +410,7 @@ jobs:
           done
         fi
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
-        rm -rf ../final-std ../linux-host
+        rm -rf ../final-std
       env:
         SDK_CJPM: ${{ steps.sdk_cjpm.outputs.usable }}
     - name: Rebuild pure-Cangjie runtime for the host SDK
@@ -419,8 +419,10 @@ jobs:
         [[ -d ../src/cjcj-runtime ]] || node build/setup.mjs sources --out ../src --repos cjcjRuntime
         runtime_sdk=../host-sdk
         [[ "$PLATFORM" == linux-* ]] || runtime_sdk=../stage2
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk "$runtime_sdk" --sources ../src --out ../selfhost-runtime --install-into-sdk ../host-sdk
-        rm -rf ../selfhost-runtime ../selfhost-runtime.work ../stage2
+        host_sdk=../base/host
+        [[ "$PLATFORM" == "$SEED_PLATFORM" ]] || host_sdk=../linux-host
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk "$runtime_sdk" --host-sdk "$host_sdk" --sources ../src --out ../selfhost-runtime --install-into-sdk ../host-sdk
+        rm -rf ../selfhost-runtime ../selfhost-runtime.work ../stage2 ../linux-host
     - name: Self-check the stage 3 compiler
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
       # Skips itself for cross-built targets: release.yml runs the Windows compiler on Windows and

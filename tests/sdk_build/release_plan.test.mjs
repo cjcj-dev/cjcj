@@ -856,12 +856,17 @@ test('stage 3 takes cjpm from the compiler SDK only when it is packaged and supp
   const steps = hostSdkSteps('host-sdk-core');
   const probe = steps.find((s) => s.id === 'sdk_cjpm');
   const at = (test) => steps.findIndex(test);
-  const windowsHost = at((s) => s.name === 'Install Linux cjpm host SDK for the Windows cross-build');
-  const darwinHost = at((s) => s.name === 'Install Linux cjpm host SDK for the Darwin cross-build');
-  assert.ok(at((s) => /--fast-seed/.test(s.run ?? '')) < at((s) => s === probe) && at((s) => s === probe) < windowsHost);
-  assert.match(steps[windowsHost].if, /&& steps\.sdk_cjpm\.outputs\.usable != 'true'$/);
-  assert.match(steps[darwinHost].if, /&& steps\.sdk_cjpm\.outputs\.usable != 'true'$/);
-  assert.ok(!hostSdkSteps('stdlib-shard').some((s) => /setup\.mjs host-sdk/.test(s.run ?? '')), 'shards never run cjpm');
+  const refresh = at((s) => s.name === 'Refresh the Linux runtime for a reused compiler');
+  const linuxHost = at((s) => s.name === 'Install Linux cjpm host SDK for cross builds');
+  const crossRuntime = at((s) => s.name === 'Build pure-Cangjie runtime for cross host stdlib');
+  const stage3 = at((s) => s.name === 'Build stage 3');
+  assert.ok(linuxHost >= 0 && linuxHost < crossRuntime, 'cross runtime builds require ../linux-host before running cjpm');
+  assert.ok(refresh < at((s) => s === probe) && at((s) => s === probe) < stage3,
+    'sdk_cjpm must probe after runtime refresh and before stage 3');
+  const shardSteps = hostSdkSteps('stdlib-shard');
+  const shardHost = shardSteps.findIndex((s) => s.name === 'Install Linux cjpm host SDK for cross builds');
+  const shardCrossRt = shardSteps.findIndex((s) => s.name === 'Build pure-Cangjie runtime for cross host stdlib');
+  assert.ok(shardHost >= 0 && shardHost < shardCrossRt, 'stdlib-shard must stage ../linux-host before cross build-runtime');
 
   // The flags a real cjcj-tools cjpm lists. compile-pipeline-parallel is a [profile.build] key, never a CLI flag.
   const overrides = ['--opt-level <value>', '--override-compile-option <value>', '--override-link-option <value>'];

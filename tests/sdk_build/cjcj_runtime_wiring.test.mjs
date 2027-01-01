@@ -308,7 +308,7 @@ test('bootstrap and release invoke runnable compilers in stage order', () => {
   assert.match(fast, /--stage installed[^]*--repos cjcjRuntime[^]*--sdk \.\.\/current .*--install-into-sdk \.\.\/current[^]*--checks runtime-abi/);
   const host = read('release-host-sdk');
   assert.match(host, /--platform "\$PLATFORM" --sdk \.\.\/stage2 .*--install-into-sdk \.\.\/base\/runtime/);
-  assert.match(host, /runtime_sdk=\.\.\/host-sdk\n +\[\[ "\$PLATFORM" == linux-\* \]\] \|\| runtime_sdk=\.\.\/stage2\n +node .*--sdk "\$runtime_sdk" .*--install-into-sdk \.\.\/host-sdk/);
+  assert.match(host, /runtime_sdk=\.\.\/host-sdk\n +\[\[ "\$PLATFORM" == linux-\* \]\] \|\| runtime_sdk=\.\.\/stage2\n +host_sdk=\.\.\/base\/host\n +\[\[ "\$PLATFORM" == "\$SEED_PLATFORM" \]\] \|\| host_sdk=\.\.\/linux-host\n +node .*--sdk "\$runtime_sdk" --host-sdk "\$host_sdk" .*--install-into-sdk \.\.\/host-sdk/);
 });
 
 test('changing only the pure runtime revision invalidates every runtime-dependent cache', () => {

@@ -17,7 +17,7 @@ const EXTRAS_JOBS = {
   'host-sdk-extras-tools-linux-aarch64': NON_DARWIN_TOOLS_CMD,
   'host-sdk-extras-stdx-windows-x64': NON_DARWIN_STDX_CMD,
   'host-sdk-extras-tools-windows-x64': NON_DARWIN_TOOLS_CMD,
-  'host-sdk-extras-stdx-darwin': ['node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --sources ../src --include ../base/native/include'],
+  'host-sdk-extras-stdx-darwin': ['node build/build-extras.mjs --only stdx --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include'],
   'host-sdk-extras-tools-darwin': ['node build/build-extras.mjs --only stdx,tools --stdx-subset minimal --platform "$PLATFORM" --sdk ../host-sdk --host-sdk ../linux-sdk --cjpm-sdk ../linux-host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind --target-node "$RUNNER_TEMP/darwin-node/node"'],
 };
 
