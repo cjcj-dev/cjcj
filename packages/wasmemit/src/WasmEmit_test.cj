@@ -1085,6 +1085,28 @@ class WasmBinaryTest {
     }
 
     @TestCase
+    func coreInitializersAndThrowableConstructorsAreAccepted(): Unit {
+        for (name in ["_CGPatiiHv", "_CGPatilHv", "_CNat9Exception6<init>HRNat6StringE",
+            "_CNat24IllegalArgumentException6<init>Hv", "_CNat17OverflowException6<init>HRNat6StringE"]) {
+            let emitted = BuildLoweringProbe(unsupported: name)
+            @Expect(emitted.diagnostics.isEmpty(), true)
+            @Expect(emitted.ok)
+        }
+    }
+
+    @TestCase
+    func otherInitializersAndConstructorsAreReported(): Unit {
+        for (name in ["_CGPaciiHv", "_CGPbgilHv", "_CGP4demoiiHv", "_CGPatfiHv", "_CGPatiiHvE", "_CGVat5valueHv",
+            "_CNat9Exception6<init>HRNat6StringERNat9ExceptionE", "_CNat9Exception6<init>HRNat9ExceptionE",
+            "_CNat8MyObject6<init>Hv", "_CNat18StackOverflowError6<init>Hv"]) {
+            let emitted = BuildLoweringProbe(unsupported: name)
+            @Expect(!emitted.ok)
+            @Expect(emitted.wasmBytes.isEmpty())
+            @Expect(String.join(emitted.diagnostics, delimiter: ";").contains("unsupported external call: " + name))
+        }
+    }
+
+    @TestCase
     func absoluteValuesAndReservedMemoryExport(): Unit {
         let emitted = BuildAbsProbe()
         @Assert(emitted.diagnostics.isEmpty(), true)

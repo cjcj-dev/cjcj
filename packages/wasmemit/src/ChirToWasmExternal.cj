@@ -1,6 +1,39 @@
 package cjcj::wasmemit
 
+import std.collection.HashSet
 import cjcj::chir.*
+
+// Every package calls the std.core initializers, which this backend replaces with its own runtime
+// helpers. They only fill in std.core's own globals, and no supported std.core call reads those.
+//   _CGPatiiHv  package initializer: queues, locks, handlers and limits
+//   _CGPatilHv  literal initializer: compile-time constants
+private func isCoreInitializer(fname: String): Bool {
+    return fname == "_CGPatiiHv" || fname == "_CGPatilHv"
+}
+
+// Length-prefixed names, as they appear in mangled symbols.
+private let CORE_THROWABLES = HashSet<String>([
+    "19ArithmeticException", "5Error", "9Exception",
+    "23ForeignRuntimeException", "24IllegalArgumentException", "22IllegalFormatException",
+    "22IllegalMemoryException", "21IllegalStateException", "28IncompatiblePackageException",
+    "25IndexOutOfBoundsException", "26NegativeArraySizeException", "18NoneValueException",
+    "17OverflowException", "14SpawnException", "16TimeoutException",
+    "22UnimplementedException", "20UnsupportedException"
+])
+
+// These constructors store a message and a stack trace. Compiled code cannot read either: raising
+// traps, handlers are rejected, and the std.core accessors are unsupported calls.
+// Only init() and init(String) are accepted.
+private func isCoreThrowableConstructor(fname: String): Bool {
+    let prefix = "_CNat"
+    if (!fname.startsWith(prefix)) { return false }
+    for (suffix in ["6<init>Hv", "6<init>HRNat6StringE"]) {
+        if (fname.endsWith(suffix) && fname.size > prefix.size + suffix.size) {
+            return CORE_THROWABLES.contains(fname[prefix.size..fname.size - suffix.size])
+        }
+    }
+    return false
+}
 
 extend ChirWasmEmitter {
     func emitExternalCall(
@@ -16,14 +49,17 @@ extend ChirWasmEmitter {
     ): Unit {
         let argCount = Int64(argEnd) - 1
 
-        // Package init / literal init stubs for imported std packages
-        if (fname.startsWith("_CGP") || fname.startsWith("_CGV")) {
+        if (isCoreInitializer(fname)) {
             if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) { f.i32Const(0); setRes() }
             return
         }
-        // Only std.core exception/error constructors are receiver passthroughs.
-        if (fname == "_CNat6Object6<init>Hv" || (fname.startsWith("_CNat") &&
-            (fname.contains("Exception6<init>H") || fname.contains("Error6<init>H")))) {
+        if (fname.startsWith("_CGP") || fname.startsWith("_CGV")) {
+            errors.add("unsupported external call: ${fname} (the fast Wasm backend cannot run imported initializers; " +
+                "use the LLVM Wasm backend)")
+            if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) { emitDefaultConst(f, wasmValType(resTy)); setRes() }
+            return
+        }
+        if (fname == "_CNat6Object6<init>Hv" || isCoreThrowableConstructor(fname)) {
             if (!isVoidType(resTy)) {
                 if (argCount >= 1) { emitVal(body.Operand(eid, 1u32)) } else { f.i32Const(0) }
                 setRes()
