@@ -450,6 +450,16 @@ private func IsAbsolutePathAboveLengthLimit(): Unit {
 
 @Test
 class FileUtilTest {
+    @TestCase
+    func normalizeSeparatorsAndTruncateAtNul(): Unit {
+        for ((path, expected) in [("", ""), ("a/b/", "a/b/"), ("a\0//b", "a"),
+            ("a///b//汉/", "a/b/汉/"), ("./../a//b\0ignored", "./../a/b"), ("\0", "")]) {
+            @Expect(FileUtil.Normalize(path, toUnix: true), expected)
+        }
+        let root = if (DIR_SEPARATOR == "/") { "/host/share" } else { "//host/share" }
+        @Expect(FileUtil.Normalize("////host//share", toUnix: true), root)
+    }
+
     // The returned fixture path is consumed by real FileUtil byte reads.
     // External synchronization never lives under a directory this test cleans.
     @TestCase

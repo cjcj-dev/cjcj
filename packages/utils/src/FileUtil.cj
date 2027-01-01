@@ -837,34 +837,39 @@ public class FileUtil {
     }
 
     public static func Normalize(input: String, toUnix!: Bool = false): String {
-        let result = ArrayList<UInt8>()
-        var previousIsSlash = false
-        let slash = preferredDirSeparator(toUnix).toArray()[0]
+        let slash = preferredDirSeparator(toUnix)[0]
         // Windows UNC and device roots start with two separators. They remain
         // roots through GetDirPath/JoinPath as well as direct normalization.
         @When[os == "Windows"]
-        let preserveNetworkRoot = input.size >= 2 && isPathSlashByte(input[0]) && isPathSlashByte(input[1])
-        for (byte in input.toArray()) {
-            if (byte == 0u8) {
+        let rootLength: Int64 = 2
+        @When[os != "Windows"]
+        let rootLength: Int64 = 1
+        var first: Int64 = 0
+        while (first < input.size) {
+            let byte = input[first]
+            if (byte == 0u8) { return input[0..first] }
+            if (isPathSlashByte(byte) && (byte != slash || (first >= rootLength && input[first - 1] == slash))) {
                 break
             }
-            let isSlashByte = isPathSlashByte(byte)
-            @When[os == "Windows"]
-            let duplicateSlash = previousIsSlash && isSlashByte && !(preserveNetworkRoot && result.size == 1)
-            @When[os != "Windows"]
-            let duplicateSlash = previousIsSlash && isSlashByte
-            if (duplicateSlash) {
-                continue
-            }
-            if (isSlashByte) {
-                result.add(slash)
-                previousIsSlash = true
-            } else {
-                result.add(byte)
-                previousIsSlash = false
-            }
+            first++
         }
-        return String.fromUtf8(result.toArray())
+        if (first == input.size) { return input }
+
+        // The prefix is already normalized. Compact the rest in a private copy.
+        let result = input.toArray()
+        var written = first
+        for (i in first..result.size) {
+            let byte = result[i]
+            if (byte == 0u8) { break }
+            if (isPathSlashByte(byte)) {
+                if (written >= rootLength && result[written - 1] == slash) { continue }
+                result[written] = slash
+            } else {
+                result[written] = byte
+            }
+            written++
+        }
+        return String.fromUtf8(result[0..written])
     }
 
     @When[os == "Windows"]
