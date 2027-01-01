@@ -76,6 +76,52 @@ extend IRBuilder2 {
         return result
     }
 
+    internal func CreateCall0(callee: LLVMValueRef, calleeType: LLVMTypeRef, name!: String = ""): LLVMValueRef {
+        var result = LLVMNullValue()
+        try (nameCString = InstructionName(name)) {
+            result = unsafe {
+                LLVMSelfhostCreateCall(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32, nameCString.value)
+            }
+        }
+        return result
+    }
+
+    internal func CreateCall2(callee: LLVMValueRef, calleeType: LLVMTypeRef, arg0: LLVMValueRef, arg1: LLVMValueRef,
+        name!: String = ""): LLVMValueRef {
+        var result = LLVMNullValue()
+        try (nameCString = InstructionName(name)) {
+            let argsPtr = operands.Copy2(arg0, arg1)
+            result = unsafe {
+                LLVMSelfhostCreateCall(builder.raw, calleeType, callee, argsPtr, 2u32, nameCString.value)
+            }
+        }
+        return result
+    }
+
+    internal func CreateCallOrInvoke0(callee: LLVMValueRef, calleeType: LLVMTypeRef,
+        name!: String = ""): LLVMValueRef {
+        if (let Some(unwindBlock) <- GetCGContext().TopUnwindBlockStack()) {
+            let currentBlock = unsafe { LLVMGetInsertBlock(builder.raw) }
+            if (!currentBlock.isNull()) {
+                let parentFunction = unsafe { LLVMGetBasicBlockParent(currentBlock) }
+                if (!parentFunction.isNull()) {
+                    let normalDest = CreateEntryBasicBlock(parentFunction, "normalDest")
+                    unsafe { LLVMMoveBasicBlockAfter(normalDest, currentBlock) }
+                    var invokeValue = LLVMNullValue()
+                    try (nameCString = InstructionName(name)) {
+                        invokeValue = unsafe {
+                            LLVMBuildInvoke2(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32,
+                                normalDest, unwindBlock, nameCString.value)
+                        }
+                    }
+                    SetInsertPoint(normalDest)
+                    return invokeValue
+                }
+            }
+        }
+        return CreateCall0(callee, calleeType, name: name)
+    }
+
     public func CreateInvoke(callee: LLVMValueRef, calleeType: LLVMTypeRef, normalDest: LLVMBasicBlockRef,
         unwindDest: LLVMBasicBlockRef, args: ArrayList<LLVMValueRef>, name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()

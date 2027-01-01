@@ -372,6 +372,14 @@ public class CGContext {
 
     func GetCjStringBacking(): LLVMValueRef { return cjStringBacking }
 
+    func ResetModuleState(): Unit {
+        cjStringBacking = LLVMNullValue()
+        cjStrings.clear()
+        privateCjStrings.clear()
+        valueAndBasePtrMap.clear()
+        provenHeapSlotAddrs.clear()
+    }
+
     func GetOrCreateCjStringBacking(moduleHandle: LLVMModuleHandle): LLVMValueRef {
         if (!cjStringBacking.isNull()) { return cjStringBacking }
         let refType = ArenaCGType.GetRefType(llvmContext)

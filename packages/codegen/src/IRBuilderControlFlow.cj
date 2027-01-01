@@ -87,7 +87,7 @@ extend IRBuilder2 {
 
     public func CreateBasicBlockAtEnd(parent: LLVMValueRef, name: String): LLVMBasicBlockRef {
         var result = LLVMNullBasicBlock()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMAppendBasicBlockInContext(GetLLVMContext().raw, parent, nameCString.value) }
         }
         return result
@@ -95,7 +95,7 @@ extend IRBuilder2 {
 
     public func CreateEntryBasicBlockBeforeFirst(parent: LLVMValueRef, name: String): LLVMBasicBlockRef {
         var result = LLVMNullBasicBlock()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             let oldEntry = unsafe { LLVMGetFirstBasicBlock(parent) }
             if (oldEntry.isNull()) {
                 result = unsafe { LLVMAppendBasicBlockInContext(GetLLVMContext().raw, parent, nameCString.value) }
@@ -118,6 +118,23 @@ extend IRBuilder2 {
         let inserted = CreateEntryBasicBlock(currentFunction, name)
         unsafe { LLVMMoveBasicBlockAfter(inserted, currentBlock) }
         return inserted
+    }
+
+    internal func CreateAndInsertBasicBlockPair(firstName: String,
+        secondName: String): (LLVMBasicBlockRef, LLVMBasicBlockRef) {
+        let currentBlock = GetInsertBlock()
+        if (currentBlock.isNull()) {
+            return (LLVMNullBasicBlock(), LLVMNullBasicBlock())
+        }
+        let currentFunction = unsafe { LLVMGetBasicBlockParent(currentBlock) }
+        if (currentFunction.isNull()) {
+            return (LLVMNullBasicBlock(), LLVMNullBasicBlock())
+        }
+        let first = CreateEntryBasicBlock(currentFunction, firstName)
+        unsafe { LLVMMoveBasicBlockAfter(first, currentBlock) }
+        let second = CreateEntryBasicBlock(currentFunction, secondName)
+        unsafe { LLVMMoveBasicBlockAfter(second, first) }
+        return (first, second)
     }
 
     public func CreateAndInsertBasicBlocks(names: ArrayList<String>): ArrayList<LLVMBasicBlockRef> {
@@ -318,6 +335,11 @@ extend IRBuilder2 {
         if (isOverflow) {
             CheckNoHeapAlloc(helperName)
         }
+        if (let Some((function, functionType)) <- cgMod.GetCachedExceptionHelper(isOverflow, ident)) {
+            let _ = CreateCallOrInvoke0(function, functionType)
+            let _ = CreateUnreachable()
+            return
+        }
         var cache = LLVMNullValue()
         // Without an insertion point this only declares the ordinary module
         // literal cache. Materializing its String here would create a GC root
@@ -327,8 +349,8 @@ extend IRBuilder2 {
         }
         // Use the collision-resolved global name, not just the literal hash.
         let cacheName = LLVMCStringToString(unsafe { LLVMGetValueName(cache) }).getOrThrow()
-        let functionType = MakeFunctionType(unsafe { LLVMVoidTypeInContext(GetLLVMContext().raw) },
-            ArrayList<LLVMTypeRef>())
+        let functionType = unsafe { LLVMFunctionType(LLVMVoidTypeInContext(GetLLVMContext().raw),
+            CPointer<LLVMTypeRef>(), 0u32, 0) }
         let function = cgMod.GetOrInsertFunction(helperName + ".cold." + cacheName, functionType)
         if (unsafe { LLVMCountBasicBlocks(function) } == 0u32) {
             AddLinkageTypeMetadata(function, LLVMLinkage.Internal, false)
@@ -357,9 +379,10 @@ extend IRBuilder2 {
             // CreateEntryAlloca's entry null store remains in place as well.
             CGFunction.AddZeroInitForStructWithRefField(cgMod, function)
         }
+        cgMod.CacheExceptionHelper(isOverflow, ident, (function, functionType))
         // The helper may unwind both while constructing and while throwing.
         // Its body must not inherit this function's landing pad; this call must.
-        let _ = CreateCallOrInvoke(function, ArrayList<LLVMValueRef>())
+        let _ = CreateCallOrInvoke0(function, functionType)
         let _ = CreateUnreachable()
     }
 

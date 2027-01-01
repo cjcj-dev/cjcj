@@ -4,6 +4,17 @@ import cjcj::chir.*
 import std.collection.*
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
+internal func IntegerTypeName(bitWidth: UInt32): String {
+    return match (bitWidth) {
+        case 1u32 => "i1"
+        case 8u32 => "i8"
+        case 16u32 => "i16"
+        case 32u32 => "i32"
+        case 64u32 => "i64"
+        case _ => "i" + bitWidth.toString()
+    }
+}
+
 private func GetCodeGenTypeName(llvmType: LLVMTypeRef): String {
     if (unsafe { LLVMGetTypeKind(llvmType) } == 10) {
         if (unsafe { LLVMIsLiteralStruct(llvmType) } != 0) {
@@ -16,18 +27,26 @@ private func GetCodeGenTypeName(llvmType: LLVMTypeRef): String {
 
 internal func GetTypeName(cgType: ArenaCGType): String {
     let llvmType = cgType.GetLLVMType()
-    var name = ""
     let llvmKind = if (llvmType.isNull()) { -1i32 } else { unsafe { LLVMGetTypeKind(llvmType) } }
-    if (llvmKind == 10) {
-        name = GetCodeGenTypeName(llvmType)
-    } else {
-        name = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(llvmType) })
-        if (llvmKind == 12 && cgType.kind != TypeKind.TYPE_FUNC) {
-            let baseType = cgType.GetPointeeCGType().getOrThrow().GetLLVMType()
-            if (unsafe { LLVMGetTypeKind(baseType) } == 10) {
-                name = GetCodeGenTypeName(baseType)
+    let name = match (llvmKind) {
+        case 8 => IntegerTypeName(unsafe { LLVMGetIntTypeWidth(llvmType) })
+        case 1 => "half"
+        case 2 => "float"
+        case 3 => "double"
+        case 18 => "bfloat"
+        case 10 => GetCodeGenTypeName(llvmType)
+        case 12 =>
+            if (cgType.kind != TypeKind.TYPE_FUNC) {
+                let baseType = cgType.GetPointeeCGType().getOrThrow().GetLLVMType()
+                if (unsafe { LLVMGetTypeKind(baseType) } == 10) {
+                    GetCodeGenTypeName(baseType)
+                } else {
+                    LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(llvmType) })
+                }
+            } else {
+                LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(llvmType) })
             }
-        }
+        case _ => LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(llvmType) })
     }
     CJC_ASSERT(!name.isEmpty())
     if (name == "Unit.Type") {

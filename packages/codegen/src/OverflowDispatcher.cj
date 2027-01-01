@@ -202,37 +202,70 @@ private func GenerateWrappingBinaryIntOp(irBuilder: IRBuilder2, kind: ExprKind, 
         name: ExprKindNameForIR(kind))
 }
 
+private func OverflowOpTag(kind: ExprKind): UInt64 {
+    return match (kind) {
+        case ExprKind.ADD => 1u64
+        case ExprKind.SUB => 2u64
+        case ExprKind.MUL => 3u64
+        case _ => 0u64
+    }
+}
+
+private func OverflowCallIRName(kind: ExprKind): String {
+    return match (kind) {
+        case ExprKind.ADD => "add.overflow"
+        case ExprKind.SUB => "sub.overflow"
+        case ExprKind.MUL => "mul.overflow"
+        case ExprKind.NEG => "neg.overflow"
+        case _ => ExprKindNameForIR(kind) + ".overflow"
+    }
+}
+
 private func GenerateOverflowCheckedFunc(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal,
     lhsValue: LLVMValueRef, rhsValue: LLVMValueRef): LLVMValueRef {
-    let cgType = irBuilder.GetCGModule().ResolveType(lhs.TypeId())
-    let operandType = cgType.GetLLVMType()
-    var intrinsicName = OverflowIntrinsicName(kind, lhs.GetType())
-    let args = ArrayList<LLVMValueRef>()
-    if (kind == ExprKind.NEG) {
-        let prefix = if (IsSignedOverflowType(lhs.GetType())) { "llvm.s" } else { "llvm.u" }
-        intrinsicName = prefix + "sub.with.overflow"
-        args.add(unsafe { LLVMConstInt(operandType, 0u64, 0) })
-    }
-    if (intrinsicName.isEmpty()) {
+    let opKind = if (kind == ExprKind.NEG) { ExprKind.SUB } else { kind }
+    let opTag = OverflowOpTag(opKind)
+    if (opTag == 0u64) {
         return LLVMNullValue()
     }
-    args.add(lhsValue)
-    if (kind != ExprKind.NEG) {
-        args.add(rhsValue)
+    let cgMod = irBuilder.GetCGModule()
+    let cgType = cgMod.ResolveType(lhs.TypeId())
+    let operandType = cgType.GetLLVMType()
+    let isSigned = IsSignedOverflowType(lhs.GetType())
+    let (arg0, arg1) = if (kind == ExprKind.NEG) {
+        (unsafe { LLVMConstInt(operandType, 0u64, 0) }, lhsValue)
+    } else {
+        (lhsValue, rhsValue)
     }
-    let boolType = unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) }
-    let returnType = irBuilder.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([operandType, boolType]))
-    var functionType = LLVMNullType()
-    try (paramTypes = LibC.malloc<LLVMTypeRef>(count: 2).asResource()) {
-        unsafe {
-            paramTypes.value.write(operandType)
-            (paramTypes.value + 1).write(operandType)
-            functionType = LLVMFunctionType(returnType, paramTypes.value, 2u32, 0)
+    let isInt = !operandType.isNull() && unsafe { LLVMGetTypeKind(operandType) } == BUILDER_LLVM_INTEGER_TYPE_KIND
+    let (function, functionType) = if (isInt) {
+        let bitWidth = unsafe { LLVMGetIntTypeWidth(operandType) }
+        let cacheKey = (UInt64(bitWidth) << 4) | (if (isSigned) { 8u64 } else { 0u64 }) | opTag
+        if (let Some(cached) <- cgMod.GetCachedOverflowIntrinsic(cacheKey)) {
+            cached
+        } else {
+            let boolType = unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) }
+            let returnType = irBuilder.CreateAnonymousStructType2(operandType, boolType)
+            let paramPtr = irBuilder.operands.Copy2(operandType, operandType)
+            let fnTy = unsafe { LLVMFunctionType(returnType, paramPtr, 2u32, 0) }
+            let functionName = OverflowIntrinsicName(opKind, lhs.GetType()) + "." + IntegerTypeName(bitWidth)
+            let fn = cgMod.GetOrInsertFunction(functionName, fnTy)
+            cgMod.CacheOverflowIntrinsic(cacheKey, (fn, fnTy))
+            (fn, fnTy)
         }
+    } else {
+        let intrinsicName = OverflowIntrinsicName(opKind, lhs.GetType())
+        if (intrinsicName.isEmpty()) {
+            return LLVMNullValue()
+        }
+        let boolType = unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) }
+        let returnType = irBuilder.CreateAnonymousStructType2(operandType, boolType)
+        let paramPtr = irBuilder.operands.Copy2(operandType, operandType)
+        let fnTy = unsafe { LLVMFunctionType(returnType, paramPtr, 2u32, 0) }
+        let functionName = intrinsicName + "." + GetTypeName(cgType)
+        (cgMod.GetOrInsertFunction(functionName, fnTy), fnTy)
     }
-    let functionName = intrinsicName + "." + GetTypeName(cgType)
-    let function = irBuilder.GetCGModule().GetOrInsertFunction(functionName, functionType)
-    return irBuilder.CreateCall(function, functionType, args, name: ExprKindNameForIR(kind) + ".overflow")
+    return irBuilder.CreateCall2(function, functionType, arg0, arg1, name: OverflowCallIRName(kind))
 }
 
 private func GenerateCheckedOverflowBinary(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal,
@@ -816,12 +849,12 @@ private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef
     }
     if (irBuilder.GetInsertBlock().isNull()) { return loadValue() }
     let expectedFlag = irBuilder.GenerateCallExpectFunction(overflowFlag, irBuilder.GetFalse())
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow"))
-    let overflowBr = irBuilder.CreateCondBr(expectedFlag, blocks[1], blocks[0])
-    irBuilder.SetInsertPoint(blocks[1])
+    let (normalBB, overflowBB) = irBuilder.CreateAndInsertBasicBlockPair("normal", "overflow")
+    let overflowBr = irBuilder.CreateCondBr(expectedFlag, overflowBB, normalBB)
+    irBuilder.SetInsertPoint(overflowBB)
     irBuilder.AttachColdBranchWeights(overflowBr, true)
     irBuilder.CreateOverflowOrArithmeticException(ExprKindNameForIR(kind))
-    irBuilder.SetInsertPoint(blocks[0])
+    irBuilder.SetInsertPoint(normalBB)
     // Extract or load the non-overflowing result inside `normal` so LLVM sees
     // the value dominated by the guard and eliminates redundant IV overflow checks.
     return loadValue()

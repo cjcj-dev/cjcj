@@ -797,12 +797,27 @@ public struct ArenaCGType {
         return fields
     }
 
-    public func GetContainedTypeAt(index: UInt64): ArenaCGType {
+    public func TryGetContainedTypeAt(index: UInt64): Option<ArenaCGType> {
         if (kind == TypeKind.TYPE_TUPLE) {
-            CJC_ASSERT(index < UInt64(decls.TypeRow(id).argLen))
-            return cgMod.ResolveType(decls.Argument(id, UInt32(index)))
+            if (index >= UInt64(decls.TypeRow(id).argLen)) { return None }
+            return Some(cgMod.ResolveType(decls.Argument(id, UInt32(index))))
         }
-        return GetContainedTypes()[Int64(index)]
+        if (kind == TypeKind.TYPE_STRUCT) {
+            let row = decls.TypeRow(id)
+            let def = decls.types.ReadDefinition(row.defId)
+            if (def.superClass == ARENA_INVALID_ID && row.argLen == 0 && row.modal == 0 &&
+                !decls.pkg.IsAutoEnvClass(row.defId)) {
+                if (index >= UInt64(def.members.len)) { return None }
+                return Some(cgMod.ResolveType(decls.MemberAt(def.members, UInt32(index)).typeId))
+            }
+        }
+        let fields = GetContainedTypes()
+        let idx = Int64(index)
+        return if (idx >= 0 && idx < fields.size) { Some(fields[idx]) } else { None }
+    }
+
+    public func GetContainedTypeAt(index: UInt64): ArenaCGType {
+        return TryGetContainedTypeAt(index).getOrThrow()
     }
 
     public static func GetOrCreateEnumCtorLayoutType(cgModule: CGModule, enumTy: ArenaTypeRef,

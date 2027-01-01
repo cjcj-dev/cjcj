@@ -36,11 +36,26 @@ class HomePlan {
     private let cgMod: CGModule
     private let body: ArenaEmitState
     private let builder: IRBuilder2
+    // Reusable block-scoped position and first-write tables indexed by ExprId.
+    private let exprCount: Int64
+    private let posStamp: Array<Int32>
+    private let posValue: Array<Int32>
+    private let firstWriteStamp: Array<Int32>
+    private let firstWriteValue: Array<Int32>
+    private var blockStamp: Int32 = 0
+    // Memoized HomeLayout per ChirTypeId; LLVMNullType() caches a negative lookup.
+    private let homeLayouts = HashMap<ChirTypeId, LLVMTypeRef>()
 
     init(cgMod: CGModule, body: ArenaEmitState, builder: IRBuilder2) {
         this.cgMod = cgMod
         this.body = body
         this.builder = builder
+        let count = Int64(body.reader.ExprCount())
+        this.exprCount = count
+        this.posStamp = Array<Int32>(count, repeat: 0i32)
+        this.posValue = Array<Int32>(count, repeat: 0i32)
+        this.firstWriteStamp = Array<Int32>(count, repeat: 0i32)
+        this.firstWriteValue = Array<Int32>(count, repeat: 0i32)
     }
 
     static func Create(cgMod: CGModule, body: ArenaEmitState, builder: IRBuilder2, blocks: ArrayList<BlockId>,
@@ -57,13 +72,22 @@ class HomePlan {
     // The layout of a sized, reference-free tuple or struct.
     private func HomeLayout(ty: Option<ArenaTypeRef>): Option<LLVMTypeRef> {
         let valueTy = ty ?? return None
-        if (valueTy.IsRef() || !(valueTy.IsTuple() || valueTy.IsStruct())) { return None }
-        let cgType = cgMod.GetArenaCGType(valueTy)
-        if ((cgType.GetSize() ?? 0) <= 0) { return None }
-        let layout = cgType.GetLLVMType()
-        if (layout.isNull() || unsafe { LLVMGetTypeKind(layout) } != BUILDER_LLVM_STRUCT_TYPE_KIND ||
-            unsafe { LLVMIsOpaqueStruct(layout) } != 0 || builder.IsTypeContainsRef(layout)) { return None }
-        return Some(layout)
+        if (let Some(cached) <- homeLayouts.get(valueTy.id)) {
+            return if (cached.isNull()) { None } else { Some(cached) }
+        }
+        var result = LLVMNullType()
+        if (!valueTy.IsRef() && (valueTy.IsTuple() || valueTy.IsStruct())) {
+            let cgType = cgMod.GetArenaCGType(valueTy)
+            if ((cgType.GetSize() ?? 0) > 0) {
+                let layout = cgType.GetLLVMType()
+                if (!layout.isNull() && unsafe { LLVMGetTypeKind(layout) } == BUILDER_LLVM_STRUCT_TYPE_KIND &&
+                    unsafe { LLVMIsOpaqueStruct(layout) } == 0 && !builder.IsTypeContainsRef(layout)) {
+                    result = layout
+                }
+            }
+        }
+        homeLayouts[valueTy.id] = result
+        return if (result.isNull()) { None } else { Some(result) }
     }
 
     private func SameLayout(left: Option<LLVMTypeRef>, right: Option<LLVMTypeRef>): Bool {
@@ -107,23 +131,51 @@ class HomePlan {
     }
 
     private func FieldLayout(parent: ArenaExpr, index: Int64): Option<LLVMTypeRef> {
-        let fields = cgMod.GetArenaCGType(parent.ResultType() ?? return None).GetContainedTypes()
-        if (index >= fields.size) { return None }
-        return Some(fields[index].GetLLVMType())
+        if (index < 0) { return None }
+        let cgType = cgMod.GetArenaCGType(parent.ResultType() ?? return None)
+        return cgType.TryGetContainedTypeAt(UInt64(index)).map({ field => field.GetLLVMType() })
+    }
+
+    private func PositionInBlock(exprId: ExprId): Int32 {
+        let idx = Int64(exprId)
+        return if (idx < exprCount && posStamp[idx] == blockStamp) { posValue[idx] } else { -1i32 }
+    }
+
+    private func FirstWriteInBlock(exprId: ExprId, fallback: Int32): Int32 {
+        let idx = Int64(exprId)
+        return if (idx < exprCount && firstWriteStamp[idx] == blockStamp) { firstWriteValue[idx] } else { fallback }
+    }
+
+    private func RecordFirstWrite(exprId: ExprId, pos: Int32): Unit {
+        let idx = Int64(exprId)
+        if (idx >= exprCount) { return }
+        if (firstWriteStamp[idx] != blockStamp || pos < firstWriteValue[idx]) {
+            firstWriteStamp[idx] = blockStamp
+            firstWriteValue[idx] = pos
+        }
     }
 
     private func PlanBlock(blockId: BlockId): Unit {
-        let positions = HashMap<ExprId, Int64>()
-        // Earliest write into the storage of a producer, including the writes
-        // of the fields that are built in it.
-        let firstWrites = HashMap<ExprId, Int64>()
+        blockStamp++
+        let stamp = blockStamp
         var id = body.reader.ReadBlock(blockId).firstExpr
-        var position = 0
+        var position: Int32 = 0
+        var hasCandidate = false
         while (id != ARENA_INVALID_ID) {
-            positions[id] = position
+            let expr = body.ExpressionAt(id)
+            let kind = expr.Kind()
+            if (kind == ExprKind.APPLY || kind == ExprKind.TUPLE || kind == ExprKind.LOAD) {
+                hasCandidate = true
+            }
+            let idx = Int64(id)
+            if (idx < exprCount) {
+                posStamp[idx] = stamp
+                posValue[idx] = position
+            }
             position++
-            id = body.ExpressionAt(id).Next()
+            id = expr.Next()
         }
+        if (!hasCandidate) { return }
         id = body.reader.ReadBlock(blockId).firstExpr
         while (id != ARENA_INVALID_ID) {
             let expr = body.ExpressionAt(id)
@@ -133,33 +185,33 @@ class HomePlan {
             let value = expr.Result() ?? continue
             let layout = HomeLayout(value.GetType()) ?? continue
             if (kind == ExprKind.LOAD) {
-                PlanBorrow(expr, value, layout, positions)
+                PlanBorrow(expr, value, layout)
                 continue
             }
-            let first = min(firstWrites.get(expr.id) ?? positions[expr.id], positions[expr.id])
-            let sole = SoleUser(value)
-            if (sole.isNone()) {
-                PlanLifetime(expr, value, positions)
-                continue
+            let exprPos = PositionInBlock(expr.id)
+            let first = min(FirstWriteInBlock(expr.id, exprPos), exprPos)
+            let user = match (SoleUser(value)) {
+                case Some(u) => u
+                case None =>
+                    PlanLifetime(expr, value)
+                    continue
             }
-            let user = sole.getOrThrow()
-            if (!positions.contains(user.id)) { continue }
+            if (PositionInBlock(user.id) < 0) { continue }
             if (user.Kind() == ExprKind.TUPLE && HomeLayout(user.ResultType()).isSome()) {
                 for (i in 0..user.OperandCount() where user.Operand(i).id == value.id) {
                     if (SameLayout(FieldLayout(user, i), Some(layout))) {
                         parents[expr.id] = (user.id, i)
-                        firstWrites[user.id] = min(firstWrites.get(user.id) ?? first, first)
+                        RecordFirstWrite(user.id, first)
                     }
                 }
-            } else if (IsPlace(user, value, layout, first, positions)) {
+            } else if (IsPlace(user, value, layout, first)) {
                 stores[expr.id] = user.id
             }
-            if (!parents.contains(expr.id) && !stores.contains(expr.id)) { PlanLifetime(expr, value, positions) }
+            if (!parents.contains(expr.id) && !stores.contains(expr.id)) { PlanLifetime(expr, value) }
         }
     }
 
-    private func IsPlace(store: ArenaExpr, value: ArenaVal, layout: LLVMTypeRef, first: Int64,
-        positions: HashMap<ExprId, Int64>): Bool {
+    private func IsPlace(store: ArenaExpr, value: ArenaVal, layout: LLVMTypeRef, first: Int32): Bool {
         let whole = store.Kind() == ExprKind.STORE
         if ((!whole && store.Kind() != ExprKind.STORE_ELEMENT_REF) || store.Operand(0).id != value.id) { return false }
         let address = store.Operand(1)
@@ -168,23 +220,24 @@ class HomePlan {
         if (localLayout.isNone() || (whole && !SameLayout(localLayout, Some(layout))) || !IsUnaliased(address)) {
             return false
         }
-        if (let Some(at) <- positions.get(local.id) && at >= first) { return false }
-        let end = positions[store.id]
+        let localAt = PositionInBlock(local.id)
+        if (localAt >= 0 && localAt >= first) { return false }
+        let end = PositionInBlock(store.id)
         for (i in 0..UserCount(address)) {
             let user = UserAt(address, i)
             if (user.id == store.id) { continue }
-            if (let Some(at) <- positions.get(user.id) && at >= first && at < end) { return false }
+            let at = PositionInBlock(user.id)
+            if (at >= 0 && at >= first && at < end) { return false }
         }
         return true
     }
 
-    private func PlanBorrow(load: ArenaExpr, value: ArenaVal, layout: LLVMTypeRef,
-        positions: HashMap<ExprId, Int64>): Unit {
+    private func PlanBorrow(load: ArenaExpr, value: ArenaVal, layout: LLVMTypeRef): Unit {
         let source = load.Operand(0)
         let local = LocalOf(source) ?? return ()
         if (!SameLayout(HomeLayout(local.TypeArg(0)), Some(layout))) { return }
         let user = SoleUser(value) ?? return ()
-        if (!positions.contains(user.id)) { return }
+        if (PositionInBlock(user.id) < 0) { return }
         match (user.Kind()) {
             case ExprKind.STORE =>
                 let target = user.Operand(1)
@@ -226,13 +279,14 @@ class HomePlan {
 
     // A temporary whose uses all copy it, or pass it to a call, dies after the
     // last of them. A field projection may alias it, so that keeps it live.
-    private func PlanLifetime(expr: ArenaExpr, value: ArenaVal, positions: HashMap<ExprId, Int64>): Unit {
+    private func PlanLifetime(expr: ArenaExpr, value: ArenaVal): Unit {
         if (cgMod.GetCGContext().GetCompileOptions().target.IsWasm()) { return }
-        var last = -1
+        var last: Int32 = -1
         var lastId: ExprId = ARENA_INVALID_ID
         for (i in 0..UserCount(value)) {
             let user = UserAt(value, i)
-            let at = positions.get(user.id) ?? return ()
+            let at = PositionInBlock(user.id)
+            if (at < 0) { return }
             match (user.Kind()) {
                 case ExprKind.STORE | ExprKind.STORE_ELEMENT_REF | ExprKind.APPLY => ()
                 case ExprKind.TUPLE => if (HomeLayout(user.ResultType()).isNone()) { return }
@@ -291,7 +345,7 @@ class HomePlan {
         let cgType = cgMod.GetArenaCGType(ty)
         let pointer = builder.CreateStructGEP(cgType.GetLLVMType(), storage,
             cgType.layout.PhysicalFieldIndex(UInt32(index)), name: "home.field")
-        return RefValue(pointer, cgType.GetContainedTypes()[index].GetOriginal())
+        return RefValue(pointer, cgType.GetContainedTypeAt(UInt64(index)).GetOriginal())
     }
 
     // Storage of a tuple/struct construction. Fields are placed before their

@@ -22,16 +22,13 @@ extend IRBuilder2 {
         if (elementTypes.isEmpty()) {
             return unsafe { LLVMStructTypeInContext(GetLLVMContext().raw, CPointer<LLVMTypeRef>(), 0u32, 0) }
         }
-        var result = LLVMNullType()
-        try (typePtr = LibC.malloc<LLVMTypeRef>(count: elementTypes.size).asResource()) {
-            for (idx in 0..elementTypes.size) {
-                unsafe { (typePtr.value + idx).write(elementTypes[idx]) }
-            }
-            result = unsafe {
-                LLVMStructTypeInContext(GetLLVMContext().raw, typePtr.value, UInt32(elementTypes.size), 0)
-            }
-        }
-        return result
+        let typePtr = operands.Copy(elementTypes)
+        return unsafe { LLVMStructTypeInContext(GetLLVMContext().raw, typePtr, UInt32(elementTypes.size), 0) }
+    }
+
+    internal func CreateAnonymousStructType2(first: LLVMTypeRef, second: LLVMTypeRef): LLVMTypeRef {
+        let typePtr = operands.Copy2(first, second)
+        return unsafe { LLVMStructTypeInContext(GetLLVMContext().raw, typePtr, 2u32, 0) }
     }
 
     internal func CopyAggregateTyped(aggregateType: LLVMTypeRef, source: LLVMValueRef,

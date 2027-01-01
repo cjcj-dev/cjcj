@@ -42,7 +42,17 @@ private func CacheInstructionNames(): HashMap<String, CString> {
     for (name in ["bitcast", "trunc", "zext", "sext", "zextortrunc", "sextortrunc",
         "fptrunc", "fpext", "fptoui", "fptosi", "uitofp", "sitofp", "ptrtoint", "inttoptr", "ptrcast",
         "addrspacecast", "landingpad", "catchpad", "cleanuppad", "catchswitch", "sret", "call",
-        "and", "icmpeq", "icmpsgt", "typed.copy.leaf", "val.is-zero", "vec2", "ti.arg", "ti"]) {
+        "and", "or", "xor", "shl", "ashr", "lshr",
+        "add", "sub", "mul", "div", "mod", "exp", "neg",
+        "Add", "Sub", "Mul", "Div", "Mod",
+        "add.overflow", "sub.overflow", "mul.overflow", "neg.overflow",
+        "normal", "overflow", "entry", "normalDest", "if.then", "if.end", "while", "while.then", "while.end",
+        "home", "home.field",
+        "typed.copy.leaf", "typed.copy.src.field", "typed.copy.dst.field",
+        "typed.copy.src.element", "typed.copy.dst.element",
+        "unbox.payload", "unbox.value", "gep", "ele.ptr", "store.elem.addr", "call.callee",
+        "enum.val", "enum.field.ptr", "ti.uuid", "ti.kind", "ti.align",
+        "icmpeq", "icmpsgt", "val.is-zero", "vec2", "ti.arg", "ti"]) {
         names[name] = unsafe { LibC.mallocCString(name) }
     }
     return names
@@ -78,29 +88,44 @@ struct LLVMOperandScratch {
     private var data = CPointer<CPointer<Unit>>()
     private var capacity: Int64 = 0
 
+    private mut func EnsureCapacity(count: Int64): Unit {
+        if (count <= capacity) {
+            return
+        }
+        let doubled = capacity * 2
+        let minimum = if (doubled < 8) { 8 } else { doubled }
+        let nextCapacity = if (count > minimum) { count } else { minimum }
+        let next = unsafe { LibC.malloc<CPointer<Unit>>(count: nextCapacity) }
+        if (next.isNull()) {
+            throw IllegalStateException("unable to allocate LLVM operand scratch buffer")
+        }
+        if (!data.isNull()) {
+            unsafe { LibC.free(data) }
+        }
+        data = next
+        capacity = nextCapacity
+    }
+
     mut func Copy<T>(operands: ArrayList<CPointer<T>>): CPointer<CPointer<T>> where T <: CType {
         let count = operands.size
         if (count == 0) {
             return CPointer<CPointer<T>>()
         }
-        if (count > capacity) {
-            let doubled = capacity * 2
-            let minimum = if (doubled < 8) { 8 } else { doubled }
-            let nextCapacity = if (count > minimum) { count } else { minimum }
-            let next = unsafe { LibC.malloc<CPointer<Unit>>(count: nextCapacity) }
-            if (next.isNull()) {
-                throw IllegalStateException("unable to allocate LLVM operand scratch buffer")
-            }
-            if (!data.isNull()) {
-                unsafe { LibC.free(data) }
-            }
-            data = next
-            capacity = nextCapacity
-        }
+        EnsureCapacity(count)
         // Each copy overwrites the shared pointer slots with one kind of LLVM handle.
         let slots = CPointer<CPointer<T>>(data)
         for (i in 0..count) {
             unsafe { (slots + i).write(operands[i]) }
+        }
+        return slots
+    }
+
+    mut func Copy2<T>(first: CPointer<T>, second: CPointer<T>): CPointer<CPointer<T>> where T <: CType {
+        EnsureCapacity(2)
+        let slots = CPointer<CPointer<T>>(data)
+        unsafe {
+            slots.write(first)
+            (slots + 1).write(second)
         }
         return slots
     }

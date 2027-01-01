@@ -709,15 +709,6 @@ private func ReplayEntryInitializers(builder: IRBuilder2, alloca: LLVMValueRef,
     }
 }
 
-private func IndexOfValue(values: ArrayList<LLVMValueRef>, value: LLVMValueRef): Int64 {
-    for (i in 0..values.size) {
-        if (values[i].toUIntNative() == value.toUIntNative()) {
-            return i
-        }
-    }
-    return -1
-}
-
 // Returns the helper's artificial DISubprogram, or null when the parent carries no
 // line info (no DIBuilder, no parent DISubprogram, or an unlocated throw).
 private func ColdRaiseHelperSubprogram(cgMod: CGModule, parent: LLVMValueRef, helper: LLVMValueRef,
@@ -907,7 +898,9 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
     throwCall: LLVMValueRef, index: Int64): Bool {
     // 1. Classify every operand defined outside the block.
     let liveIns = ArrayList<LLVMValueRef>()
+    let liveInIndex = HashMap<UIntNative, Int64>()
     let allocas = ArrayList<LLVMValueRef>()
+    let allocaIndexMap = HashMap<UIntNative, Int64>()
     let allocaInitializers = ArrayList<ArrayList<LLVMValueRef>>()
     let entry = unsafe { LLVMGetEntryBasicBlock(rawFunction) }
     let terminator = unsafe { LLVMGetBasicBlockTerminator(block) }
@@ -928,12 +921,14 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                 if (!isArgument && !isInstruction) {
                     continue // constants, globals and functions are module-wide
                 }
+                let operandKey = operand.toUIntNative()
                 if (!unsafe { LLVMIsAAllocaInst(operand) }.isNull()) {
-                    if (IndexOfValue(allocas, operand) < 0) {
+                    if (!allocaIndexMap.contains(operandKey)) {
                         let initializers = ArrayList<LLVMValueRef>()
                         if (!CanRecreateAlloca(operand, entry, block, initializers)) {
                             return false
                         }
+                        allocaIndexMap[operandKey] = allocas.size
                         allocas.add(operand)
                         allocaInitializers.add(initializers)
                     }
@@ -942,7 +937,8 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                 if (!IsTransferableLiveIn(cgMod.GetCGContext(), rawFunction, operand)) {
                     return false
                 }
-                if (IndexOfValue(liveIns, operand) < 0) {
+                if (!liveInIndex.contains(operandKey)) {
+                    liveInIndex[operandKey] = liveIns.size
                     liveIns.add(operand)
                 }
             }
@@ -968,7 +964,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
     AddFnAttr(helper, "optsize")
     AddFnAttr(helper, "minsize")
     let forwardNoAlias = ParentAllowsABIForwardedNoAlias(rawFunction)
-    var paramAttrKey = ""
+    let paramAttrBuilder = StringBuilder()
     for (i in 0..liveIns.size) {
         let liveIn = liveIns[i]
         let liveInTy = unsafe { LLVMTypeOf(liveIn) }
@@ -983,14 +979,14 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
         let parentAttrIdx = parentParamIdx + 1u32
         if (let Some(layoutTy) <- GetCJParamLayout(rawFunction, parentParamIdx)) {
             SetCJParamLayout(helper, UInt32(i), layoutTy)
-            let layoutSpelling = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(layoutTy) })
-            paramAttrKey += "p" + i.toString() + ":agg=" + layoutSpelling + ";"
+            paramAttrBuilder.append("p${i}:agg=${layoutTy.toUIntNative()};")
         }
         if (forwardNoAlias && HasAttributeAtIndex(rawFunction, parentAttrIdx, "noalias")) {
             AddParamAttr(helper, UInt32(i), "noalias")
-            paramAttrKey += "p" + i.toString() + ":noalias;"
+            paramAttrBuilder.append("p${i}:noalias;")
         }
     }
+    let paramAttrKey = paramAttrBuilder.toString()
     let throwLoc = unsafe { LLVMInstructionGetDebugLoc(throwCall) }
 
     var chosenHelper = helper
@@ -1047,13 +1043,12 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                     if (operand.isNull()) {
                         continue
                     }
-                    let paramIndex = IndexOfValue(liveIns, operand)
-                    if (paramIndex >= 0) {
+                    let operandKey = operand.toUIntNative()
+                    if (let Some(paramIndex) <- liveInIndex.get(operandKey)) {
                         unsafe { LLVMSetOperand(moved, UInt32(i), LLVMGetParam(helper, UInt32(paramIndex))) }
                         continue
                     }
-                    let allocaIndex = IndexOfValue(allocas, operand)
-                    if (allocaIndex >= 0) {
+                    if (let Some(allocaIndex) <- allocaIndexMap.get(operandKey)) {
                         unsafe { LLVMSetOperand(moved, UInt32(i), replacements[allocaIndex]) }
                     }
                 }

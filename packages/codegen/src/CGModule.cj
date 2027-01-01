@@ -179,6 +179,10 @@ public class CGModule {
         HashMap<String, ArrayList<MTableInterfaceInfo>>()
     private let cSignatures = HashMap<ChirTypeId, ArenaCGFunctionSignature>()
     private let coldRaiseHelpers = HashMap<String, LLVMValueRef>()
+    private let overflowIntrinsics = HashMap<UInt64, (LLVMValueRef, LLVMTypeRef)>()
+    private let expectIntrinsics = HashMap<UInt32, (LLVMValueRef, LLVMTypeRef)>()
+    private let overflowExceptionHelpers = HashMap<String, (LLVMValueRef, LLVMTypeRef)>()
+    private let arithmeticExceptionHelpers = HashMap<String, (LLVMValueRef, LLVMTypeRef)>()
     private let ghostCFuncArgValues: ArrayList<CGValue> = ArrayList<CGValue>()
     private var diBuilder: Option<DIBuilder> = None
 
@@ -223,10 +227,18 @@ public class CGModule {
         return emitter
     }
 
+    private func ClearIntrinsicCaches(): Unit {
+        coldRaiseHelpers.clear()
+        overflowIntrinsics.clear()
+        expectIntrinsics.clear()
+        overflowExceptionHelpers.clear()
+        arithmeticExceptionHelpers.clear()
+    }
+
     func ReleaseArenaCaches(): Unit {
         // C ABI signatures also retain the per-module layout resolver.
         cSignatures.clear()
-        coldRaiseHelpers.clear()
+        ClearIntrinsicCaches()
         arenaLLVMDecls = None
         arenaTypeLayouts = None
     }
@@ -237,6 +249,34 @@ public class CGModule {
 
     func CacheColdRaiseHelper(key: String, helper: LLVMValueRef): Unit {
         coldRaiseHelpers[key] = helper
+    }
+
+    func GetCachedOverflowIntrinsic(key: UInt64): Option<(LLVMValueRef, LLVMTypeRef)> {
+        return overflowIntrinsics.get(key)
+    }
+
+    func CacheOverflowIntrinsic(key: UInt64, entry: (LLVMValueRef, LLVMTypeRef)): Unit {
+        overflowIntrinsics[key] = entry
+    }
+
+    func GetCachedExpectIntrinsic(bitWidth: UInt32): Option<(LLVMValueRef, LLVMTypeRef)> {
+        return expectIntrinsics.get(bitWidth)
+    }
+
+    func CacheExpectIntrinsic(bitWidth: UInt32, entry: (LLVMValueRef, LLVMTypeRef)): Unit {
+        expectIntrinsics[bitWidth] = entry
+    }
+
+    func GetCachedExceptionHelper(isOverflow: Bool, ident: String): Option<(LLVMValueRef, LLVMTypeRef)> {
+        return if (isOverflow) { overflowExceptionHelpers.get(ident) } else { arithmeticExceptionHelpers.get(ident) }
+    }
+
+    func CacheExceptionHelper(isOverflow: Bool, ident: String, entry: (LLVMValueRef, LLVMTypeRef)): Unit {
+        if (isOverflow) {
+            overflowExceptionHelpers[ident] = entry
+        } else {
+            arithmeticExceptionHelpers[ident] = entry
+        }
     }
 
     func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
@@ -407,6 +447,7 @@ public class CGModule {
         arenaTypeLayouts = None
         cachedTargetData = None
         cachedUnitTypeValue = LLVMNullValue()
+        ClearIntrinsicCaches()
         if (let Some(moduleHandle) <- released) {
             moduleHandle.EnableContextDisposalOnClose()
         }
@@ -414,19 +455,24 @@ public class CGModule {
     }
 
     public func ResetLLVMModule(newModule: LLVMModuleHandle): Unit {
+        FinalizeDebugInfo()
         if (let Some(oldModule) <- module) {
             oldModule.close()
         }
         module = newModule
+        arenaLLVMDecls = None
         arenaTypeLayouts = None
         cachedTargetData = None
         cachedUnitTypeValue = LLVMNullValue()
+        ClearIntrinsicCaches()
+        cgCtx.ResetModuleState()
     }
 
     public func Clear(): Unit {
         arenaTypeLayouts = None
         cachedTargetData = None
         cachedUnitTypeValue = LLVMNullValue()
+        ClearIntrinsicCaches()
         var failure: Option<Exception> = None
         try {
             FinalizeDebugInfo()

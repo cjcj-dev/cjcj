@@ -1045,16 +1045,17 @@ extend IRBuilder2 {
 
     public func GenerateCallExpectFunction(val: LLVMValueRef, expectVal: LLVMValueRef): LLVMValueRef {
         let valueType = unsafe { LLVMTypeOf(val) }
-        let paramTypes = ArrayList<LLVMTypeRef>()
-        paramTypes.add(valueType)
-        paramTypes.add(valueType)
-        let functionType = MakeFunctionType(valueType, paramTypes)
         let bitWidth = unsafe { LLVMGetIntTypeWidth(valueType) }
-        let expectFunction = cgMod.GetOrInsertFunction("llvm.expect.i" + bitWidth.toString(), functionType)
-        let args = ArrayList<LLVMValueRef>()
-        args.add(val)
-        args.add(expectVal)
-        return CreateCall(expectFunction, functionType, args)
+        let (expectFunction, functionType) = if (let Some(cached) <- cgMod.GetCachedExpectIntrinsic(bitWidth)) {
+            cached
+        } else {
+            let paramPtr = operands.Copy2(valueType, valueType)
+            let fnTy = unsafe { LLVMFunctionType(valueType, paramPtr, 2u32, 0) }
+            let fn = cgMod.GetOrInsertFunction("llvm.expect." + IntegerTypeName(bitWidth), fnTy)
+            cgMod.CacheExpectIntrinsic(bitWidth, (fn, fnTy))
+            (fn, fnTy)
+        }
+        return CreateCall2(expectFunction, functionType, val, expectVal)
     }
 
     public func CallIntrinsicNull(): LLVMValueRef {
