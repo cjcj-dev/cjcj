@@ -32,6 +32,37 @@ exit:
   ret void
 }
 
+; The same, when the base is itself the cursor of the loop.
+
+; CHECK-LABEL: define void @list_walk(
+; CHECK: header:
+; CHECK: %p.base = phi ptr addrspace(1) [ %first, %entry ], [ %cur, %link ], [ %cur, %last ]
+; CHECK: store ptr addrspace(1) %p.base, ptr
+; CHECK: call i1 @collect()
+define void @list_walk(ptr addrspace(1) %first) gc "cangjie" {
+entry:
+  %a = getelementptr i8, ptr addrspace(1) %first, i32 32
+  br label %header
+header:
+  %cur = phi ptr addrspace(1) [ %first, %entry ], [ %next, %link ], [ null, %last ]
+  %p = phi ptr addrspace(1) [ %a, %entry ], [ %c, %link ], [ %c, %last ]
+  %more = call i1 @collect()
+  store i64 0, ptr addrspace(1) %p
+  br i1 %more, label %latch, label %exit
+latch:
+  %c = getelementptr i8, ptr addrspace(1) %cur, i32 32
+  %field = getelementptr inbounds i8, ptr addrspace(1) %cur, i32 8
+  %next = load ptr addrspace(1), ptr addrspace(1) %field
+  %end = icmp eq ptr addrspace(1) %next, null
+  br i1 %end, label %last, label %link
+link:
+  br label %header
+last:
+  br label %header
+exit:
+  ret void
+}
+
 ; A base computed before the loop is the same object in every iteration.
 
 ; CHECK-LABEL: define void @loop_invariant(

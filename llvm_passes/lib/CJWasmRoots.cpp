@@ -477,6 +477,31 @@ bool objectStart(const Value *V) {
   return isa<Argument>(V) || isa<CallBase>(V) || isa<LoadInst>(V);
 }
 
+// A PHI or select that only ever selects object starts or null.
+bool mergesObjectStarts(const Value *V) {
+  if (!isa<PHINode>(V) && !isa<SelectInst>(V))
+    return false;
+  SmallPtrSet<const Value *, 8> Seen{V};
+  SmallVector<const Value *, 8> Work{V};
+  auto Push = [&](const Value *In) {
+    if (Seen.insert(In).second)
+      Work.push_back(In);
+  };
+  while (!Work.empty()) {
+    const Value *Cur = Work.pop_back_val();
+    if (auto *P = dyn_cast<PHINode>(Cur)) {
+      for (const Value *In : P->incoming_values())
+        Push(In);
+    } else if (auto *S = dyn_cast<SelectInst>(Cur)) {
+      Push(S->getTrueValue());
+      Push(S->getFalseValue());
+    } else if (!objectStart(Cur) && !isa<ConstantPointerNull>(Cur)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool dominatesSite(const DominatorTree &DT, const Value *V,
                    const Instruction *At) {
   if (isa<Argument>(V))
@@ -513,6 +538,8 @@ bool baseNamesLeafObject(Value *BaseIn, Value *Leaf) {
     Root = rootOf(ITP->getOperand(0));
   if (objectStart(Root))
     return BaseIn == Root;
+  if (BaseIn == Root && mergesObjectStarts(Root))
+    return true;
   return isa<AllocaInst>(Root) && stripPointerCastsOnly(BaseIn) == Root;
 }
 
@@ -580,7 +607,8 @@ PHINode *synthesizeBasePhi(PHINode &P, RootLiveness &L, const DominatorTree &DT)
     Value *Base = rootOf(Leaf);
     if (auto *ITP = dyn_cast<IntToPtrInst>(Base))
       Base = rootOf(ITP->getOperand(0));
-    if (Base == Leaf || !objectStart(Base) || Base->getType() != P.getType() ||
+    if (Base == Leaf || !(objectStart(Base) || mergesObjectStarts(Base)) ||
+        Base->getType() != P.getType() ||
         !dominatesEdge(DT, Base, P.getIncomingBlock(I)))
       return nullptr;
     Bases.push_back(Base);
@@ -671,7 +699,7 @@ bool leavesCovered(Value *R, const BitVector &Pub, const RootLiveness &L,
           return false;
         Pending.push_back(Id);
       }
-      if (objectStart(Cur))
+      if (objectStart(Cur) || mergesObjectStarts(Cur))
         Bases.push_back({Cur, Merge});
     }
     Uses[Cur].push_back(Merge);
