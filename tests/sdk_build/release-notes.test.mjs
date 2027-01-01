@@ -17,6 +17,12 @@ function fixture(t) {
   return dir;
 }
 
+function copyNext(cwd) {
+  const next = path.join(cwd, 'doc/next');
+  fs.cpSync(path.join(repo, 'doc/next'), next, { recursive: true });
+  return next;
+}
+
 function repository(root, name) {
   const cwd = path.join(root, name);
   fs.mkdirSync(path.join(cwd, 'build'), { recursive: true });
@@ -33,6 +39,116 @@ function repository(root, name) {
   }
   return { cwd, commit, git };
 }
+
+test('real v0.0.11 fragments generate publishable notes without Git or empty sections', t => {
+  const cwd = fixture(t);
+  copyNext(cwd);
+  const version = 'v0.0.11';
+  const notes = generateReleaseNotes({ cwd: repo, version });
+  assert.deepEqual(notes.match(/^## .+$/gm), ['## 工具链', '## 运行时', '## 编译器', '## 标准库', '## 扩展库 stdx']);
+  for (const text of ['cjv install cjcj-0.0.11 -c stdx -t wasm', 'cjv.zxilly.com/install.sh', 'build-dependencies',
+    'cjcj-dev/cjcj-libs', 'cjtrace-recover', 'IOCP', '@llvm.cj.get.thread.id', '`lex`', '--packages', 'JsonTape'])
+    assert.ok(notes.includes(text), text);
+  assert.doesNotMatch(notes, /\{\{|RELNOTE|## 语言/);
+  const run = cli(cwd, 'generate', '--version', version, '--out', 'notes.md');
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(fs.readFileSync(path.join(cwd, 'notes.md'), 'utf8'), notes);
+  const checked = cli(cwd, 'check', '--version', version, '--file', 'notes.md');
+  assert.equal(checked.status, 0, checked.stderr);
+});
+
+test('assembly sorts numerically, expands versions and appends only changed pins at committed endpoints', t => {
+  const { cwd, commit } = repository(fixture(t), 'cjcj');
+  const next = copyNext(cwd);
+  fs.writeFileSync(path.join(next, '3-tools/2-first.md'), 'First {{VERSION}} / {{VERSION_NO_V}}');
+  fs.mkdirSync(path.join(next, '10-last'));
+  fs.writeFileSync(path.join(next, '10-last/0-heading.md'), '## Last');
+  fs.writeFileSync(path.join(next, '10-last/1-note.md'), 'Last change');
+  const a = pin('unchanged', 'a'.repeat(40));
+  const from = commit('build: pins', { a, tools: pin('tools', 'b'.repeat(40)), old: pin('old', 'c'.repeat(40)) });
+  const to = commit('feat: not release prose', { a, tools: pin('tools', 'd'.repeat(40)), added: pin('added', 'e'.repeat(40)) });
+  commit('build: later', {});
+  const notes = generateReleaseNotes({ cwd, version: '0.0.11-rc.1', from, to });
+  assert.match(notes, /First v0\.0\.11-rc\.1 \/ 0\.0\.11-rc\.1[^]*build-dependencies[^]*JsonTape[^]*Last change[^]*\| tools \| `b+` \| `d+` \|/);
+  assert.match(notes, /\| old \| `c+` \| - \|/);
+  assert.match(notes, /\| added \| - \| `e+` \|/);
+  assert.doesNotMatch(notes, /unchanged|not release prose|\{\{/);
+});
+
+test('generate validates assembled fragments and locked install template before touching --out', t => {
+  const cwd = fixture(t);
+  const next = copyNext(cwd);
+  const out = path.join(cwd, 'notes.md');
+  fs.writeFileSync(out, 'previous');
+  const intro = path.join(next, '1-intro.md');
+  const template = fs.readFileSync(intro, 'utf8');
+  for (const invalid of [template.replace(' -c stdx -t wasm', ''), template.replace('install.sh', 'bad.sh'),
+    template.replace('{{VERSION_NO_V}}', '0.0.11'), template.replace('### 安装与升级', '### 安装')]) {
+    fs.writeFileSync(intro, invalid);
+    const run = cli(cwd, 'generate', '--version', 'v0.0.11', '--out', 'notes.md');
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, '');
+    assert.equal(fs.readFileSync(out, 'utf8'), 'previous');
+  }
+  fs.writeFileSync(intro, template);
+  fs.writeFileSync(path.join(next, '2-language/10-note.md'), 'TODO');
+  assert.throws(() => generateReleaseNotes({ cwd, version: '0.0.11' }), /placeholder/);
+});
+
+test('todo reports every marker, missing trailer reference and API file, then accepts completed fragments', t => {
+  const { cwd, commit, git } = repository(fixture(t), 'cjcj');
+  const next = copyNext(cwd);
+  const api = path.join(cwd, 'api/next');
+  fs.mkdirSync(api, { recursive: true });
+  fs.writeFileSync(path.join(api, '123.txt'), 'new API');
+  fs.writeFileSync(path.join(api, '124.txt'), 'other API');
+  const from = commit('feat: outside range\n\nRELNOTE=yes');
+  commit('docs: mention RELNOTE=yes in subject');
+  commit('docs: example\n\nRELNOTE=yes\n\nThis is not a trailer.');
+  commit('fix: unrelated\n\nRELNOTE=no');
+  const missing = commit('feat: pending\n\nRELNOTE=yes');
+  const to = commit('feat: another change #124\n\nRELNOTE=yes');
+  const note = path.join(next, '6-stdlib/20-123.md');
+  fs.writeFileSync(note, 'Change\nTODO: finish\n**TBD**');
+  const args = ['todo', '--from', from, '--api-next', 'api/next'];
+  const bad = cli(cwd, ...args);
+  assert.equal(bad.status, 1);
+  for (const expected of ['20-123.md:2', 'TODO', '20-123.md:3', 'TBD', missing.slice(0, 7), 'pending',
+    to.slice(0, 7), 'another change', '124.txt']) assert.ok(bad.stderr.includes(expected), bad.stderr);
+  assert.doesNotMatch(bad.stderr, /outside range|unrelated|mention RELNOTE|example|123\.txt/);
+  fs.writeFileSync(note, `Change\n<!-- ${missing.slice(0, 10)} -->`);
+  fs.writeFileSync(path.join(next, '6-stdlib/30-124.md'), 'Another change (#124)');
+  git('add', 'doc/next/6-stdlib/20-123.md');
+  commit('feat: include fragment\n\nRELNOTE=yes');
+  commit('feat: see doc/next/6-stdlib/30-124.md\n\nRELNOTE=yes');
+  const clean = cli(cwd, ...args);
+  assert.equal(clean.status, 0, clean.stderr);
+  commit('fix: missing doc/next/3-tools/99-absent.md\n\nRELNOTE=yes');
+  assert.equal(cli(cwd, ...args, '--to', to).status, 0);
+  assert.equal(cli(cwd, ...args).status, 1);
+  assert.equal(cli(cwd, 'todo', '--from', 'bogus').status, 1);
+});
+
+test('reset removes only consumed files and leaves a reusable skeleton', t => {
+  const cwd = fixture(t);
+  const next = copyNext(cwd);
+  fs.writeFileSync(path.join(next, '2-language/keep.txt'), 'unrelated');
+  const external = path.join(cwd, 'external');
+  fs.mkdirSync(external);
+  fs.writeFileSync(path.join(external, '10-keep.md'), 'outside');
+  fs.symlinkSync(external, path.join(next, '8-link'), 'junction');
+  const keep = ['README.md', '1-intro.md', '2-language/keep.txt', ...fs.readdirSync(next)
+    .filter(name => fs.lstatSync(path.join(next, name)).isDirectory()).map(name => `${name}/0-heading.md`)];
+  const before = keep.map(file => fs.readFileSync(path.join(next, file), 'utf8'));
+  for (let i = 0; i < 2; i++) {
+    const run = cli(cwd, 'reset');
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(path.join(external, '10-keep.md'), 'utf8'), 'outside');
+    assert.deepEqual(keep.map(file => fs.readFileSync(path.join(next, file), 'utf8')), before);
+    const notes = generateReleaseNotes({ cwd, version: '0.0.12' });
+    assert.deepEqual(notes.match(/^#+ .+$/gm), ['# cjcj v0.0.12', '### 安装与升级']);
+  }
+});
 
 test('diffPins distinguishes additions, updates and removals from unchanged pins', () => {
   const a = 'a'.repeat(40);
@@ -231,6 +347,9 @@ test('validation checks exact versions everywhere and does not accept hidden or 
     [liveStructure.replace('cjcj.zxilly.com', 'cjcj.zxilly.com.example.org'), /documentation link/],
     [liveStructure.replace('https://cjcj.zxilly.com', '') + '```\nhttps://cjcj.zxilly.com\n```', /documentation link/],
     [liveStructure.replace('# cjcj v0.0.10', '# cjcj v0.0.9'), /expected # cjcj/],
+    [liveStructure + '\n下载 cjcj v0.0.9', /stale/],
+    [liveStructure + '\n下载 cjcj-0.0.9-linux-x64.tar.gz', /stale/],
+    [liveStructure + '\n{{VERSION}}', /placeholder/],
   ]) assert.throws(() => validate(text), message);
 });
 
