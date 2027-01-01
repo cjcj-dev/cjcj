@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/cjcj-dev/cjcj?style=flat-square)](https://github.com/cjcj-dev/cjcj/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/cjcj-dev/cjcj/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/cjcj-dev/cjcj/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0%20with%20Runtime%20Library%20Exception-blue?style=flat-square)](https://cangjie-lang.cn/pages/LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20with%20Runtime%20Library%20Exception-blue?style=flat-square)](LICENSE)
 
 cjcj 是用仓颉语言编写的仓颉编译器，能够编译自身。它与官方工具链的命令行和语言语义保持兼容，使用基于 LLVM 23 的后端和分代 ZGC 运行时。
 
@@ -38,8 +38,9 @@ Windows PowerShell：
 |---|---|
 | [cjcj-llvm](https://github.com/cjcj-dev/cjcj-llvm) | 基于 LLVM 23 的后端 |
 | [cjcj-runtime](https://github.com/cjcj-dev/cjcj-runtime) | 运行时与垃圾回收器 |
-| [cangjie-runtime](https://github.com/cjcj-dev/cangjie-runtime) | 标准库 |
-| [cangjie-stdx](https://github.com/cjcj-dev/cangjie-stdx) | 扩展库 |
+| [cjcj-std](https://github.com/cjcj-dev/cjcj-std) | 标准库 |
+| [cjcj-stdx](https://github.com/cjcj-dev/cjcj-stdx) | 扩展库 |
+| [cjcj-libs](https://github.com/cjcj-dev/cjcj-libs) | 构建脚本支持库 |
 | [cjcj-tools](https://github.com/cjcj-dev/cjcj-tools) | `cjpm`、`cjfmt`、`cjlint`、`LSPServer` 等工具 |
 | [cjcj-formal](https://github.com/cjcj-dev/cjcj-formal) | 形式化验证 |
 
@@ -86,4 +87,4 @@ python3 tests/run.py <套件名> [参数...]
 
 ## 许可证
 
-本项目以 [Apache-2.0 with Runtime Library Exception](https://cangjie-lang.cn/pages/LICENSE) 许可证发布。
+本项目以 [Apache-2.0 with Runtime Library Exception](LICENSE) 许可证发布。
