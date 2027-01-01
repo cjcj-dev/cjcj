@@ -3,7 +3,7 @@
  * node build/release-notes.mjs generate --version v0.0.11 [--from v0.0.10] [--to HEAD]
  *   [--override tools=../cjcj-tools] [--highlights highlights.json] [--assets assets.txt] [--out notes.md]
  * node build/release-notes.mjs todo [--from v0.0.10] [--to HEAD] [--api-next api/next]
- * node build/release-notes.mjs check --version v0.0.11 --file notes.md
+ * node build/release-notes.mjs check [--version v0.0.11 --file notes.md]
  * node build/release-notes.mjs reset
  *
  * Highlights (file or inline JSON): {overview, highlights: [string], benchmarks: [{name, scenario, result}]}.
@@ -393,6 +393,11 @@ function cli() {
   if (mode === 'reset') return reset(process.cwd());
   const { version, file, highlights, assets, out } = options;
   if (mode === 'check') {
+    if (!file && !version && fs.existsSync('doc/next')) {
+      // Exercise template expansion and the same validator before a version is assigned.
+      generateReleaseNotes({ version: '0.0.0' });
+      return;
+    }
     if (!file) throw Error('missing --file');
     validateReleaseNotes(fs.readFileSync(file, 'utf8'), version);
     return;

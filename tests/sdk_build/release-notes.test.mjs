@@ -57,6 +57,17 @@ test('real v0.0.11 fragments generate publishable notes without Git or empty sec
   assert.equal(checked.status, 0, checked.stderr);
 });
 
+test('check without arguments validates the working-tree draft without writing a release', t => {
+  const cwd = fixture(t);
+  const next = copyNext(cwd);
+  const checked = cli(cwd, 'check');
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.deepEqual(fs.readdirSync(cwd), ['doc']);
+  assert.match(cli(cwd, 'check', '--version', 'v0.0.11').stderr, /missing --file/);
+  fs.writeFileSync(path.join(next, '6-stdlib/99-broken.md'), 'TODO');
+  assert.match(cli(cwd, 'check').stderr, /placeholder: TODO/);
+});
+
 test('assembly sorts numerically, expands versions and appends only changed pins at committed endpoints', t => {
   const { cwd, commit } = repository(fixture(t), 'cjcj');
   const next = copyNext(cwd);
