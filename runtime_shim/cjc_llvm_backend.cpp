@@ -463,8 +463,8 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
     std::string featureString = features.getString();
     SmallPtrSet<const Function *, 32> featuresAppliedTo;
     {
-        // External opt -passes= keeps the module DataLayout and CodeGenOptLevel::None
-        // (llvm/tools/opt/opt.cpp:384, 705-720) while forwarding explicit -mcpu and
+        // External opt -passes= keeps an explicit module DataLayout and uses
+        // CodeGenOptLevel::None while forwarding explicit -mcpu and
         // -mattr options (packages/driver/src/ToolOptions.cj). Forward any explicit CPU
         // and non-empty target features to optTM so optimizer cost models and vector
         // widths match instruction selection even when the CPU stays "generic".
@@ -477,6 +477,10 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
                 codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOptLevel::None));
             if (!optTM)
                 return backendError(outError, "could not create LLVM optimizer target machine");
+            // As in opt, infer a missing layout before folding target-dependent
+            // constants. Setting it only at emission is too late for ILP32.
+            if (m.getDataLayout().isDefault())
+                m.setDataLayout(optTM->createDataLayout());
         }
         if (!featureString.empty() && optFeatures == featureString) {
             for (const Function &f : m)

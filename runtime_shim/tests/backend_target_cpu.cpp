@@ -3,7 +3,9 @@
 #include "llvm-c/Core.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/AsmParser/Parser.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/SourceMgr.h"
@@ -59,6 +61,39 @@ struct Result {
 };
 
 StringRef genericHostCPU() { return "generic"; }
+
+// A module supplied through the C API need not carry a data layout. InstCombine
+// must fold the pointer stride using the requested target, not the host default.
+bool checkPointerStride(const char *triple, unsigned expected, const std::string &path)
+{
+    LLVMContext context;
+    SMDiagnostic diagnostic;
+    auto module = parseAssemblyString(R"(
+        define i32 @stride() {
+          %next = getelementptr ptr, ptr null, i32 1
+          %bytes = ptrtoint ptr %next to i32
+          ret i32 %bytes
+        }
+    )", diagnostic, context);
+    if (!module) {
+        diagnostic.print("backend_target_cpu", errs());
+        return false;
+    }
+    LLVMSelfhostBackendConfig config{"function(instcombine)", triple, "", "", "",
+        2, 0, 0, 0, 0, 1, 0, 1, 0, "", 0};
+    char *error = nullptr;
+    if (LLVMSelfhostCompileModuleToObject(wrap(module.get()), &config, path.c_str(), &error)) {
+        errs() << "compile failed: " << (error ? error : "unknown") << '\n';
+        LLVMDisposeMessage(error);
+        return false;
+    }
+    auto *ret = cast<ReturnInst>(module->getFunction("stride")->getEntryBlock().getTerminator());
+    auto *stride = dyn_cast<ConstantInt>(ret->getReturnValue());
+    if (stride && stride->equalsInt(expected))
+        return true;
+    errs() << triple << ": expected stride " << expected << ", got " << *ret << '\n';
+    return false;
+}
 
 StringMap<bool> avx2HostFeatures()
 {
@@ -130,6 +165,8 @@ int main()
     }
     std::string path = "/tmp/backend_target_cpu." + std::to_string(getpid()) + ".o";
     bool ok = check("", "", 128, "", path);
+    ok &= checkPointerStride("x86_64-unknown-linux-gnu", 8, path);
+    ok &= checkPointerStride("wasm32-unknown-wasi", 4, path);
     ok &= check("generic", "", 128, "generic", path);
     ok &= check("generic", "+avx2", 256, "generic", path);
     ok &= check("generic", "+avx2,-avx", 128, "generic", path);
