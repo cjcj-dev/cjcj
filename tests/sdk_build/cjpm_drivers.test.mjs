@@ -72,7 +72,7 @@ test('cjcjLibs is pinned and fetched at its commit', linux, t => {
   const { dir, run, put, read } = fixture(t);
   assert.deepEqual(checkPins(loadPins(), ALL_PLATFORMS), []);
   assert.deepEqual(loadPins().repos.cjcjLibs, {
-    url: 'https://github.com/cjcj-dev/cjcj-libs.git', sha: 'c9c72385abd9c3afd14e7c7ffc4033d354c9a2fa',
+    url: 'https://github.com/cjcj-dev/cjcj-libs.git', sha: '0170c6f4d7c8408f6f8fd0a0058fbb2d581cfde6',
   });
   assert.equal(repoCheckoutDir(dir, 'cjcjLibs'), dir + '/cjcj-libs');
   const args = ['sources', '--out', 'src', '--repos', 'cjcjLibs'];
@@ -80,7 +80,7 @@ test('cjcjLibs is pinned and fetched at its commit', linux, t => {
   ok(run('setup', args));
   const log = read('calls');
   assert.ok(log.includes(dir + '/src/cjcj-libs config remote.origin.url https://github.com/cjcj-dev/cjcj-libs.git'));
-  assert.ok(log.includes('fetch --depth=1 origin c9c72385abd9c3afd14e7c7ffc4033d354c9a2fa'));
+  assert.ok(log.includes('fetch --depth=1 origin 0170c6f4d7c8408f6f8fd0a0058fbb2d581cfde6'));
   const sha = 'a'.repeat(40);
   ok(run('setup', [...args, '--override', 'cjcjLibs=' + sha]));
   assert.ok(read('calls').includes('fetch --depth=1 origin ' + sha));

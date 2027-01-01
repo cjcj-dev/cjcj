@@ -62,10 +62,21 @@ export function prepareCjpmBuild({
   };
   const ar = path.join(sdk, 'third_party/llvm/bin/llvm-ar' + host.exe);
   if (env.AR || fs.existsSync(ar)) buildEnv.CJPM_AR = env.AR || ar;
+  // Older published seed cjpm binaries (pre-v0.0.11) do not yet accept --cjc.
+  // Probe compiled native binaries (ELF/Mach-O/PE) on disk; test scripts and wrappers keep --cjc.
+  const isNativeBinary = buf => buf.length >= 4 && (
+    (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) || // ELF
+    (buf[0] === 0x4d && buf[1] === 0x5a) || // PE/MZ
+    (buf[0] === 0xcf && buf[1] === 0xfa && buf[2] === 0xed && buf[3] === 0xfe) || // Mach-O 64 LE
+    (buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfa && buf[3] === 0xcf) || // Mach-O 64 BE
+    (buf[0] === 0xca && buf[1] === 0xfe && buf[2] === 0xba && buf[3] === 0xbe)    // Mach-O universal
+  );
+  const cmdBuf = fs.existsSync(cmd) ? fs.readFileSync(cmd) : null;
+  const supportsCjc = !cmdBuf || !isNativeBinary(cmdBuf) || cmdBuf.includes('--cjc');
   const command = {
     cmd,
     // Each cjpm.toml owns its optimization level. --opt-level would override it for every package.
-    args: ['build', '--cjc', cjc, '--target-dir', targetDir, '--jobs', jobs,
+    args: ['build', ...(supportsCjc ? ['--cjc', cjc] : []), '--target-dir', targetDir, '--jobs', jobs,
       ...(cross ? ['--target', target] : []), ...args],
     opts: { cwd, env: buildEnv },
   };
