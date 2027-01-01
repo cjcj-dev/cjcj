@@ -57,19 +57,19 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'cf0d6533ba8c8565078ea4b7a9aa4f3f81060979');
-  assert.equal(pins.repos.tools.sha,'2a00d70bebd219fcc770eba31557e90eff3729c1');
+  assert.equal(pins.repos.cjcjRuntime.sha,'e65b2ddd2a95fe39ba1f4002a2b30f30c81b706d');
+  assert.equal(pins.repos.tools.sha,'3e994da773319894db1e29711d09c517246dcc2c');
 });
 
 test('standalone std and stdx source pins select the published commits',()=>{
   const {std,stdx}=loadPins().repos;
-  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'cb8c74d03a8fcc1d82228ec3d04468c9b099517c'});
-  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'5bee02e23199eb05c20a44c080e1a387d1fa41cb'});
+  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'145f810df218f48b75007a1d6c3c10e3a2bbbd50'});
+  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'dce342972636c41dd1199ea884baddf152047443'});
 });
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'9ae35e1dc5e07cc980a20d911952a66742b4a40d');
+  assert.equal(pins.repos.llvm.sha,'eb318b0b11deaf16698924f638c79555d2ff14a2');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
