@@ -568,15 +568,22 @@ public class ArenaAnnotationChecker {
         }
         for (id in 0..types.FunctionCount()) {
             let row = types.ReadFunction(id)
-            if ((row.attrBits & ArenaAttr(Attribute.IMPORTED)) != 0) { continue }
+            if (!IsCheckedFunction(row)) { continue }
             Check(metadata.Anno(types, metadata.funcs.get(id) ?? WireDeclExtra()), FunctionTarget(row))
         }
         for ((key, extra) in metadata.params) {
             let row = types.ReadFunction(UInt32(key >> 32))
-            if (row.name != ARENA_INVALID_ID && (row.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0) {
+            if (row.name != ARENA_INVALID_ID && IsCheckedFunction(row)) {
                 Check(metadata.Anno(types, extra), "Parameter")
             }
         }
+    }
+
+    // Local foreign functions are IMPORTED for their external body, yet their annotations belong to this package.
+    private func IsCheckedFunction(row: FuncSlot): Bool {
+        return (row.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0 ||
+            ((row.attrBits & ArenaAttr(Attribute.FOREIGN)) != 0 &&
+                pkg.typeArena.ReadString(row.packageName) == pkg.name)
     }
 
     private func FunctionTarget(row: FuncSlot): String {

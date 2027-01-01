@@ -136,21 +136,31 @@ class NominalDeclTranslator {
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateAnnotation.cpp:175-237.
-    public func CreateAnnoFactoryFuncSig(decl: AstDecl, parent: Option<DefId>): AnnoInfo {
+    public func CreateAnnoFactoryFuncSig(decl: AstDecl, parent: Option<DefId>,
+        generateFactory!: Bool = true): AnnoInfo {
         let annotations = decl.annotationsArray
         if (decl.TestAttr(AstAttribute.IMPORTED) || annotations.isNone() ||
-            annotations.getOrThrow().children.isEmpty() || decl.TestAttr(AstAttribute.SPECIFIC) ||
-            opts.disableReflection) {
-            return AnnoInfo()
-        }
-        if (opts.target.env == EnvironmentType.OHOS && parent.isSome() &&
-            types.ReadDefinition(parent.getOrThrow()).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))) {
+            annotations.getOrThrow().children.isEmpty() || decl.TestAttr(AstAttribute.SPECIFIC)) {
             return AnnoInfo()
         }
         if (let Some(info) <- annotationFuncMap.get(decl)) {
             return info
         }
         let annotationsArray = annotations.getOrThrow()
+        // Annotation targets are a language rule, so the instances are recorded even when no factory is emitted.
+        let isOhosEnumMember = opts.target.env == EnvironmentType.OHOS && parent.isSome() &&
+            types.ReadDefinition(parent.getOrThrow()).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))
+        let mangledName = if (generateFactory && !opts.disableReflection && !isOhosEnumMember) {
+            DeclareAnnotationFactory(decl, annotationsArray, parent)
+        } else {
+            "none"
+        }
+        let annoInfo = AnnoInfo(mangledName, CollectAnnotationInstances(annotationsArray))
+        annotationFuncMap[decl] = annoInfo
+        return annoInfo
+    }
+
+    private func DeclareAnnotationFactory(decl: AstDecl, annotationsArray: AstArrayLit, parent: Option<DefId>): String {
         let returnType = chirTy.TranslateType(RequireAstTy(annotationsArray))
         let funcType = types.GetFuncTy([], returnType)
         let loc = TranslateLocation(annotationsArray.children[0])
@@ -174,6 +184,10 @@ class NominalDeclTranslator {
         let span = types.StoreDeclarationIds(instances.toArray())
         arena.wireMetadata.funcs[funcDef] = WithAnnotations(arena, arena.wireMetadata.funcs[funcDef],
             [ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO, span.Pack())])
+        return mangledName
+    }
+
+    private func CollectAnnotationInstances(annotationsArray: AstArrayLit): ArrayList<CustomAnnoInstance> {
         let annoInstances = ArrayList<CustomAnnoInstance>()
         var allLiteralArgs = true
         for (element in annotationsArray.children) {
@@ -198,9 +212,7 @@ class NominalDeclTranslator {
             annoInstances.add(CustomAnnoInstance(annoClassDecl.identifier.Val(), paramValues,
                 TranslateLocation(element)))
         }
-        let annoInfo = AnnoInfo(mangledName, annoInstances)
-        annotationFuncMap[decl] = annoInfo
-        return annoInfo
+        return annoInstances
     }
 
     private func SetDefinitionLinkage(id: DefId, link: BasicLinkage): Unit {
@@ -224,10 +236,14 @@ class NominalDeclTranslator {
         } else {
             funcDecl
         }
-        SaveAnnotations(arena, arena.wireMetadata.funcs, funcDef, CreateAnnoFactoryFuncSig(annotatedDecl, parent))
+        // Foreign declarations are target-checked but never own a runtime annotation factory.
+        let generateFactory = !funcDecl.TestAttr(AstAttribute.FOREIGN)
+        SaveAnnotations(arena, arena.wireMetadata.funcs, funcDef,
+            CreateAnnoFactoryFuncSig(annotatedDecl, parent, generateFactory: generateFactory))
         let offset: Int64 = if (params.size == Int64(types.ReadFunction(funcDef).defaultHelpers.len)) { 0 } else { 1 }
         for ((index, param) in params.iterator().enumerate()) {
-            driver.SaveParamAnnotations(funcDef, UInt32(index + offset), CreateAnnoFactoryFuncSig(param, parent))
+            driver.SaveParamAnnotations(funcDef, UInt32(index + offset),
+                CreateAnnoFactoryFuncSig(param, parent, generateFactory: generateFactory))
         }
     }
 

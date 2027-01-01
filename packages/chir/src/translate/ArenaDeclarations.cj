@@ -94,7 +94,7 @@ func WithAnnotations(arena: ChirArenaPackage, old: WireDeclExtra, entries: Array
 
 func SaveAnnotations<K>(arena: ChirArenaPackage, table: HashMap<K, WireDeclExtra>, id: K, info: AnnoInfo): Unit
     where K <: Hashable & Equatable<K> {
-    if (!info.IsAvailable()) { return }
+    if (info.IsEmpty()) { return }
     let types = arena.typeArena
     var extra = table.get(id) ?? WireDeclExtra()
     let name = info.GetAnnoFactoryFuncMangledName()

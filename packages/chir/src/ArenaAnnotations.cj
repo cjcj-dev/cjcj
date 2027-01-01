@@ -104,6 +104,9 @@ public class AnnoInfo {
 
     public func IsAvailable(): Bool { mangledName != "none" }
 
+    // Instances without a factory still matter: annotation targets are checked from them.
+    public func IsEmpty(): Bool { !IsAvailable() && instances.load().isNone() }
+
     public func GetAnnotations(): ArrayList<String> {
         let items = instances.load() ?? return ArrayList<String>(0)
         let out = ArrayList<String>(items.size)
