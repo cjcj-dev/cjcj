@@ -65,6 +65,8 @@ export function gitFetchCommit(url, sha, dest, { sparseNoZoneId = false } = {}) 
   ensureDir(dest);
   const git = (...args) => run('git', ['-C', dest, ...args]);
   git('init', '-q');
+  // Assembly lowering and symbol lists in the pinned runtime require LF checkouts.
+  if (process.platform === 'win32') git('config', 'core.autocrlf', 'false');
   git('config', 'remote.origin.url', url);
   if (sparseNoZoneId && process.platform === 'win32') {
     git('config', 'core.sparseCheckout', 'true');

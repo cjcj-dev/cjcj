@@ -19,7 +19,7 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
-import { prepareCjpmBuild, hasCjpmManifest, targetTriple } from './lib/cjpm.mjs';
+import { prepareCjpmBuild, hasCjpmManifest, targetTriple, withCjpmSource } from './lib/cjpm.mjs';
 import { runStdlibPackageShard, useStdlibPackageShards, exportStdlibPackages } from './ci/stdlib-shards.mjs';
 import {
   cleanSdkEnvironment,
@@ -1177,9 +1177,13 @@ async function buildStdPass(options, crossSdk) {
   }
   const finish = { options, platform, tuple, out, parent, runtime, include, sdk, darwinSdk, darwinCross, winCrossSdk };
   if (cjpmBuild) {
-    copyRuntimeModules(runtime, path.join(sdk, 'modules', tuple), tuple);
-    finishStd({ ...finish, install: buildCjpmStdlib({ options, stdlib, sdk, work, tuple, env }), cjpmBuild });
-    return;
+    if (!hasSelfhostRuntime(sdk, tuple) || !['rt_api', 'rt_net'].every(name =>
+      fs.existsSync(path.join(sdk, 'modules', tuple, name + '.cjo'))))
+      throw Error('--stdlib-cjpm requires the complete selfhost runtime and modules in --sdk');
+    return withCjpmSource(stdlib, work, (cwd, root) => {
+      const install = buildCjpmStdlib({ options, stdlib: cwd, sdk, work: root, tuple, env });
+      finishStd({ ...finish, install, cjpmBuild });
+    });
   }
   const py = await resolveHostPython(parent);
   const buildType = stdlibBuildType(options.stage, cross);
@@ -1242,7 +1246,7 @@ async function buildStdPass(options, crossSdk) {
       // During bootstrap --runtime supplies the stage-1 pure-Cangjie runtime
       // (including rt_*.cjo modules for direct Cangjie ABI imports in stdlib).
       // The final pass uses the pure runtime installed in the Stage 2 SDK.
-      if (hasSelfhostRuntime(runtime, tuple)) {
+      if (options.stage !== 'final-stdlib' && hasSelfhostRuntime(runtime, tuple)) {
         copyRuntimeModules(runtime, path.join(sdk, 'modules', tuple), tuple);
       }
       if (options.stage === 'final-stdlib') {

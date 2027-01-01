@@ -19,7 +19,7 @@
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cangjie-stdx.git",
-      "sha": "4d69c0529fb431e695e9cdf0204a34716c4e1e4b"
+      "sha": "cc4b1a7f6c6df13abe8a873f2825bb4538e4c63a"
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",

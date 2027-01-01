@@ -327,7 +327,7 @@ jobs:
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
         cp -r ../base/runtime ../stage1-runtime
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --host-sdk ../seed --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
         rm -rf ../stage1-runtime-build ../stage1-runtime-build.work
     - name: Bootstrap the standard library
       if: steps.stage2_cache.outputs.cache-hit != 'true'
@@ -1297,13 +1297,83 @@ jobs:
       VERSION: ${{ inputs.version }}
     steps: *assemble_darwin_steps
 
+  # Build the pinned Linux package manager once, on the same SDK used by the Wasm legs.
+  # The two mutually exclusive producers preserve the stage2/core dependency split.
+  cjpm-host:
+    needs: [plan, stage2-linux]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'false' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.cross_stage2_run_id != '' && needs.stage2-linux.result == 'skipped')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env: &cjpm_host_env
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-x64
+      FROM_PREPARE: ${{ needs.plan.outputs.cross_stage2_artifact_prefix == 'host-sdk-core-' && contains(fromJSON(needs.plan.outputs.prepare_host_cores), 'linux-x64') }}
+      VERSION: ${{ inputs.version }}
+    outputs: &cjpm_host_outputs
+      digest: ${{ steps.pack.outputs.digest }}
+    steps: &cjpm_host_steps
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: ${{ needs.plan.outputs.cross_stage2_artifact_prefix }}linux-x64
+        github-token: ${{ github.token }}
+        run-id: ${{ env.FROM_PREPARE == 'true' && needs.plan.outputs.prepare_run_id || needs.plan.outputs.cross_stage2_run_id || github.run_id }}
+    - name: Prepare matching host SDK and pinned sources
+      run: |-
+        metadata=()
+        [[ "$FROM_PREPARE" != true ]] || metadata=(--compiler-sha "$GITHUB_SHA" --version "$VERSION")
+        node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../cjpm-host --verify required "${metadata[@]}"
+        node build/setup.mjs deps --platform "$PLATFORM" --mode full
+        node build/setup.mjs sources --repos tools,stdx --out ../src --parallel
+    - uses: ./.github/actions/sccache
+      with:
+        component: release-cjpm-host
+        platform: linux-x64
+        pin: ${{ steps.pins.outputs.sccache }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+    - name: Build pinned host cjpm and static stdx
+      run: node build/build-extras.mjs --only cjpm --sdk ../cjpm-host --sources ../src
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: release-cjpm-host
+        platform: linux-x64
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
+    - name: Pack host tools overlay
+      id: pack
+      run: |-
+        sdk=$(realpath ../cjpm-host)
+        CANGJIE_HOME="$sdk" PATH="$sdk/bin:$PATH" LD_LIBRARY_PATH="$sdk/runtime/lib/linux_x86_64_cjnative:$sdk/tools/lib" "$sdk/tools/bin/cjpm" --version
+        tar --mtime=@0 --owner=0 --group=0 -cf cjpm-host.tar -C ../cjpm-host tools/bin/cjpm tools/config/cangjie-repo.toml
+        echo "digest=$(sha256sum cjpm-host.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: cjpm-host-linux-x64
+        path: cjpm-host.tar
+        overwrite: true
+        if-no-files-found: error
+        retention-days: 3
+
+  cjpm-host-from-core:
+    needs: [plan, host-sdk-linux-x64]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'true' && (needs.host-sdk-linux-x64.result == 'success' || (needs.plan.outputs.run_core_linux_x64 != 'true' && needs.host-sdk-linux-x64.result == 'skipped')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env: *cjpm_host_env
+    outputs: *cjpm_host_outputs
+    steps: *cjpm_host_steps
+
   # One job per cross-std target (crossStdJobs in build/release-plan.mjs). The three iOS targets are
   # built by the same linux-x64 SDK; they have their own jobs because only they need the Apple SDKs.
   cross-std-linux:
     needs:
     - plan
-    - stage2-linux
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'false' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.cross_stage2_run_id != '' && needs.stage2-linux.result == 'skipped')) }}
+    - cjpm-host
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.cjpm-host.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -1315,6 +1385,8 @@ jobs:
       KIND: ${{ matrix.kind }}
       FROM_PREPARE: ${{ needs.plan.outputs.cross_stage2_artifact_prefix == 'host-sdk-core-' && contains(fromJSON(needs.plan.outputs.prepare_host_cores), matrix.host) }}
       VERSION: ${{ inputs.version }}
+      # Only the active Linux producer supplies a digest. iOS shares these steps but has none.
+      CJPM_HOST_DIGEST: ${{ join(needs.*.outputs.digest, '') }}
     steps: &cross_std_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -1359,6 +1431,7 @@ jobs:
           --compiler-tree "$compiler_tree" \
           --recipe "$CROSS_STD_RECIPE" \
           --stdx-recipe "$STDX_RECIPE" \
+          --cjpm-host-digest "$CJPM_HOST_DIGEST" \
           --github-output "$GITHUB_OUTPUT"
     - name: Restore cross-std artifact cache
       id: cross_cache_restore
@@ -1366,6 +1439,16 @@ jobs:
       with:
         path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
         key: ${{ steps.cross_cache_key.outputs.key }}
+    - uses: actions/download-artifact@v8.0.2
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true' && matrix.kind == 'wasi'
+      with:
+        name: cjpm-host-linux-x64
+    - name: Verify pinned host cjpm and reuse the matching Linux runtime
+      if: steps.cross_cache_restore.outputs.cache-hit != 'true' && matrix.kind == 'wasi'
+      run: |-
+        echo "$CJPM_HOST_DIGEST  cjpm-host.tar" | sha256sum -c -
+        node build/setup.mjs unpack --archive cjpm-host.tar --dir ../cjpm-host
+        for dir in runtime lib third_party; do ln -s "../stage2/$dir" "../cjpm-host/$dir"; done
     - name: Fetch matching sources
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: |-
@@ -1409,7 +1492,7 @@ jobs:
           test ! -d ../cross/install-ON
         fi
         # package-linux-x64 combines all four ../cross/stdx tuples in cjcj-stdx-<version>-wasm.zip.
-        if [[ "$TARGET" == wasm32-* ]]; then node build/build-extras.mjs --only stdx --target "$TARGET" --sdk ../stage2 --sources ../src --out ../cross; fi
+        if [[ "$TARGET" == wasm32-* ]]; then node build/build-extras.mjs --only stdx --target "$TARGET" --sdk ../stage2 --cjpm-sdk ../cjpm-host --sources ../src --out ../cross; fi
         mkdir -p "cross-artifacts/$TARGET"
         node build/setup.mjs pack --dereference --archive "cross-artifacts/$TARGET/cross.tar" --dir ../cross
     - name: Save cross-std artifact cache
@@ -1452,8 +1535,8 @@ jobs:
   cross-std-linux-from-core:
     needs:
     - plan
-    - host-sdk-linux-x64
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'true' && (needs.host-sdk-linux-x64.result == 'success' || (needs.plan.outputs.run_core_linux_x64 != 'true' && needs.host-sdk-linux-x64.result == 'skipped')) }}
+    - cjpm-host-from-core
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.cjpm-host-from-core.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:

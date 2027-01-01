@@ -38,6 +38,7 @@ export function crossStdCacheInputs({
   compilerTreeHash = '',
   recipeHash = '',
   stdxRecipeHash = '',
+  cjpmHostDigest = '',
   pins = loadPins(),
 }) {
   if (!/^[a-z0-9-]+$/.test(String(platform))) throw Error(`invalid cross-std cache platform '${platform}'`);
@@ -48,6 +49,7 @@ export function crossStdCacheInputs({
   const repos = pins.repos ?? {};
   const wasm = target.startsWith('wasm32-');
   if (wasm && !stdxRecipeHash) throw Error('cross-std cache key for ' + target + ' requires the stdx recipe hash');
+  if (wasm && !/^[0-9a-f]{64}$/.test(cjpmHostDigest)) throw Error('missing or invalid host cjpm artifact digest for ' + target);
   return canonical({
     platform,
     target,
@@ -62,9 +64,9 @@ export function crossStdCacheInputs({
       runtime: repos.runtime?.sha ?? '',
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       // Only the wasm32 archives carry a stdx, so a stdx bump keeps every other target's cache.
-      ...(wasm ? { stdx: repos.stdx?.sha ?? '' } : {}),
+      ...(wasm ? { stdx: repos.stdx?.sha ?? '', tools: repos.tools?.sha ?? '' } : {}),
     },
-    ...(wasm ? { stdxRecipeHash } : {}),
+    ...(wasm ? { stdxRecipeHash, cjpmHostDigest } : {}),
     crossSdks: pins.crossSdks ?? {},
   });
 }

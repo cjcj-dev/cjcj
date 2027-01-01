@@ -214,7 +214,7 @@ jobs:
         node build/setup.mjs sources --repos runtime,cjcjRuntime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src --parallel
         node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
         cp -r ../base/runtime ../stage1-runtime
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --host-sdk ../seed --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
         rm -rf ../stage1-runtime-build ../stage1-runtime-build.work
         node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../stage1-runtime --out ../bootstrap-stdlib
         rm -rf ../stage1 ../stage1.target

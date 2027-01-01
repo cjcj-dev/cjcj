@@ -973,7 +973,7 @@ jobs:
       if: steps.sources.outcome == 'success'
       run: |-
         cp -r ../base/runtime ../stage1-runtime
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --host-sdk ../seed --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime
         rm -rf ../stage1-runtime-build ../stage1-runtime-build.work
     - name: Build bootstrap stdlib
       if: steps.sources.outcome == 'success'

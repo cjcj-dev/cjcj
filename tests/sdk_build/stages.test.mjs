@@ -84,7 +84,7 @@ test('runtime pin supports stdlib builds without external bounds sources',()=>{
 });
 
 test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'4d69c0529fb431e695e9cdf0204a34716c4e1e4b');
+  assert.equal(loadPins().repos.stdx.sha,'cc4b1a7f6c6df13abe8a873f2825bb4538e4c63a');
 });
 
 test('source pins select the expected LLVM revision',()=>{
@@ -111,7 +111,8 @@ test('Lombok pin identifies the annotation processor jar',()=>{
 test('Release downloads the pinned Lombok jar for interop',()=>{
   const yaml=fs.readFileSync(path.join(repo,'.github/workflows/release.yml'),'utf8');
   assert.match(yaml,/^\s*run: node build\/setup\.mjs lombok --out \.\.\/jars\s*$/m);
-  assert.doesNotMatch(yaml,/\bmvn\b|--profile ci|--only cjpm/);
+  assert.doesNotMatch(yaml,/\bmvn\b|--profile ci/);
+  assert.match(yaml,/--only cjpm --sdk \.\.\/cjpm-host --sources \.\.\/src/);
   assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
   assert.match(yaml,/--repos tools,stdx,compiler/);
   assert.match(yaml,/repos\+=,javaInterop/);
@@ -1090,6 +1091,7 @@ for (const key of ['android-aarch64','ohos-aarch64','ohos-x86_64']) {
   test(key+' stages the mobile Linux tuple using its sysroot',linux,t=>{
     const dir=fixture(t),rt=runtimeFixture(dir,key);
     const {child,calls}=darwinStage(dir,'build-runtime',rt.args,rt.respond+`
+      if(cmd.endsWith('/llvm-readobj')) return {status:0,stdout:'Machine: ${key.endsWith('aarch64') ? 'EM_AARCH64' : 'EM_X86_64'}'};
       if(cmd==='cmake' && !env.RT_SYSROOT?.startsWith(${JSON.stringify(dir+'/target/')}))
         throw Error('missing target sysroot');
     `,{ANDROID_NDK_ROOT:dir+'/target',OHOS_SDK_HOME:dir+'/target'},[],'x64','linux');
@@ -2249,7 +2251,7 @@ test('release fetches cross compiler inputs only for native std targets and stdx
       ['build/build-runtime.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--out','../runtime'],
       ['build/build-stdlib.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--runtime','../runtime','--out','../cross',
         ...(native?['--include','../src/compiler/include']:[])],
-      ...(native?[]:[['build/build-extras.mjs','--only','stdx','--target',target,'--sdk','../stage2','--sources','../src','--out','../cross']]),
+      ...(native?[]:[['build/build-extras.mjs','--only','stdx','--target',target,'--sdk','../stage2','--cjpm-sdk','../cjpm-host','--sources','../src','--out','../cross']]),
       ['build/setup.mjs','pack','--dereference','--archive',`cross-artifacts/${target}/cross.tar`,'--dir','../cross'],
     ]);
   }

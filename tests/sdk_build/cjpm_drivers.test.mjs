@@ -7,6 +7,7 @@ import test from 'node:test';
 import { loadPins, repo } from '../../build/common.mjs';
 import { nativeStdx } from '../../build/build-extras.mjs';
 import { ABI_EXPORTS } from '../../build/build-runtime.mjs';
+import { prepareCjpmBuild } from '../../build/lib/cjpm.mjs';
 import { checkPins } from '../../build/ci.mjs';
 import { ALL_PLATFORMS } from '../../build/ci/config.mjs';
 import { repoCheckoutDir } from '../../build/setup.mjs';
@@ -28,6 +29,10 @@ function fixture(t, producer = '') {
   put('seed/tools/bin/cjpm', `#!${process.execPath}
 const fs = require('node:fs'), path = require('node:path'), env = process.env;
 const args = process.argv.slice(2);
+if (args.includes('--help')) {
+  console.log('wasm32-wasip2 and wasm32-wasip3');
+  process.exit(0);
+}
 const arg = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 const target = arg('--target-dir'), member = arg('--member'), tuple = env.CJCJ_TARGET_TUPLE;
 const root = env.CJCJ_INSTALL_PREFIX;
@@ -61,7 +66,7 @@ function checkInvocation(dir, { cwd, args, target, env }, sdk = dir + '/sdk') {
   assert.equal(args.includes('--opt-level'), false);
   assert.equal(env.CJPM_CJC, args[2]);
   assert.equal(env.CJPM_SDK_ROOT, sdk);
-  assert.equal(env.CANGJIE_HOME, sdk);
+  assert.equal(env.CANGJIE_HOME, cwd === 'cjcj-runtime' ? dir + '/seed' : sdk);
   assert.equal(path.basename(env.CJPM_MANIFEST_DIR), cwd);
   assert.deepEqual([env.NUM_JOBS, env.PROFILE, env.DEBUG], ['3', 'release', 'false']);
   assert.equal(env.HOST, 'x86_64-unknown-linux-gnu');
@@ -140,26 +145,85 @@ test('a native build failure never invokes the legacy producer', linux, t => {
   assert.equal(fs.existsSync(dir + '/src/stdx/ran'), false);
 });
 
-test('Wasm stdx uses the host compiler with the target tuple and static install', linux, t => {
+for (const guest of ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js'])
+test(`${guest} stdx probes the pinned cjpm, stages and links the target tuple`, linux, t => {
   const { build, put, calls, dir, read } = fixture(t, `
-    for (const file of ${JSON.stringify(WASM_STDX_FILES)})
+    if (cwd === 'guest_probe') {
+      emit(path.join(target, env.TARGET.replace(/^wasm32-wasi/, 'wasm32-unknown-wasi'), 'release/guest_probe/guest_probe.cjo'));
+    } else for (const file of ${JSON.stringify(WASM_STDX_FILES)})
       if (file !== 'package.json') emit(path.join(env.STDX_TARGET_DIR, tuple, file));
+  `);
+  const guestTuple = guest.replace('-', '_') + '_cjnative';
+  put(`sdk/stdx/${guestTuple}/static/stdx/obsolete.a`);
+  put('sdk/bin/cjc', `#!${process.execPath}
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') console.log('9.8.7');
+    else {
+      if (!['--target=${guest}', '-lstdx.encoding.json', '-lstdx.compress.zlib'].every(a => args.includes(a))) process.exit(7);
+      require('node:fs').writeFileSync(args[args.indexOf('-o') + 1], 'linked');
+    }
   `);
   put('src/stdx/cjpm.toml');
   put('src/stdx/package.json', '{"version": "1"}');
-  put('sdk/modules/wasm32_wasi_cjnative/std/std.core.cjo');
+  put(`sdk/modules/${guestTuple}/std/std.core.cjo`);
   put('sdk/third_party/wasi-sysroot/include/wasi/api.h');
+  put('sdk/third_party/wasi-sysroot/include/wasm32-wasip2/cjcj_network.h');
   for (const name of ['clang', 'clang++', 'llvm-ar', 'llvm-ranlib']) put('sdk/third_party/llvm/bin/' + name);
-  ok(build('extras', '--only', 'stdx', '--target', 'wasm32-wasi'));
-  const [call] = calls();
+  ok(build('extras', '--only', 'stdx', '--target', guest, '--cjpm-sdk', 'seed'));
+  const [probe, call] = calls();
+  assert.equal(probe.cwd, 'guest_probe');
+  assert.equal(probe.args[probe.args.indexOf('--target') + 1], guest);
   checkInvocation(dir, call);
-  assert.equal(call.env.TARGET, 'wasm32-wasi');
-  assert.equal(call.args[call.args.indexOf('--target') + 1], 'wasm32-wasi');
+  assert.equal(call.env.TARGET, guest);
+  assert.equal(call.args[call.args.indexOf('--target') + 1], guest);
   assert.ok(call.args.some(arg => arg.includes('local_mode_api=off')));
   const llvm = dir + '/sdk/third_party/llvm/bin/';
   assert.deepEqual([call.env.STDX_TARGET, call.env.STDX_CC, call.env.STDX_CXX, call.env.STDX_AR, call.env.STDX_SYSROOT],
-    ['wasm32-wasi', llvm + 'clang', llvm + 'clang++', llvm + 'llvm-ar', dir + '/sdk/third_party/wasi-sysroot']);
-  for (const file of WASM_STDX_FILES) assert.ok(read('sdk/stdx/wasm32_wasi_cjnative/' + file));
+    [guest, llvm + 'clang', llvm + 'clang++', llvm + 'llvm-ar', dir + '/sdk/third_party/wasi-sysroot']);
+  for (const file of WASM_STDX_FILES) assert.ok(read(`sdk/stdx/${guestTuple}/` + file));
+  assert.ok(!fs.existsSync(`${dir}/sdk/stdx/${guestTuple}/static/stdx/obsolete.a`));
+});
+
+test('component builds never forward --target to a Preview 1 seed', linux, t => {
+  const { dir, put } = fixture(t);
+  put('seed/tools/bin/cjpm', '#!/bin/sh\n[ "$2" = --help ] || exit 99\necho wasm32-wasi\n');
+  for (const key of ['wasm32-wasip2', 'wasm32-wasip3']) {
+    const options = { sdk: dir + '/sdk', 'host-sdk': dir + '/seed' };
+    const prepare = () => prepareCjpmBuild({ options, cwd: dir, sdk: options.sdk, key, tuple,
+      targetDir: dir + '/out', env: { CANGJIE_BUILD_JOBS: '1' } });
+    assert.throws(prepare, /requires --cjpm-sdk/);
+    options['cjpm-sdk'] = dir + '/seed';
+    assert.throws(prepare, /does not advertise/);
+  }
+});
+
+test('stage1 hooks compile and execute on seed; the runtime still uses stage1 cjc', linux, t => {
+  const { dir, put } = fixture(t);
+  const sdk = dir + '/sdk';
+  put('sdk/third_party/llvm/bin/llvm-ar');
+  for (const seed of [dir + '/seed', sdk]) {
+    put(path.basename(seed) + '/bin/cjc', '#!/bin/sh\necho "$CANGJIE_HOME:$LD_LIBRARY_PATH"\n');
+    put(path.basename(seed) + '/tools/bin/cjpm', '#!/bin/sh\ncjc > observed\n');
+    const build = prepareCjpmBuild({ options: { sdk, 'host-sdk': seed }, cwd: dir, sdk, key: 'linux-x64', tuple,
+      passTarget: false, targetDir: dir + '/out', env: { CANGJIE_BUILD_JOBS: '1', PATH: sdk + '/bin:/usr/bin',
+        CANGJIE_HOME: sdk, CJCJ_CJPM_SDK: '/stale', LD_LIBRARY_PATH: '/stale', CJPM_CFG_WINDOWS: '1', DEP_STALE: '1', AR: '/usr/bin/ar' } });
+    build.run();
+    const { env } = build.command.opts;
+    assert.equal(fs.readFileSync(dir + '/observed', 'utf8').trim(), `${seed}:${env.LD_LIBRARY_PATH}`);
+    assert.equal(env.LD_LIBRARY_PATH.split(':')[0], seed + '/runtime/lib/' + tuple);
+    assert.equal(env.PATH.split(':')[0], seed + '/bin');
+    assert.equal(env.CJPM_CJC, sdk + '/bin/cjc');
+    assert.equal(env.CJPM_SDK_ROOT, sdk);
+    assert.equal(env.CJC, env.CJPM_CJC);
+    assert.equal(env.AR, sdk + '/third_party/llvm/bin/llvm-ar');
+    assert.equal(env.CJPM_AR, env.AR);
+    assert.equal(env.DEP_STALE, undefined);
+    assert.equal(env.CJPM_CFG_WINDOWS, undefined);
+  }
+  for (const workflow of ['prepare', 'ci', 'release']) {
+    const yaml = fs.readFileSync(`${repo}/.github/workflows/${workflow}.yml`, 'utf8');
+    assert.match(yaml, /--dir \.\.\/seed [^\n]*[\s\S]*build-runtime\.mjs [^\n]*--sdk \.\.\/stage1 --host-sdk \.\.\/seed /);
+  }
 });
 
 test('cjpm runtime builds and verifies separate Wasm thread profiles', linux, t => {
@@ -200,16 +264,26 @@ test('cjpm runtime cross builds pass the target tools and install the build scri
   put('src/cjcj-runtime/cjpm.toml');
   put('src/cjcj-runtime/packages/rt_obj/object_header.cj');
   put('sdk/third_party/llvm/bin/llvm-nm', '#!/bin/sh\n' + ABI_EXPORTS.map(name => 'echo "0 T ' + name + '"\n').join(''));
-  const result = spawnSync(process.execPath, [repo + '/build/build-runtime.mjs', '--sources', 'src', '--sdk', 'sdk',
+  const reader = 'ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readobj';
+  put(reader, '#!/bin/sh\necho "Machine: EM_AARCH64 (0xB7)"\n');
+  const run = () => spawnSync(process.execPath, [repo + '/build/build-runtime.mjs', '--sources', 'src', '--sdk', 'sdk',
     '--host-sdk', 'seed', '--jobs', '3', '--cross', 'android-aarch64', '--out', 'out'],
-  { cwd: dir, env: { ...process.env, LOG: dir + '/calls', ANDROID_NDK_ROOT: dir + '/ndk' }, encoding: 'utf8' });
-  ok(result);
+  { cwd: dir, env: { ...process.env, LOG: dir + '/calls', ANDROID_NDK_ROOT: dir + '/ndk', CJCJ_SYSROOT: '/stale',
+    CC: '/stale/clang', CFLAGS: '-m32', CJCJ_TARGET_TRIPLE: 'x86_64-unknown-linux-gnu' }, encoding: 'utf8' });
+  ok(run());
   const [call] = calls();
   checkInvocation(dir, call);
   assert.equal(call.args.includes('--target'), false);
   assert.equal(call.env.CJCJ_TARGET_PLATFORM, 'android-aarch64');
+  assert.equal(call.env.CJCJ_TARGET_TRIPLE, 'aarch64-linux-android23');
+  for (const key of ['CJCJ_SYSROOT', 'CC', 'CFLAGS']) assert.equal(call.env[key], undefined);
   assert.equal(call.env.CJCJ_CLANG, dir + '/out.work/target-clang');
   assert.ok(read('out/runtime/lib/' + call.env.CJCJ_TARGET_TUPLE + '/libcangjie-runtime.so'));
+  put(reader, '#!/bin/sh\necho "Machine: EM_X86_64"\n');
+  assert.match(run().stderr, /expected EM_AARCH64/);
+  fs.unlinkSync(path.join(dir, reader));
+  put(reader.replace('readobj', 'readelf'), '#!/bin/sh\necho "Machine: AArch64"\n');
+  ok(run());
 });
 
 function stdFixture(t) {
@@ -225,6 +299,12 @@ function stdFixture(t) {
     'include/flatbuffers/StdAstFormat_generated.h', 'third_party/flatbuffers/bin/flatc']) f.put('sdk/' + file);
   f.put('runtime/lib/' + tuple + '/input.a');
   f.put('runtime/runtime/lib/' + tuple + '/libcangjie-runtime.so');
+  for (const mod of ['rt_obj', 'rt_api', 'rt_net']) {
+    f.put(`runtime/modules/${tuple}/${mod}.cjo`, 'other');
+    f.put(`sdk/modules/${tuple}/${mod}.cjo`, 'sdk');
+  }
+  for (const lib of ['runtime', 'aio', 'thread']) f.put(`sdk/lib/${tuple}/libcangjie-${lib}.a`);
+  f.put(`sdk/runtime/lib/${tuple}/libcangjie-runtime.so`, 'sdk');
   f.std = (out, ...args) => f.build('stdlib', '--out', out, '--runtime', 'runtime', ...args);
   return f;
 }
@@ -260,6 +340,9 @@ test('--stdlib-cjpm builds the linux-x64 std with the patched cjpm and reports w
     'CANGJIE_PCRE2_JIT', 'CANGJIE_LOCAL_MODE_API', 'CANGJIE_ARKTS_INTEROP',
   ].map(key => call.env[key]), [call.root, call.target, dir + '/src/pcre2', 'on', 'on', 'off']);
   assert.equal(read('out/modules/' + tuple + '/std/std.core.cjo'), 'stdlib');
+  assert.equal(read(`sdk/modules/${tuple}/rt_api.cjo`), 'sdk');
+  assert.equal(read(`out/modules/${tuple}/rt_api.cjo`), 'sdk');
+  assert.equal(read(`out/runtime/lib/${tuple}/libcangjie-runtime.so`), 'sdk');
   assert.equal(fs.existsSync(dir + '/src/runtime/stdlib/ran'), false);
 });
 

@@ -58,13 +58,16 @@ test('only the wasm32 cross-std keys follow the stdx pin and its build recipe', 
   const pins = loadPins();
   const bump = structuredClone(pins);
   bump.repos.stdx.sha = 'f'.repeat(40);
-  const base = { platform: 'linux-x64', refs: 'a.b', compilerTreeHash: 'a'.repeat(40), recipeHash: 'b'.repeat(40), stdxRecipeHash: 'c'.repeat(64), pins };
+  const base = { platform: 'linux-x64', refs: 'a.b', compilerTreeHash: 'a'.repeat(40), recipeHash: 'b'.repeat(40),
+    stdxRecipeHash: 'c'.repeat(64), cjpmHostDigest: '1'.repeat(64), pins };
   for (const target of ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']) {
     const input = { ...base, target };
     const key = crossStdCacheKey(input);
     assert.equal(key, crossStdCacheKey(structuredClone(input)));
     assert.notEqual(key, crossStdCacheKey({ ...input, pins: bump }), target + ': a stdx bump must rebuild the archive');
     assert.notEqual(key, crossStdCacheKey({ ...input, stdxRecipeHash: 'd'.repeat(64) }), target);
+    assert.notEqual(key, crossStdCacheKey({ ...input, cjpmHostDigest: '2'.repeat(64) }), target);
+    assert.throws(() => crossStdCacheKey({ ...input, cjpmHostDigest: '' }), /host cjpm artifact digest/);
     assert.throws(() => crossStdCacheKey({ ...input, stdxRecipeHash: '' }), /requires the stdx recipe hash/);
   }
   for (const target of ['android-aarch64', 'ohos-aarch64', 'ohos-x86_64', 'ios-aarch64'])
@@ -102,6 +105,7 @@ test('Release cross-std jobs restore and save one cross.tar per target', () => {
     assert.match(String(key.run), /rev-parse HEAD:packages/);
     assert.match(String(key.run), /cross-std-cache-key/);
     assert.match(String(key.run), /--stdx-recipe "\$STDX_RECIPE"/);
+    assert.match(String(key.run), /--cjpm-host-digest "\$CJPM_HOST_DIGEST"/);
     assert.match(key.env.STDX_RECIPE, /build\/build-extras\.mjs/);
     assert.match(String(key.run), /steps\.pin_hash\.outputs\.cross/);
     const miss = "steps.cross_cache_restore.outputs.cache-hit != 'true'";

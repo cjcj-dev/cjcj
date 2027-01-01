@@ -9,7 +9,7 @@ import {
   run,
   runCapture,
 } from './common.mjs';
-import { prepareCjpmBuild, hasCjpmManifest } from './lib/cjpm.mjs';
+import { prepareCjpmBuild, hasCjpmManifest, targetTriple, withCjpmSource } from './lib/cjpm.mjs';
 import { jobs } from './lib/budget.mjs';
 import {
   darwinCrossConfig, darwinCrossEnvironment, finalizeDarwinBinary, iosCrossConfig,
@@ -259,6 +259,10 @@ function configureTarget(plan, work, options, env) {
     fs.writeFileSync(wrapper, '#!/bin/sh\nexec "$RT_CLANG" --sysroot="$RT_SYSROOT" "$@"\n', { mode: 0o755 });
     env.RT_CLANG = path.join(bin, 'clang');
     env.RT_SYSROOT = path.join(root, 'sysroot');
+    plan.readobj = path.join(bin, 'llvm-readobj');
+    // Some NDKs ship the readelf frontend only.
+    const readelf = path.join(bin, 'llvm-readelf');
+    if (!fs.existsSync(plan.readobj) && fs.existsSync(readelf)) plan.readobj = readelf;
     return { CJCJ_CLANG: wrapper };
   }
   return {};
@@ -292,7 +296,15 @@ async function verifyNativeRuntime(plan, root, env, sdk) {
     } });
     if (plan.windows) return;
   }
-  if (/^(android|ohos)-/.test(key)) return;
+  if (plan.readobj) {
+    const header = runCapture(plan.readobj, ['--file-headers', file], { env });
+    const machine = key.endsWith('aarch64') ? 'EM_AARCH64' : 'EM_X86_64';
+    const actual = header.match(/Machine:\s+([^\n(]+)/)?.[1].trim();
+    const readelf = machine === 'EM_AARCH64' ? 'AArch64' : 'Advanced Micro Devices X86-64';
+    if (actual !== machine && actual !== readelf)
+      throw Error(`${file}: expected ${machine} for ${key}, got ${header}`);
+    return;
+  }
   const platform = sdkPlatform(key);
   const intel = darwinX64OnArm(platform);
   if (intel) ensureRosetta(platform);
@@ -357,7 +369,12 @@ async function runBuildRuntime(options) {
   const work = out + '.work';
   ensureDir(work);
   const parallel = String(options.jobs || jobs);
-  const env = { ...nativeBuildEnvironment(platform), CANGJIE_BUILD_JOBS: parallel };
+  const base = { ...process.env, CANGJIE_BUILD_JOBS: parallel };
+  for (const name of Object.keys(base)) {
+    if (/^(?:CJCJ_(?:CLANG|LD|AR|NM|OBJCOPY|SYSROOT|LINK_OPTIONS|TARGET_TRIPLE|COMPILE_ONLY)|CC|CXX|AR|NM|OBJCOPY|CFLAGS|CXXFLAGS|LDFLAGS)$/i.test(name))
+      delete base[name];
+  }
+  const env = nativeBuildEnvironment(platform, base);
   configureSelfhostRuntimeEnv({ platform, cross, sdk, sources, cjcjRuntime, selfhostRuntime: options['selfhost-runtime'], env });
   const targetTools = configureTarget(plan, work, options, env);
   const targetArgs = Object.entries(targetTools)
@@ -370,18 +387,20 @@ async function runBuildRuntime(options) {
     if (native) {
       // build.cj compiles the runtime packages itself and takes every setting from
       // the environment. It adds --freestanding and --wasm-threads to its own cjc calls.
-      const build = prepareCjpmBuild({
-        options, cwd: cjcjRuntime, sdk, key: plan.key, tuple: plan.tuple,
-        targetDir: path.join(work, 'cjpm-' + id),
-        passTarget: false,
-        env: { ...env, ...targetTools, CJW_THREADS: mode },
+      await withCjpmSource(cjcjRuntime, work, async (cwd, root) => {
+        const ar = path.join(sdk, 'third_party/llvm/bin/llvm-ar' + sdkPlatform().exe);
+        const build = prepareCjpmBuild({
+          options, cwd, sdk, key: plan.key, tuple: plan.tuple,
+          targetDir: path.join(root, 'target'), passTarget: false,
+          env: { ...env, CJCJ_AR: ar, ...targetTools, CJW_THREADS: mode, CJCJ_TARGET_TRIPLE: targetTriple(plan.key) },
+        });
+        build.run();
+        assertPureCangjieCompileGuard(cwd, build.targetDir);
+        const stage = [build.prefix, path.join(build.release, 'runtime'), build.release]
+          .find(dir => fs.existsSync(path.join(dir, 'lib', plan.installTuple, 'libcangjie-runtime.a')));
+        if (!stage) throw Error('missing cjpm runtime install under ' + build.targetDir);
+        await normalizeArtifacts(stage, dest, plan, sdk, env);
       });
-      build.run();
-      assertPureCangjieCompileGuard(cjcjRuntime, build.targetDir);
-      const stage = [build.prefix, path.join(build.release, 'runtime'), build.release]
-        .find(root => fs.existsSync(path.join(root, 'lib', plan.installTuple, 'libcangjie-runtime.a')));
-      if (!stage) throw Error('missing cjpm runtime install under ' + build.targetDir);
-      await normalizeArtifacts(stage, dest, plan, sdk, env);
       continue;
     }
     const prefix = path.join(work, 'install-' + id);

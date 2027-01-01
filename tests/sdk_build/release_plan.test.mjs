@@ -704,15 +704,17 @@ test('Release routes all five hosts to independent final stdlib shard pipelines'
   assert.equal(simReusedLinux.results['host-sdk-linux-x64'], 'skipped');
   assert.equal(simReusedLinux.results['host-sdk-linux-aarch64'], 'skipped');
   assert.equal(simReusedLinux.results['host-sdk-windows-x64'], 'success');
-  assert.equal(simReusedLinux.startTime['cross-std-linux-from-core'], simReusedLinux.endTime['stage2-linux']);
+  assert.equal(simReusedLinux.startTime['cjpm-host-from-core'], simReusedLinux.endTime['stage2-linux']);
+  assert.equal(simReusedLinux.startTime['cross-std-linux-from-core'], simReusedLinux.endTime['cjpm-host-from-core']);
   assert.ok(simReusedLinux.startTime['cross-std-linux-from-core'] < simReusedLinux.endTime['host-sdk-windows-x64']);
   assert.equal(simReusedLinux.startTime['cross-std-darwin-from-core'], simReusedLinux.endTime['stage2-linux']);
-  // And when stage2 is also skipped (seed / prepareCiSdks), cross-std-*-from-core starts immediately after plan.
+  // When stage2 is also skipped, host cjpm and iOS can start immediately after plan.
   const reusedSeeded = computeReleasePlan({
     bootstrap: 'seed', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
   });
   const simReusedSeeded = simulateReleaseDag({ jobs }, reusedSeeded);
-  assert.equal(simReusedSeeded.startTime['cross-std-linux-from-core'], simReusedSeeded.endTime.plan);
+  assert.equal(simReusedSeeded.startTime['cjpm-host-from-core'], simReusedSeeded.endTime.plan);
+  assert.equal(simReusedSeeded.startTime['cross-std-linux-from-core'], simReusedSeeded.endTime['cjpm-host-from-core']);
   assert.equal(simReusedSeeded.startTime['cross-std-darwin-from-core'], simReusedSeeded.endTime.plan);
   const onlyReused = computeReleasePlan({
     bootstrap: 'full', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
@@ -1106,10 +1108,12 @@ test('release.yml decouples all five host lanes across full (with/without prepar
       ['plan', 'host-sdk-extras-stdx-darwin' + arch, 'host-sdk-extras-tools-darwin' + arch]);
   }
   assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-linux', ...sdks]);
-  assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux']);
+  assert.deepEqual(jobs['cjpm-host'].needs, ['plan', 'stage2-linux']);
+  assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'cjpm-host']);
   assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-linux', ...sdks]);
   // All 7 cross-std-*-from-core targets depend ONLY on host-sdk-linux-x64 (never windows or arm64).
-  assert.deepEqual(jobs['cross-std-linux-from-core'].needs, ['plan', 'host-sdk-linux-x64']);
+  assert.deepEqual(jobs['cjpm-host-from-core'].needs, ['plan', 'host-sdk-linux-x64']);
+  assert.deepEqual(jobs['cross-std-linux-from-core'].needs, ['plan', 'cjpm-host-from-core']);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].needs, ['plan', 'host-sdk-linux-x64', ...sdks]);
   // Packaging jobs depend strictly on their exact required producers.
   // cross-std-windows-x64 comes straight from host-sdk-windows-x64 (host-sdk-core), never waiting on Windows extras.
@@ -1177,7 +1181,8 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   assert.equal(simReused.startTime['package-windows-native'], simReused.endTime['host-sdk-extras-tools-windows-x64']);
   assert.ok(simReused.startTime['package-windows-native'] < simReused.endTime['host-sdk-extras-linux-x64'],
     'package-windows-native must not wait for linux-x64 assembly');
-  assert.equal(simReused.startTime['cross-std-linux-from-core'], simReused.endTime['host-sdk-linux-x64']);
+  assert.equal(simReused.startTime['cjpm-host-from-core'], simReused.endTime['host-sdk-linux-x64']);
+  assert.equal(simReused.startTime['cross-std-linux-from-core'], simReused.endTime['cjpm-host-from-core']);
   assert.equal(simReused.startTime['cross-std-darwin-from-core'], simReused.endTime['host-sdk-linux-x64']);
   assert.ok(simReused.startTime['cross-std-linux-from-core'] < simReused.endTime['host-sdk-linux-aarch64'],
     'cross-std-from-core must not wait for slower linux-aarch64 core');
@@ -1211,10 +1216,14 @@ test('release.yml decouples all five host lanes across full (with/without prepar
   for (const lane of ['linux', 'darwin']) {
     assert.equal(simCold.results[`cross-std-${lane}`], 'success');
     assert.equal(simCold.results[`cross-std-${lane}-from-core`], 'skipped');
-    assert.equal(simCold.startTime[`cross-std-${lane}`], simCold.endTime['stage2-linux']);
+    assert.equal(simCold.startTime[`cross-std-${lane}`], simCold.endTime[lane === 'linux' ? 'cjpm-host' : 'stage2-linux']);
     assert.ok(simCold.startTime[`cross-std-${lane}`] < simCold.endTime['host-sdk-linux-x64']);
   }
   assert.equal(simCold.results.package, 'success');
+  assert.equal(simCold.results['cjpm-host-from-core'], 'skipped');
+  const failedHost = simulateReleaseDag(workflow, fullCold, {failJobs: ['cjpm-host']});
+  assert.equal(failedHost.results['cross-std-linux'], 'skipped');
+  assert.equal(failedHost.results.package, 'skipped');
   assert.equal(simCold.results.publish, 'success');
   assert.equal(simCold.results['smoke-darwin-arm64'], 'success');
   assert.equal(simCold.results['smoke-darwin-x64'], 'success');
@@ -1240,7 +1249,7 @@ test('release.yml decouples all five host lanes across full (with/without prepar
     for (const lane of ['linux', 'darwin']) {
       assert.equal(sim.results[`cross-std-${lane}`], 'skipped');
       assert.equal(sim.results[`cross-std-${lane}-from-core`], 'success');
-      assert.equal(sim.startTime[`cross-std-${lane}-from-core`], sim.endTime['host-sdk-linux-x64']);
+      assert.equal(sim.startTime[`cross-std-${lane}-from-core`], sim.endTime[lane === 'linux' ? 'cjpm-host-from-core' : 'host-sdk-linux-x64']);
     }
     assert.equal(sim.results.package, 'success');
     assert.equal(sim.results.publish, plan.publish_allowed ? 'success' : 'skipped');
@@ -1303,7 +1312,8 @@ test('release.yml decouples all five host lanes across full (with/without prepar
     assert.equal(plan.cross_stage2_artifact_prefix, prefix);
     assert.equal(plan.cross_stage2_run_id, '300');
     assert.equal(plan.cross_needs_core, false);
-    assert.equal(sim.startTime['cross-std-linux'], sim.endTime.plan);
+    assert.equal(sim.startTime['cjpm-host'], sim.endTime.plan);
+    assert.equal(sim.startTime['cross-std-linux'], sim.endTime['cjpm-host']);
     assert.equal(sim.startTime['cross-std-darwin'], sim.endTime.plan);
     assert.equal(sim.results.package, 'success');
   }

@@ -65,6 +65,8 @@ const workflowJobs = {
     'host-sdk-extras-tools-darwin': ['release-host-extras-tools', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
     'host-sdk-extras-stdx-darwin-x64': ['release-host-extras-stdx', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
     'host-sdk-extras-tools-darwin-x64': ['release-host-extras-tools', '${{ env.PLATFORM }}', 'base', 'refs', 'extras', undefined, extrasMiss],
+    'cjpm-host': ['release-cjpm-host', 'linux-x64', 'pins', 'sccache'],
+    'cjpm-host-from-core': ['release-cjpm-host', 'linux-x64', 'pins', 'sccache'],
     'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
     'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],
     'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross', undefined, crossMiss],

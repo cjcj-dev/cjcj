@@ -260,6 +260,8 @@ export const STDX_HOSTS = Object.freeze([
 
 /** Host-independent archive key of the wasm32 stdx zip: cjcj-stdx-<version>-wasm.zip. */
 export const WASM_STDX_KEY = 'wasm';
+// The JSON archive carries its own FFI; serialization is its only non-std dependency.
+export const WASM_STDX_LIBRARIES = Object.freeze(['stdx.encoding.json', 'stdx.serialization.serialization']);
 /** Every -wasm SDK overlays the same four wasm32 builds; linux-x64-wasm alone packs their stdx. */
 export const isWasmStdxPackTarget = (target) => target.archiveKey === 'linux-x64-wasm';
 

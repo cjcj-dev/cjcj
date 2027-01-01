@@ -18,7 +18,7 @@ import {
   runCapture,
   withDarwinWorkSdk,
 } from './common.mjs';
-import { prepareCjpmBuild, hasCjpmManifest, targetTriple } from './lib/cjpm.mjs';
+import { prepareCjpmBuild, hasCjpmManifest, targetTriple, withCjpmSource } from './lib/cjpm.mjs';
 import { jobs, parallelCompilerBudget } from './lib/budget.mjs';
 import {
   darwinBuildPyArgs,
@@ -46,7 +46,7 @@ import {
   installToolLibraries,
   requireCompilerInclude,
 } from './lib/sdk-install.mjs';
-import { CANGJIE_PASSES_ARCHIVE, assertStdxInstall, assertWasmStdxInstall } from './package/layout.mjs';
+import { CANGJIE_PASSES_ARCHIVE, WASM_STDX_LIBRARIES, assertStdxInstall, assertWasmStdxInstall } from './package/layout.mjs';
 
 export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
@@ -325,9 +325,46 @@ export function nativeStdx(dir) {
 // stdx's build.cj takes the target and C tools from STDX_*. Its post-build step stages
 // <target dir>/<tuple>/{static,dynamic}/stdx. It has no reduced package set, so callers that
 // need only the minimal stdx get a full one.
-async function buildCjpmStdx({ options, sdk, cwd, env, tuple, work, dest, minimal, java }) {
+function buildCjpmStdx(input) {
+  return withCjpmSource(input.cwd, input.work, (cwd, work) => buildPrivateStdx({ ...input, cwd, work }));
+}
+
+// Run against the actual guest overlay. A host version string alone cannot establish
+// target support, and a successful static package build does not prove its FFI links.
+function probeGuest({ options, sdk, key, tuple, env, work }) {
+  const cwd = path.join(work, 'guest_probe');
+  ensureDir(path.join(cwd, 'src'));
+  fs.writeFileSync(path.join(cwd, 'cjpm.toml'),
+    '[package]\nname = "guest_probe"\nversion = "1.0.0"\ncjc-version = "1.0.0"\noutput-type = "static"\n');
+  fs.writeFileSync(path.join(cwd, 'src/probe.cj'), 'package guest_probe\npublic func probe(): Int64 { 1 }\n');
+  const probe = prepareCjpmBuild({ options, cwd, sdk, key, tuple, env, targetDir: path.join(work, 'probe-out') });
+  probe.run();
+  fs.accessSync(path.join(probe.release, 'guest_probe/guest_probe.cjo'));
+}
+
+function linkGuestStdx(build, target, install, work) {
+  const stdx = path.join(install, 'static/stdx');
+  const source = path.join(work, 'consumer.cj');
+  const output = path.join(work, 'consumer.wasm');
+  fs.writeFileSync(source, `import std.io.*
+import stdx.encoding.json.*
+import stdx.compress.zlib.*
+main() {
+    let stream = CompressOutputStream(ByteBuffer())
+    stream.write(JsonValue.fromStr("42").toString().toArray())
+    stream.close()
+}
+`);
+  const env = build.command.opts.env;
+  run(env.CJPM_CJC, ['--target=' + target, source, '--import-path', stdx, '-L', stdx,
+    ...[...WASM_STDX_LIBRARIES, 'stdx.compress.zlib'].map(name => '-l' + name), '-o', output], { cwd: work, env });
+  fs.accessSync(output);
+}
+
+async function buildPrivateStdx({ options, sdk, cwd, env, tuple, work, dest, minimal, java }) {
   const wasm = Boolean(options.target);
   const key = options.target || sdkPlatform(options.platform).key;
+  if (wasm) probeGuest({ options, sdk, key, tuple, env, work });
   const targetDir = path.join(work, 'cjpm-stdx-' + tuple);
   const build = prepareCjpmBuild({
     options, cwd, sdk, key, tuple, targetDir,
@@ -351,9 +388,23 @@ async function buildCjpmStdx({ options, sdk, cwd, env, tuple, work, dest, minima
       cjc_version: version, version: version + '.' + source.version, description: '',
     }, null, 4) + '\n');
   }
-  if (wasm) assertWasmStdxInstall(targetDir, [tuple]);
-  else if (!minimal) assertStdxInstall(targetDir, tuple);
-  copyTree(install, path.join(dest, 'stdx', tuple));
+  if (wasm) {
+    assertWasmStdxInstall(targetDir, [tuple]);
+    linkGuestStdx(build, key, install, work);
+  } else if (!minimal) assertStdxInstall(targetDir, tuple);
+  // Do not merge a previous package set (notably Windows fuzz) into the new install.
+  const destination = path.join(dest, 'stdx', tuple);
+  rmrf(destination);
+  copyTree(install, destination);
+}
+
+function cleanStdxEnvironment(sdk, platform) {
+  const env = cleanSdkEnvironment(sdk, platform);
+  for (const key of Object.keys(env)) {
+    if (/^(?:STDX_(?:CC|CXX|AR|SYSROOT|NATIVE_ONLY|DARWIN_LD|DARWIN_RT)|CANGJIE_STDX_PATH|CC|CXX|AR|CFLAGS|CXXFLAGS|LDFLAGS)$/i.test(key))
+      delete env[key];
+  }
+  return env;
 }
 
 /**
@@ -378,7 +429,7 @@ async function buildWasmStdx(options) {
     ];
     const missing = required.filter((file) => !fs.existsSync(file));
     if (missing.length) throw Error(target + ' stdx build inputs are missing: ' + missing.join(', '));
-    const env = Object.assign(cleanSdkEnvironment(sdk, platform.key), {
+    const env = Object.assign(cleanStdxEnvironment(sdk, platform.key), {
       CANGJIE_BUILD_JOBS: budget.jobs,
       cjHeapSize: budget.cjHeapSize,
       CJCJ_WASI_SYSROOT: sysroot,
@@ -403,6 +454,12 @@ async function buildWasmStdx(options) {
   else
     await withDarwinWorkSdk(parent, out + '.stdx-work/sdk-', async (sdk) => {
       overlayDarwinStdTuple(out, sdk, tuple);
+      // cjc's final link locates libc and the component adapters relative to its SDK.
+      const sysroot = 'third_party/wasi-sysroot';
+      if (fs.existsSync(path.join(out, sysroot))) {
+        rmrf(path.join(sdk, sysroot));
+        copyTree(path.join(out, sysroot), path.join(sdk, sysroot));
+      }
       await build(sdk);
     });
   assertWasmStdxInstall(out + '/stdx', [tuple]);
@@ -440,8 +497,8 @@ async function buildExtras(options, darwinToolsSdk) {
   // The compilers and macros run on this key's platform, never on the target.
   const hostKey = linuxCross ? 'linux-x64' : 'darwin-arm64';
   const appleArch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
-  let env = cleanSdkEnvironment(sdk, platform.key);
   const cjpmStdx = nativeStdx(path.join(src, 'stdx'));
+  let env = cjpmStdx ? cleanStdxEnvironment(sdk, platform.key) : cleanSdkEnvironment(sdk, platform.key);
   // The workspace builds native Linux and macOS tools. Windows and cross builds
   // still go through the tools repository's own build.mjs.
   const cjpmTools = platform.os !== 'win32' && !crossHost && hasCjpmManifest(src + '/tools');
@@ -525,7 +582,8 @@ async function buildExtras(options, darwinToolsSdk) {
         // Linux uses the CC and CXX set above. build.cj ignores those for cross Windows builds.
         const mingw = env.CJCJ_WINDOWS_TOOLCHAIN;
         const tools = darwinCross
-          ? { STDX_CC: darwinCross.cc, STDX_CXX: darwinCross.cxx, STDX_AR: darwinCross.ar, STDX_SYSROOT: darwinCross.sdk }
+          ? { STDX_CC: darwinCross.cc, STDX_CXX: darwinCross.cxx, STDX_AR: darwinCross.ar, STDX_SYSROOT: darwinCross.sdk,
+              STDX_DARWIN_LD: darwinCross.linker, STDX_DARWIN_RT: darwinCross.compilerRt }
           : platform.os === 'darwin' ? { STDX_CC: '/usr/bin/clang', STDX_CXX: '/usr/bin/clang++' }
             : platform.os === 'win32' && mingw
               ? { STDX_CC: mingw + '/bin/clang.exe', STDX_CXX: mingw + '/bin/clang++.exe' } : {};

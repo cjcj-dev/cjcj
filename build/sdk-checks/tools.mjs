@@ -11,6 +11,7 @@ import { repo } from '../common.mjs';
 import { releaseTools } from '../extras/components.mjs';
 import { heapMiB } from '../lib/budget.mjs';
 import { crossTuples } from '../lib/platforms.mjs';
+import { WASM_STDX_LIBRARIES } from '../package/layout.mjs';
 
 /**
  * Per-tool control invocation and expected result. Only stable prefixes are
@@ -210,11 +211,7 @@ main() {
 }
 `;
 export const WASM_STDX_OUTPUT = 'stdx.encoding.json answer=42';
-/**
- * Link closure of stdx.encoding.json: outside std it imports only stdx.serialization.serialization,
- * and libstdx.encoding.json.a already contains its native FFI objects.
- */
-export const WASM_STDX_LIBRARIES = Object.freeze(['stdx.encoding.json', 'stdx.serialization.serialization']);
+export { WASM_STDX_LIBRARIES };
 
 /** The static stdx directory for wasm32-wasi under an extracted stdx zip. */
 export const wasiStdxDir = (stdxDir) => path.join(stdxDir, crossTuples['wasm32-wasi'], 'static', 'stdx');
