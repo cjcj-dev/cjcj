@@ -31,7 +31,6 @@ private type ParseResult = (File, TokenVecMap, Int64)
 private type ParseTaskResult = TaskResult<ParseResult>
 private type ParseTaskResults = ArrayList<ParseTaskResult>
 
-// Faithful port of C++ ParseAndMergeCjd (Frontend/CompileStrategy.cpp:469-512).
 func ParseAndMergeCjd(ci: CompilerInstance, cjdInfo: (String, String)): Unit {
     let cjoPath = cjdInfo[1]
     var sourceCode = ReadFileContent(cjoPath)
@@ -83,8 +82,6 @@ public open class CompileStrategy {
     }
 
     public func ConditionCompile(): Bool {
-        // Faithful port of C++ CompileStrategy::ConditionCompile (Frontend/CompileStrategy.cpp:59-67):
-        // run the conditional-compilation pass over each source package; succeed iff it added no errors.
         let basicDiag = ci.diag.AsBasicDiagnosticEngine()
         let beforeErrCnt = basicDiag.GetErrorCount()
         let cc = ConditionalCompilation(ci.invocation.globalOptions, basicDiag)
@@ -106,7 +103,6 @@ public open class CompileStrategy {
         return result
     }
 
-    // Faithful port of C++ CompileStrategy::ParseAndMergeCjds (Frontend/CompileStrategy.cpp:514-560).
     public func ParseAndMergeCjds(): Unit {
         let option = ci.invocation.globalOptions
         let hasLevelFlag = option.passedWhenKeyValue.contains("APILevel_level")

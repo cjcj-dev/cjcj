@@ -45,7 +45,6 @@ import std.fs.File as FSFile
 import cjcj::basic.VfsFile as FSFile
 import std.sync.AtomicInt64
 
-// Faithful port of C++ RegisterMacroCallDiagInfos (Frontend/CompilerInstance.cpp:935-947).
 func RegisterMacroCallDiagInfos(diag: DiagnosticEngine, pkg: Package): Unit {
     for (file in pkg.files) {
         for (macroCall in file.originalMacroCallNodes) {

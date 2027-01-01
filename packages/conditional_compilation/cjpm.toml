@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "conditional_compilation"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler ConditionalCompilation module scaffold"
+  description = "Conditional compilation configuration and @When evaluation"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

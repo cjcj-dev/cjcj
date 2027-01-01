@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "basic"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler Basic module scaffold"
+  description = "Source files, positions, diagnostics, and compiler tracing"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "ast"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler AST module scaffold"
+  description = "Syntax tree nodes, semantic types, scopes, and tree traversal"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

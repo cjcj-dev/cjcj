@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "modules"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler Modules module scaffold"
+  description = "Package imports, dependency tracking, and .cjo serialization"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

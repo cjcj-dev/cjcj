@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "macro_pkg"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler Macro module scaffold"
+  description = "Macro resolution, evaluation, expansion, and worker communication"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

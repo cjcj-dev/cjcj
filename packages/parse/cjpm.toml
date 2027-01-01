@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "parse"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler Parse module scaffold"
+  description = "Cangjie parsing, syntax diagnostics, and comment attachment"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

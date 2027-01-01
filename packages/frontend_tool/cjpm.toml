@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "frontend_tool"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler FrontendTool module scaffold"
+  description = "Frontend entry points for regular, incremental, and declaration builds"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

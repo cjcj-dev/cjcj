@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "frontend"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler Frontend module scaffold"
+  description = "Compiler invocation, frontend stage orchestration, and plugin hosting"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

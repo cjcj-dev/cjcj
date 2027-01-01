@@ -7,7 +7,6 @@ import cjcj::sema.TypeManager as CjdTypeManager
 import cjcj::sema.{SameTy, GetTyFromASTDecl}
 import std.collection.*
 
-// Faithful port of C++ ExpandToAPILevel (Frontend/MergeAnnoFromCjd.cpp:27-60).
 public func ExpandToAPILevel(invocation: MacroInvocation): Unit {
     let expandedDecl = invocation.decl.getOrThrow()
     for (anno in expandedDecl.annotations) {
@@ -302,7 +301,6 @@ public func IsSameType(left: Type, right: Type): Bool {
     return IsSameType(left, ty.getOrThrow())
 }
 
-// Faithful port of C++ IsSameType(Type, Ty) (Frontend/MergeAnnoFromCjd.cpp:128-234).
 public func IsSameType(left: Type, rightTy: Ty): Bool {
     if (let Some(target) <- left.GetTarget() && target is TypeAliasDecl) {
         let expanded = CjdSemanticType(left, CjdTypeManager()) ?? return false
@@ -344,7 +342,6 @@ public func IsSameType(left: Type, rightTy: Ty): Bool {
     }
 }
 
-// Faithful port of C++ IsSameGeneric (Frontend/MergeAnnoFromCjd.cpp:236-269).
 public func IsSameGeneric(left: Generic, right: Generic): Bool {
     if (left.typeParameters.size != right.typeParameters.size) {
         return false
@@ -416,7 +413,6 @@ public func IsSameFuncByIdentifier(leftBody: FuncBody, rightBody: FuncBody): Boo
     if (let Some(ret) <- leftBody.retType) { IsSameType(ret, fn.retTy) } else { true }
 }
 
-// Faithful port of C++ ColllectPattern (Frontend/MergeAnnoFromCjd.cpp:307-344).
 public func ColllectPattern(pattern: Pattern, topDeclMapping: HashMap<Decl, Option<Decl>>,
     annos: ArrayList<Annotation>): Unit {
     match (pattern) {
@@ -440,7 +436,6 @@ public func ColllectPattern(pattern: Pattern, topDeclMapping: HashMap<Decl, Opti
     }
 }
 
-// Faithful port of C++ IsSameDeclByIdentifier (Frontend/MergeAnnoFromCjd.cpp:346-419).
 public func IsSameDeclByIdentifier(left: Decl, right: Decl): Bool {
     let leftIdentifier = if (left.astKind == ASTKind.PRIMARY_CTOR_DECL) { "init" } else { left.identifier.Val() }
     let leftKind = if (left.astKind == ASTKind.PRIMARY_CTOR_DECL) { ASTKind.FUNC_DECL } else { left.astKind }
@@ -528,7 +523,6 @@ public func MergeMemberDecl(declPair: (Decl, Decl)): Unit {
     }
 }
 
-// Faithful port of C++ MergeCusAnno (Frontend/MergeAnnoFromCjd.cpp:533-545).
 public func MergeCusAnno(target: Package, source: Package): Unit {
     let topDeclMapping = HashMap<Decl, Option<Decl>>()
     MergeTopLevelDecl(target, source, topDeclMapping)
