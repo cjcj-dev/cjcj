@@ -99,7 +99,7 @@ extend Lexer {
     }
 
     private func TryRegisterLineOffset(): Unit {
-        if (IsCurrentCharLineTerminator() && pNext > lineOffsetsFromBase[lineOffsetsFromBase.size - 1]) {
+        if (pNext > lineOffsetsFromBase[lineOffsetsFromBase.size - 1]) {
             lineOffsetsFromBase.add(pNext)
         }
     }
@@ -334,10 +334,11 @@ extend Lexer {
             currentChar = Int64(first)
             if (first == b'\r' && getNextChar(1) == b'\n') {
                 pNext += 2
+                TryRegisterLineOffset()
             } else {
                 pNext++
+                if (first == b'\n') { TryRegisterLineOffset() }
             }
-            TryRegisterLineOffset()
             if (first >= BYTE_X_FLAG && success) {
                 lexDiagnose(diag, DiagKindRefactor.lex_illegal_UTF8_encoding_byte, GetPos(pCurrent), ToBinaryString(first))
                 success = false

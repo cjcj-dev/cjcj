@@ -2,19 +2,10 @@ package cjcj::lex
 
 import cjcj::basic.*
 import cjcj::utils.IsASCIIIdContinue
-import cjcj::utils.IsASCIIIdStart
 import cjcj::utils.IsCJXIDStart
 import cjcj::utils.IsXIDContinue
 import cjcj::utils.NFC
 import cjcj::utils.CJC_ASSERT
-
-private func isAsciiIdentifierStart(value: Int64): Bool {
-    return value >= 0 && value <= 127 && IsASCIIIdStart(UInt32(value))
-}
-
-private func isAsciiIdentifierContinue(value: Int64): Bool {
-    return value >= 0 && value <= 127 && IsASCIIIdContinue(UInt32(value))
-}
 
 internal func isCJXIDStart(value: Int64): Bool {
     return value >= 0 && value <= 0x10ffff && IsCJXIDStart(UInt32(value))
@@ -53,19 +44,17 @@ extend Lexer {
         return true
     }
 
-    private func ScanIdentifierContinue(pStart: Int64): ScannedToken {
+    private func ScanIdentifierContinue(pStart: Int64, begin: Position): ScannedToken {
         CJC_ASSERT(pCurrent == pStart)
         var kind = TokenKind.IDENTIFIER
         var nonAscii = bytes[pStart] >= 128
         while (pNext < bytes.size) {
-            let nextValue = Int64(getNextChar(0))
-            if (isAsciiIdentifierContinue(nextValue)) {
+            let nextValue = bytes[pNext]
+            if (nextValue < BYTE_X_FLAG) {
+                if (!IsASCIIIdContinue(UInt32(nextValue))) { break }
                 pCurrent = pNext
                 pNext++
                 continue
-            }
-            if (nextValue <= 127) {
-                break
             }
             nonAscii = true
             if (!TryConsumeIdentifierUTF8Char()) {
@@ -76,14 +65,13 @@ extend Lexer {
         let original = stream.slice(pStart, pNext)
         let value = if (nonAscii && kind == TokenKind.IDENTIFIER) { NFC(original) } else { original }
         let offset = if (!nonAscii || value == original) { pStart } else { -1 }
-        return ScannedToken(kind, value, GetPos(pStart), GetPos(pNext), offset: offset)
+        return ScannedToken(kind, value, begin, GetPos(pNext), offset: offset)
     }
 
     // Both ordinary and dollar-prefixed names have already passed the XID start check.
-    internal func ScanIdentifierOrKeyword(pStart: Int64): ScannedToken {
-        let checkKeyword = isAsciiIdentifierStart(currentChar)
-        var token = ScanIdentifierContinue(pStart)
-        if (checkKeyword && token.kind == TokenKind.IDENTIFIER) {
+    internal func ScanIdentifierOrKeyword(pStart: Int64, begin: Position): ScannedToken {
+        var token = ScanIdentifierContinue(pStart, begin)
+        if (bytes[pStart] < BYTE_X_FLAG && token.kind == TokenKind.IDENTIFIER) {
             token.kind = LookupKeyword(token.text)
         }
         return token
@@ -92,7 +80,7 @@ extend Lexer {
     private func ScanBackquotedIdentifierPart(): Option<ScannedToken> {
         ReadUTF8Char()
         if (!isCJXIDStart(currentChar)) { return None }
-        var res = ScanIdentifierContinue(pCurrent)
+        var res = ScanIdentifierContinue(pCurrent, GetPos(pCurrent))
         if (res.text == "_") {
             res.kind = TokenKind.WILDCARD
             lexDiagnose(diag, DiagKindRefactor.lex_expected_letter_after_underscore,

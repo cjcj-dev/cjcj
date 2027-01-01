@@ -18,6 +18,23 @@ private func sameByteAddress(left: Array<UInt8>, right: Array<UInt8>): Bool {
 @Test
 class TokenStreamTest {
     @TestCase
+    func cookedLookaheadSurvivesScratchReplacement(): Unit {
+        let input = StringBuilder()
+        for (_ in 0..100) { input.append("cafe\u{301} ") }
+        let lexer = Lexer(input.toString(), DiagnosticEngine(), SourceManager())
+        let ahead = lexer.LookAheadViews(2)
+        let first = ahead[0]
+        let second = ahead[1]
+        lexer.SetResetPoint()
+        for (_ in 0..100) { @Expect(lexer.NextView().Value(), "café") }
+        lexer.Reset()
+        @Expect(lexer.NextView().Value(), "café")
+        @Expect(lexer.NextView().Begin().column, 8)
+        @Expect(first.Value(), "café")
+        @Expect(second.Begin().column, 8)
+    }
+
+    @TestCase
     func spellingWithUnrepresentableExclusiveEndIsInterned(): Unit {
         let stream = TokenStream("", 1)
         let p = Position(1, 1, 1)

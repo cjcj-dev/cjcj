@@ -141,7 +141,7 @@ public class TokenStream {
     private var count: Int64 = 0
     private var cookedPoolBytes = Array<UInt8>()
     private var cookedEntries = Array<CookedStrSlot>()
-    private let cookedHeads = HashMap<Int64, UInt32>()
+    private var cookedHeads: ?HashMap<Int64, UInt32> = None
     private var cookedSize: Int64 = 0
     private var byteSize: Int64 = 0
     private var extSpans = Array<ExtTokenSpan>()
@@ -161,7 +161,11 @@ public class TokenStream {
     }
 
     func withInputPrefix(): TokenStream { TokenStream(source, fileID, borrowSource, this) }
-    func emptyScratch(): TokenStream { TokenStream(source, fileID, borrowSource, prefix) }
+    func emptyScratch(capacity: Int64): TokenStream {
+        let fresh = TokenStream(source, fileID, borrowSource, prefix)
+        if (capacity > 0) { fresh.tokens = Array<PackedToken>(capacity, repeat: PackedToken()) }
+        return fresh
+    }
 
     public prop size: Int64 { get() { prefixSize + count } }
 
@@ -181,8 +185,11 @@ public class TokenStream {
     }
 
     private func intern(value: String): UInt32 {
+        // Most scratch generations contain only literals and source slices.
+        if (cookedHeads.isNone()) { cookedHeads = HashMap<Int64, UInt32>() }
+        let heads = cookedHeads.getOrThrow()
         let hash = value.hashCode()
-        let head = cookedHeads.get(hash) ?? NO_INDEX
+        let head = heads.get(hash) ?? NO_INDEX
         var id = head
         while (id != NO_INDEX) {
             let slot = cookedEntries[Int64(id)]
@@ -202,7 +209,7 @@ public class TokenStream {
         if (cookedSize == cookedEntries.size) { cookedEntries = grow(cookedEntries, cookedSize + 1, slot) }
         cookedEntries[cookedSize] = slot
         id = UInt32(cookedSize)
-        cookedHeads[hash] = id
+        heads[hash] = id
         cookedSize++
         return id
     }
@@ -218,7 +225,7 @@ public class TokenStream {
             t.kind == TokenKind.PACKAGE_IDENTIFIER) && t.text.size > 2 && t.text[0] == b'`')) {
             row.flags |= RAW_TEXT
         }
-        if (t.text != TokenKindLiteral(t.kind)) {
+        if (t.text != TOKENS[Int64(row.kind)]) {
             if (t.sourceOffset >= 0 && t.sourceOffset <= Int64(UInt32.Max) - t.text.size) {
                 row.flags |= SOURCE_TEXT
                 row.beginOff = UInt32(t.sourceOffset)

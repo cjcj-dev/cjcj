@@ -129,6 +129,46 @@ private func expectTokenKindValues(pairs: Array<(TokenKind, String)>): Unit {
 @Test
 class LexerTest {
     @TestCase
+    func asciiRunsRespectStringBoundariesAndBytePositions(): Unit {
+        let prefix = #"plain \"text\" 雪"#
+        let expr = #"${name}"#
+        let content = prefix + expr + " tail"
+        let lexer = makeLexer("\t \"" + content + "\"\r\nlet café2")
+        let literal = lexer.Next()
+        @Expect(literal.Value(), content)
+        @Expect(literal.Begin().column, 3)
+        @Expect(literal.End().column, 5 + content.size)
+        let parts = lexer.GetStrParts(literal)
+        @Assert(parts.size, 3)
+        @Expect(parts[0].value, prefix)
+        @Expect(parts[1].strKind, StringPartKind.EXPR)
+        @Expect(parts[1].begin.column, 4 + prefix.size)
+        @Expect(parts[1].value, expr)
+        @Expect(parts[2].value, " tail")
+        @Expect(lexer.Next().Value(), "\r\n")
+        @Expect(lexer.Next().kind, TokenKind.LET)
+        let name = lexer.Next()
+        @Expect(name.Begin().line, 2)
+        @Expect(name.Begin().column, 5)
+        @Expect(name.Value(), "café2")
+        @Expect(name.End().column, 5 + "café2".size)
+    }
+
+    @TestCase
+    func asciiRunsStopAtMultilineQuotesAndUnicodeNames(): Unit {
+        let body = "abc\"def\"\"ghi\r\n雪"
+        let lexer = makeLexer("\"\"\"\r\n" + body + "\"\"\"\n" + "cafe\u{301} $value `if` ")
+        let literal = lexer.Next()
+        @Expect(literal.Value(), body)
+        @Expect(literal.End().line, 3)
+        @Expect(lexer.Next().kind, TokenKind.NL)
+        @Expect(lexer.Next().Value(), "café")
+        @Expect(lexer.Next().Value(), "$value")
+        @Expect(lexer.Next().Value(), "`if`")
+        @Expect(lexer.Next().kind, TokenKind.END)
+    }
+
+    @TestCase
     func IntegerTokens(): Unit {
         expectStrings(valuesByKind(SHARED_CODE, TokenKind.INTEGER_LITERAL), ["1", "40", "2", "3", "3"])
         scanToEnd(##"  00b

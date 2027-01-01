@@ -48,6 +48,8 @@ private func isMacroEscape(value: UInt8): Bool {
     return value == b'$' || value == b'@' || value == b'(' || value == b')' || value == b'[' || value == b']'
 }
 
+private const SCRATCH_ROW_LIMIT: Int64 = 32
+
 public class Lexer {
     internal let diag: DiagnosticEngine
     private let source: Source
@@ -308,11 +310,15 @@ public class Lexer {
     // A returned TokenView (including parser locals and saved ParserScopes)
     // keeps its old owner. Only lexer-owned IDs move into the new generation.
     private func reclaimScratch(force!: Bool = false): Unit {
-        if (enableCollectTokenStream || stream.size == inputEnd) { return }
+        if (enableCollectTokenStream) { return }
+        let rows = stream.size - inputEnd
+        if (rows == 0 || (!force && rows <= SCRATCH_ROW_LIMIT)) { return }
         let live = lookAheadCache.size + resetLookAheadCache.size + comments.size + collectTokens.size
-        if (!force && stream.size - inputEnd <= 32 + 2 * live) { return }
+        if (!force && rows <= SCRATCH_ROW_LIMIT + 2 * live) { return }
         let previous = stream
-        let fresh = previous.emptyScratch()
+        // Reclamation runs before the next scan, so a full generation holds
+        // one row beyond the limit. Avoid growing a 32-row array for that row.
+        let fresh = previous.emptyScratch(if (force) { 0 } else { SCRATCH_ROW_LIMIT + 1 })
         if (live == 0 && eofId.raw == UInt32.Max) {
             activeStream = fresh
             return
@@ -556,7 +562,11 @@ extend Lexer {
             let end = GetPos(pNext)
             return ScannedToken(TokenKind.END, "", end, end)
         }
-        while (getNextChar(0) == b' ' || getNextChar(0) == b'\t' || getNextChar(0) == b'\f') { pNext++ }
+        while (pNext < bytes.size) {
+            let ch = bytes[pNext]
+            if (ch != b' ' && ch != b'\t' && ch != b'\f') { break }
+            pNext++
+        }
         let pStart = pNext
         success = true
         ReadUTF8Char()
@@ -567,7 +577,7 @@ extend Lexer {
         if (currentChar == Int64(b'\n')) {
             return ScannedToken(TokenKind.NL, "\n", pos, pos + 1, offset: pStart)
         }
-        if (GetLineTerminatorLength(bytes, pCurrent) == WINDOWS_LINE_TERMINATOR_LENGTH) {
+        if (currentChar == Int64(b'\r') && pNext - pCurrent == 2) {
             return ScannedToken(TokenKind.NL, "\r\n", pos, pos + 1, offset: pStart)
         }
         if (IsCharOrString()) {
@@ -577,7 +587,7 @@ extend Lexer {
             return ScanStringOrJString(pStart, needStringParts: false, isJString: true)[0]
         }
         if (isCJXIDStart(currentChar)) {
-            return ScanIdentifierOrKeyword(pStart)
+            return ScanIdentifierOrKeyword(pStart, pos)
         }
         if (currentChar == Int64(b'`')) {
             return ScanBackquotedIdentifier(pStart)
