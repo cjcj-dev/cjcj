@@ -53,8 +53,9 @@ workflow checks it out. LLVM tracks its own `CangjieRuntimeLayout.h`.
 
 - Only Linux x64 Release extras fetch this repository. `release.yml` adds
   `javaInterop` and runs `--only stdx,java-interop`. `build-extras.mjs` checks
-  JDK 17, syncs the runtime header, sets up the single-output compiler shim
-  and invokes `java/build/build.py`. `ci.mjs` hashes the pin for these extras.
+  JDK 17, sets up the single-output compiler shim and a clang shim that includes
+  the SDK's `Cangjie.h` ahead of the vendored one, and invokes
+  `java/build/build.py`. `ci.mjs` hashes the pin for these extras.
 - `extras/components.mjs` defines the required modules, native libraries and
   loader JAR. `build-extras.mjs` and `setup.mjs` stage the outputs.
   `test-sdk.mjs` calls `sdk-checks/packages.mjs` (`verifyInstalledJava`)

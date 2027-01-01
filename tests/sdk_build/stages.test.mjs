@@ -20,7 +20,7 @@ import {
   installCompilerBinaries, requireCjpmCliOverrides, startStage,
 } from '../../build/build-compiler.mjs';
 import {stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
-import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
+import {stageWindowsOpenSslPrefix,prepareJavaInteropClangShim} from '../../build/build-extras.mjs';
 import {CROSS_STD_UPLOAD_SLOTS,computeReleasePlan} from '../../build/release-plan.mjs';
 import {downloadOverlays} from '../../build/ci/artifacts.mjs';
 import {elfHeader,fixtureNativeTools,versionNeeds} from './fixtures/elf.mjs';
@@ -4063,18 +4063,21 @@ test('buildUnixCompilerOverrideLinkOption injects linker-time rpath without patc
   }
 });
 
-test('syncJavaInteropRuntimeHeader updates vendored Cangjie.h and fails closed when missing',t=>{
-  const dir=fixture(t),sdk=path.join(dir,'sdk'),interop=path.join(dir,'javaInterop');
-  put(path.join(sdk,'runtime/include/Cangjie.h'),'/* current runtime ABI */\n');
-  put(path.join(interop,'java/src/interoplib/Cangjie.h'),'/* stale vendored ABI */\n');
-  syncJavaInteropRuntimeHeader(sdk,interop);
-  assert.equal(fs.readFileSync(path.join(interop,'java/src/interoplib/Cangjie.h'),'utf8'),'/* current runtime ABI */\n');
-
-  fs.unlinkSync(path.join(sdk,'runtime/include/Cangjie.h'));
-  assert.throws(()=>syncJavaInteropRuntimeHeader(sdk,interop),/missing SDK runtime header/);
-  put(path.join(sdk,'runtime/include/Cangjie.h'),'/* current */\n');
-  fs.unlinkSync(path.join(interop,'java/src/interoplib/Cangjie.h'));
-  assert.throws(()=>syncJavaInteropRuntimeHeader(sdk,interop),/missing javaInterop vendored header/);
+test('Java interop compiles against the SDK runtime header and keeps the vendored one',linux,t=>{
+  const dir=fixture(t),sdk=path.join(dir,"it's sdk"),work=path.join(dir,'work'),bin=path.join(dir,'clang bin');
+  const header=path.join(sdk,'runtime/include/Cangjie.h'),shimDir=path.join(work,'java-cjc-bin');
+  const search=[shimDir,path.join(dir,'none'),bin].join(':');
+  assert.throws(()=>prepareJavaInteropClangShim(sdk,work,search),/missing SDK runtime header/);
+  put(header,'/* current runtime ABI */\n');
+  assert.throws(()=>prepareJavaInteropClangShim(sdk,work,search),/Java interop needs clang on PATH/);
+  put(path.join(bin,'clang'),'#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n',0o755);
+  for(let pass=0;pass<2;pass++){
+    prepareJavaInteropClangShim(sdk,work,search);
+    const shim=spawnSync(path.join(shimDir,'clang'),['-c','c_core.c'],{encoding:'utf8'});
+    assert.equal(shim.status,0,shim.stderr);
+    assert.deepEqual(shim.stdout.trimEnd().split('\n'),[path.join(bin,'clang'),'-include',header,'-c','c_core.c']);
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(repo,'build/build-extras.mjs'),'utf8'),/interoplib/);
 });
 
 test('installCompilerBinaries isolates stage1 under cjc-stage1 and cleans it in stage2/stage3',linux,t=>{
