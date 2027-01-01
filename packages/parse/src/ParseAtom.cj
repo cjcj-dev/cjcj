@@ -2,13 +2,17 @@ package cjcj::parse
 
 import std.collection.*
 import cjcj::ast.{VisitAction, Walker}
-import cjcj::basic.{SplitLines, StringConvertor}
+import cjcj::basic.StringConvertor
 
 extend Parser {
     func SeeingLiteral(): Bool {
-        return SeeingAny([TokenKind.INTEGER_LITERAL, TokenKind.RUNE_BYTE_LITERAL, TokenKind.BOOL_LITERAL,
-            TokenKind.STRING_LITERAL, TokenKind.JSTRING_LITERAL, TokenKind.MULTILINE_STRING,
-            TokenKind.MULTILINE_RAW_STRING, TokenKind.RUNE_LITERAL, TokenKind.FLOAT_LITERAL, TokenKind.UNIT_LITERAL])
+        return match (PeekView().kind) {
+            case TokenKind.INTEGER_LITERAL | TokenKind.RUNE_BYTE_LITERAL | TokenKind.BOOL_LITERAL |
+                TokenKind.STRING_LITERAL | TokenKind.JSTRING_LITERAL | TokenKind.MULTILINE_STRING |
+                TokenKind.MULTILINE_RAW_STRING | TokenKind.RUNE_LITERAL | TokenKind.FLOAT_LITERAL |
+                TokenKind.UNIT_LITERAL => true
+            case _ => false
+        }
     }
 
     func ParseAtom(): Expr {
@@ -252,13 +256,13 @@ extend Parser {
             ret.end = part.begin
             ret.dollarPos = part.begin
             ret.rawString = part.value
-            let lines = SplitLines(part.value)
-            ret.end.line += lines.size - 1
-            if (lines.size == 1) {
-                ret.end.column += part.value.size
-            } else {
-                ret.end.column = lines[lines.size - 1].size + 1
+            var lineStart: Int64 = 0
+            for (i in 0..part.value.size where part.value[i] == b'\n') {
+                ret.end.line++
+                lineStart = i + 1
             }
+            if (lineStart > 0) { ret.end.column = 1 }
+            ret.end.column += part.value.size - lineStart
             let currentLookahead = lookView
             let currentLastToken = lastView
             let currentLastNoneNLToken = lastNonNLView
@@ -269,25 +273,21 @@ extend Parser {
             if (enableEH) {
                 lexer.SetEHEnabled(true)
             }
-            ret.block = ParseBlock(ScopeKind.FUNC_BODY)
-            if ((let None <- ret.block) || ret.block.getOrThrow().body.isEmpty() || PeekView().kind != TokenKind.END) {
-                lexer = currentLexer
-                newlineSkipped = hasSkippedNewline
-                lastNonNLView = currentLastNoneNLToken
-                lastView = currentLastToken
-                lookView = currentLookahead
+            let block = ParseBlock(ScopeKind.FUNC_BODY)
+            ret.block = block
+            let invalid = block.body.isEmpty() || PeekView().kind != TokenKind.END
+            lexer = currentLexer
+            newlineSkipped = hasSkippedNewline
+            lastNonNLView = currentLastNoneNLToken
+            lastView = currentLastToken
+            lookView = currentLookahead
+            if (invalid) {
                 ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_empty_string_interpolation,
                     MakeRange(part.begin, ret.end)
                 ).Emit()
                 return InvalidExpr(part.begin)
             }
-            lexer = currentLexer
-            newlineSkipped = hasSkippedNewline
-            lastNonNLView = currentLastNoneNLToken
-            lastView = currentLastToken
-            lookView = currentLookahead
-            let block = ret.block.getOrThrow()
             Walker(block, visitPre: { node: Node =>
                 if (node != block) {
                     node.EnableAttr(Attribute.IS_CLONED_SOURCE_CODE)

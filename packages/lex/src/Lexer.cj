@@ -33,7 +33,7 @@ public struct LexerConfig {
 
 // Offsets into this lexer-owned buffer are copied out when a spelling escapes.
 private func inputSpellings(tokens: Array<Token>): String {
-    let text = StringBuilder()
+    let text = StringBuilder(tokens.size)
     for (token in tokens) {
         let value = token.Value()
         if (value != TokenKindLiteral(token.kind)) {
@@ -232,24 +232,37 @@ public class Lexer {
 
     public func LookAheadViewsSkipNL(num: Int64): TokenWindow {
         reclaimScratch()
+        if (num == 1) {
+            let (index, _) = nextNonNewline(0)
+            return TokenWindow(stream, lookAheadCache[index])
+        }
         let result = ArrayList<TokenId>()
         var i: Int64 = 0
         while (result.size < num) {
-            let cached = i < lookAheadCache.size
-            let id = if (cached) { lookAheadCache[i] } else { Scan() }
-            let kind = stream.kindOf(id)
-            if (kind != TokenKind.COMMENT) {
-                if (!cached) { lookAheadCache.add(id) }
-                if (kind != TokenKind.NL) { result.add(id) }
-            }
-            if (!cached && kind == TokenKind.END) { break }
-            if (cached || kind != TokenKind.COMMENT) { i++ }
+            let (index, scannedEnd) = nextNonNewline(i)
+            result.add(lookAheadCache[index])
+            if (scannedEnd) { break }
+            i = index + 1
         }
         return TokenWindow(stream, result)
     }
 
+    private func nextNonNewline(start: Int64): (Int64, Bool) {
+        for (i in start..lookAheadCache.size) {
+            let kind = stream.kindOf(lookAheadCache[i])
+            if (kind != TokenKind.COMMENT && kind != TokenKind.NL) { return (i, false) }
+        }
+        var kind = TokenKind.SENTINEL
+        do {
+            let id = Scan()
+            kind = stream.kindOf(id)
+            if (kind != TokenKind.COMMENT) { lookAheadCache.add(id) }
+        } while (kind == TokenKind.COMMENT || kind == TokenKind.NL)
+        return (lookAheadCache.size - 1, kind == TokenKind.END)
+    }
+
     public func GetComments(): Array<Token> {
-        let ret = TokenWindow(stream, comments).materialize().toArray()
+        let ret = Array<Token>(comments.size, { i => stream.view(comments[i]).materialize() })
         comments.clear()
         reclaimScratch()
         return ret

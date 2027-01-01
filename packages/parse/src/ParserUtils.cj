@@ -422,18 +422,13 @@ extend Parser {
     }
 
     func SeeingKeywordWithDecl(): Bool {
-        let tokenKinds: Array<TokenKind> = [TokenKind.STRUCT, TokenKind.ENUM, TokenKind.PACKAGE,
-            TokenKind.IMPORT, TokenKind.CLASS, TokenKind.INTERFACE, TokenKind.FUNC, TokenKind.MACRO,
-            TokenKind.TYPE, TokenKind.LET, TokenKind.VAR, TokenKind.EXTEND, TokenKind.MAIN]
-        if (SeeingContextualKeyword()) {
-            let ahead = lexer.LookAheadViewsSkipNL(1)
-            for (kind in tokenKinds) {
-                if (ahead[0].kind == kind) {
-                    return true
-                }
-            }
+        if (!SeeingContextualKeyword()) { return false }
+        return match (lexer.LookAheadViewsSkipNL(1)[0].kind) {
+            case TokenKind.STRUCT | TokenKind.ENUM | TokenKind.PACKAGE | TokenKind.IMPORT |
+                TokenKind.CLASS | TokenKind.INTERFACE | TokenKind.FUNC | TokenKind.MACRO |
+                TokenKind.TYPE | TokenKind.LET | TokenKind.VAR | TokenKind.EXTEND | TokenKind.MAIN => true
+            case _ => false
         }
-        return false
     }
 
     func SeeingSoftKeyword(): Bool {
@@ -441,39 +436,16 @@ extend Parser {
     }
 
     func SeeingExpr(): Bool {
-        let exprFirstTokens: Array<TokenKind> = [
-            TokenKind.SUB,
-            TokenKind.NOT,
-            TokenKind.IF,
-            TokenKind.MATCH,
-            TokenKind.QUOTE,
-            TokenKind.TRY,
-            TokenKind.THROW,
-            TokenKind.PERFORM,
-            TokenKind.RESUME,
-            TokenKind.RETURN,
-            TokenKind.CONTINUE,
-            TokenKind.BREAK,
-            TokenKind.FOR,
-            TokenKind.WHILE,
-            TokenKind.DO,
-            TokenKind.SPAWN,
-            TokenKind.SYNCHRONIZED,
-            TokenKind.LPAREN,
-            TokenKind.LCURL,
-            TokenKind.LSQUARE,
-            TokenKind.THIS,
-            TokenKind.SUPER,
-            TokenKind.IDENTIFIER,
-            TokenKind.UNSAFE,
-            TokenKind.WILDCARD,
-            TokenKind.VARRAY,
-        ]
-        if (SeeingAny(exprFirstTokens)) {
-            return true
+        return match (PeekView().kind) {
+            case TokenKind.SUB | TokenKind.NOT | TokenKind.IF | TokenKind.MATCH | TokenKind.QUOTE |
+                TokenKind.TRY | TokenKind.THROW | TokenKind.PERFORM | TokenKind.RESUME | TokenKind.RETURN |
+                TokenKind.CONTINUE | TokenKind.BREAK | TokenKind.FOR | TokenKind.WHILE | TokenKind.DO |
+                TokenKind.SPAWN | TokenKind.SYNCHRONIZED | TokenKind.LPAREN | TokenKind.LCURL | TokenKind.LSQUARE |
+                TokenKind.THIS | TokenKind.SUPER | TokenKind.IDENTIFIER | TokenKind.UNSAFE | TokenKind.WILDCARD |
+                TokenKind.VARRAY => true
+            case _ => SeeingLiteral() || SeeingPrimitiveTypeAndLParen() || SeeingPrimitiveTypeAndDot() ||
+                SeeingMacroCall() || SeeingBuiltinAnnotation() || SeeingSoftKeyword()
         }
-        return SeeingLiteral() || SeeingPrimitiveTypeAndLParen() || SeeingPrimitiveTypeAndDot() ||
-            SeeingMacroCall() || SeeingBuiltinAnnotation() || SeeingSoftKeyword()
     }
 
     func SkipBackarrow(): Bool {
@@ -549,15 +521,7 @@ extend Parser {
             return false
         }
         let ahead = lexer.LookAheadViewsSkipNL(1)
-        if (ahead.isEmpty()) {
-            return false
-        }
-        for (kind in tokenKinds) {
-            if (ahead[0].kind == kind) {
-                return true
-            }
-        }
-        return false
+        return !ahead.isEmpty() && tokenKinds.contains(ahead[0].kind)
     }
 
     func SeeingPrimaryIdentifer(): Bool {

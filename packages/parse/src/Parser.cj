@@ -368,30 +368,12 @@ public class Parser {
         return token
     }
 
-    func ParseDiagnoseRefactor(
-        kind: BasicDiagKindRefactor,
-        node: Node,
-        pos: Position,
-        arguments!: Array<String> = Array<String>()
-    ): BasicDiagnosticBuilder {
-        return DiagnoseInMacroContext(kind, node.curMacroCall, pos, arguments)
-    }
-
     private func DiagnoseInMacroContext(kind: BasicDiagKindRefactor, context: Option<Node>,
         pos: Position, arguments: Array<String>): BasicDiagnosticBuilder {
         if (let Some(macroCall) <- context && let Some(invocation) <- macroCall.GetConstInvocation()) {
             return diag.DiagnoseRefactor(kind, invocation.macroCallDiagInfo, pos, formatArgs: arguments)
         }
         return diag.DiagnoseRefactor(kind, pos, arguments: arguments)
-    }
-
-    func ParseDiagnoseRefactor(
-        kind: BasicDiagKindRefactor,
-        node: Node,
-        range: BasicRange,
-        arguments!: Array<String> = Array<String>()
-    ): BasicDiagnosticBuilder {
-        return DiagnoseInMacroContext(kind, node.curMacroCall, range, arguments)
     }
 
     private func DiagnoseInMacroContext(kind: BasicDiagKindRefactor, context: Option<Node>,

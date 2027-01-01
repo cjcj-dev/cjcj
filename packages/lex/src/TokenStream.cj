@@ -186,8 +186,8 @@ public class TokenStream {
 
     private func intern(value: String): UInt32 {
         // Most scratch generations contain only literals and source slices.
-        if (cookedHeads.isNone()) { cookedHeads = HashMap<Int64, UInt32>() }
-        let heads = cookedHeads.getOrThrow()
+        let heads = cookedHeads ?? HashMap<Int64, UInt32>()
+        if (cookedHeads.isNone()) { cookedHeads = heads }
         let hash = value.hashCode()
         let head = heads.get(hash) ?? NO_INDEX
         var id = head
@@ -366,14 +366,26 @@ public struct TokenView {
 
 public struct TokenWindow {
     private let stream: TokenStream
-    private let ids: ArrayList<TokenId>
+    private let ids: Option<ArrayList<TokenId>>
+    private let single: TokenId
     init(stream: TokenStream, ids: ArrayList<TokenId>) {
         this.stream = stream
         this.ids = ids
+        single = TokenId()
     }
-    public prop size: Int64 { get() { ids.size } }
-    public func isEmpty(): Bool { ids.isEmpty() }
-    public operator func [](index: Int64): TokenView { stream.view(ids[index]) }
+    // A one-token snapshot must survive consumption of the lookahead cache.
+    init(stream: TokenStream, id: TokenId) {
+        this.stream = stream
+        ids = None
+        single = id
+    }
+    public prop size: Int64 { get() { if (let Some(list) <- ids) { list.size } else { 1 } } }
+    public func isEmpty(): Bool { size == 0 }
+    public operator func [](index: Int64): TokenView {
+        if (let Some(list) <- ids) { return stream.view(list[index]) }
+        if (index != 0) { throw IndexOutOfBoundsException() }
+        return stream.view(single)
+    }
     func materialize(): ArrayList<Token> {
         let result = ArrayList<Token>(size)
         for (index in 0..size) { result.add(this[index].materialize()) }
