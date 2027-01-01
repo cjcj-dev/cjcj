@@ -523,7 +523,7 @@ jobs:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
         STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim)
@@ -674,7 +674,7 @@ jobs:
         STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
         TOOLS_SHA: ${{ steps.pin_hash.outputs.tools_sha }}
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         final_std_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths modules,lib,runtime/lib)
         frontend_cjo_hash=$(node build/setup.mjs tree-hash --dir ../host-sdk --paths share/cjcj/cjo,share/cjcj/runtime_shim,third_party/llvm/lib/libcjcj-llvm-passes.a)
@@ -946,7 +946,7 @@ jobs:
         EXTRAS_SHA: ${{ steps.pin_hash.outputs.extras }}
         STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
@@ -1108,7 +1108,7 @@ jobs:
         STDX_SHA: ${{ steps.pin_hash.outputs.stdx_sha }}
         TOOLS_SHA: ${{ steps.pin_hash.outputs.tools_sha }}
         # build-extras.mjs with every module it imports (guarded by cache_key_inputs.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs', 'build/package-sdk.mjs') }}
       run: |
         # Key on the fresh SDK's content, not the commit: the overlay depends only on
         # the final std and the frontend cjo/runtime shim it was compiled against.
@@ -1346,9 +1346,9 @@ jobs:
     - name: Compute cross-std artifact cache key
       id: cross_cache_key
       env:
-        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/compiler/cross-ast.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/darwin-cross.mjs', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
+        CROSS_STD_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/build-stdlib.mjs', 'build/compiler/cross-ast.mjs', 'build/ci.mjs', 'build/ci/caches.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/setup.mjs', 'build/wasip2/**', 'build/wasip3/**') }}
         # Only the wasm32 archives carry a stdx; the key ignores this hash for every other target.
-        STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
+        STDX_RECIPE: ${{ hashFiles('build/build-extras.mjs', 'build/extras/**', 'build/common.mjs', 'build/compiler/link-options.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/package/layout.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |-
         compiler_tree=$(git rev-parse HEAD:packages)
         node build/ci.mjs cross-std-cache-key \

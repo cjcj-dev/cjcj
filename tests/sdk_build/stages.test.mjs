@@ -53,7 +53,7 @@ test('Wasm component tools are pinned for every SDK host', () => {
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
-  assert.equal(Object.keys(pins.repos).length,10);
+  assert.equal(Object.keys(pins.repos).length,11);
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
@@ -3734,6 +3734,18 @@ function seedMingw(root,tag,objects=WINDOWS_CRT_OBJECTS){
   for(const crt of objects)put(path.join(root,'third_party/mingw/lib',crt),tag+':'+crt);
   put(path.join(root,'third_party/mingw/bin/mingw-tool.exe'),tag+':tool');
 }
+
+test('native stages retain the seed package manager for subsequent SDK builds',t=>{
+  const {parent,host,native,std,out,p}=startStageFixture(t,'linux-x64');
+  for(const file of ['tools/bin/cjpm','tools/config/cangjie-repo.toml']){
+    put(path.join(parent,file),'seed');
+    put(path.join(host,file),'old host');
+  }
+  startStage(parent,host,native,std,out,p);
+  for(const file of ['tools/bin/cjpm','tools/config/cangjie-repo.toml'])
+    assert.equal(fs.readFileSync(path.join(out,file),'utf8'),'seed');
+  assert.equal(fs.existsSync(path.join(out,'tools/bin/LSPServer')),false);
+});
 
 test('startStage takes cjdb libraries from the native compiler without importing its runtime',t=>{
   for(const platform of ['linux-x64','linux-aarch64','darwin-x64','darwin-arm64','windows-x64']){

@@ -106,6 +106,12 @@ export function partitionStdlibTargets(packages, count, index) {
   return buckets[index - 1].targets;
 }
 
+function parseShard(shard) {
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
+  if (!match) throw Error('invalid --package-shard ' + shard);
+  return [Number(match[2]), Number(match[1])];
+}
+
 function stdlibNinjaTargets(build) {
   // CMake emits relative and absolute aliases for these custom commands.
   // Use the declared output files so Ninja also builds their exact dependencies.
@@ -135,11 +141,10 @@ function packageOutputs(target, tuple) {
  * then compile this shard's share. `buildPy` runs `build.py build` with the caller's arguments.
  */
 export function runStdlibPackageShard({ buildPy, build, tuple, shard, out }) {
-  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
-  if (!match) throw Error('invalid --package-shard ' + shard);
+  const [count, index] = parseShard(shard);
   buildPy('--configure-only');
   const packages = stdlibNinjaTargets(build).filter(target => packageOutputs(target, tuple).length);
-  const targets = partitionStdlibTargets(packages, Number(match[2]), Number(match[1]));
+  const targets = partitionStdlibTargets(packages, count, index);
   buildPy('--packages', [...new Set(targets.map(packageStem))].join(','));
   copyPackageOutputs(build, targets, tuple, out);
 }

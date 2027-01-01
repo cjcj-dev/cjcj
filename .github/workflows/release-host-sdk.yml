@@ -108,7 +108,7 @@ jobs:
         RUNTIME_RECIPE: ${{ hashFiles('build/build-runtime.mjs', 'build/lib/**') }}
         STDLIB_SHA: ${{ steps.std_pins.outputs.stdlib }}
         # Exactly build-stdlib.mjs and its transitive local imports (guarded by release_plan.test.mjs).
-        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/cross-ast.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
+        RECIPE: ${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/budget.mjs', 'build/lib/cjpm.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/environment.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/compiler/cross-ast.mjs', 'build/compiler/windows.mjs', 'build/compiler/link-options.mjs', 'build/wasip2/layout.mjs', 'build/wasip3/layout.mjs') }}
       run: |
         runtime_sha=${RUNTIME_REFS#*.}
         echo "key=final-std-v5-$PLATFORM-$COMPILER_TREE-$runtime_sha-$STDLIB_SHA-$RECIPE-$RUNTIME_RECIPE" >> "$GITHUB_OUTPUT"
@@ -318,7 +318,7 @@ jobs:
     - name: Check whether the compiler SDK ships a current cjpm
       id: sdk_cjpm
       # Packaged SDKs (release seed, Release run, ci-sdk) carry cjpm and the legal files that
-      # build-compiler.mjs takes from --host-sdk; stage2.tar does not. The pinned official cjpm
+      # build-compiler.mjs takes from --host-sdk. Older stage2 archives may omit cjpm. The pinned official cjpm
       # lacks the CLI overrides (see cjpmSupportsCliOverrides), so they mark the newer cjcj-tools one.
       run: |
         sdk=$(cd ../stage2 && pwd)
@@ -332,7 +332,7 @@ jobs:
       if: inputs.platform == 'windows-x64' && runner.os == 'Linux' && steps.sdk_cjpm.outputs.usable != 'true'
       run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - name: Install Linux cjpm host SDK for the Darwin cross-build
-      # Only stage 3 runs the Linux cjpm; the stdlib shards do not need this SDK.
+      # Stage 3 needs a Linux host SDK if the compiler SDK lacks a usable cjpm.
       if: startsWith(inputs.platform, 'darwin-') && steps.sdk_cjpm.outputs.usable != 'true'
       run: node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - *native_seed
