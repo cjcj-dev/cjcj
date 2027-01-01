@@ -594,27 +594,57 @@ PHINode *synthesizeBasePhi(PHINode &P, RootLiveness &L, const DominatorTree &DT)
   return Base;
 }
 
+// A merge holds the object its incoming address had when the merge ran. In a
+// loop, a base computed after that may already be the one of the next iteration.
+// Both belong to the same iteration if the base dominates every merge the address
+// passes on its way to the root, because each merge dominates its use.
+using MergeUses = SmallDenseMap<Value *, SmallVector<Instruction *, 2>, 8>;
+bool sameIteration(const DominatorTree &DT, Value *Base, Instruction *Merge,
+                   const MergeUses &Uses) {
+  auto *Def = dyn_cast<Instruction>(Base);
+  if (!Def)
+    return true;
+  SmallPtrSet<Instruction *, 8> Seen{Merge};
+  SmallVector<Instruction *, 8> Work{Merge};
+  while (!Work.empty()) {
+    Instruction *M = Work.pop_back_val();
+    if (!DT.dominates(Def, M))
+      return false;
+    if (auto It = Uses.find(M); It != Uses.end())
+      for (Instruction *Use : It->second)
+        if (Seen.insert(Use).second)
+          Work.push_back(Use);
+  }
+  return true;
+}
+
 // Stage dominating object starts without changing Pub: if a later arm needs
 // a parallel base PHI, it covers the entire merge, including the earlier arms.
+// Without At, only accept bases that are already published.
 bool leavesCovered(Value *R, const BitVector &Pub, const RootLiveness &L,
-                   const DominatorTree *DT, const Instruction *At,
+                   const DominatorTree &DT, const Instruction *At,
                    SmallVectorImpl<unsigned> &Pending) {
-  SmallPtrSet<Value *, 16> Seen;
-  SmallVector<Value *, 16> Work;
+  using Incoming = std::pair<Value *, Instruction *>;
+  SmallPtrSet<Value *, 16> Merges;
+  SmallDenseSet<Incoming, 16> Seen;
+  SmallVector<Incoming, 16> Work;
+  SmallVector<Incoming, 4> Bases;
+  MergeUses Uses;
   auto Push = [&](Value *M) {
+    if (!Merges.insert(M).second)
+      return;
     if (auto *P = dyn_cast<PHINode>(M))
       for (Value *V : P->incoming_values())
-        Work.push_back(V);
+        Work.push_back({V, P});
     else if (auto *S = dyn_cast<SelectInst>(M)) {
-      Work.push_back(S->getTrueValue());
-      Work.push_back(S->getFalseValue());
+      Work.push_back({S->getTrueValue(), S});
+      Work.push_back({S->getFalseValue(), S});
     }
   };
-  Seen.insert(R);
   Push(R);
   while (!Work.empty()) {
-    Value *V = Work.pop_back_val();
-    if (!Seen.insert(V).second)
+    auto [V, Merge] = Work.pop_back_val();
+    if (!Seen.insert({V, Merge}).second)
       continue;
     bool Suspicious = false;
     Value *Cur = V;
@@ -637,22 +667,26 @@ bool leavesCovered(Value *R, const BitVector &Pub, const RootLiveness &L,
       if (Id == ~0u)
         return false;
       if (!published(Pub, Id)) {
-        if (!DT || !objectStart(Cur) || !dominatesSite(*DT, Cur, At))
+        if (!At || !objectStart(Cur) || !dominatesSite(DT, Cur, At))
           return false;
         Pending.push_back(Id);
       }
+      if (objectStart(Cur))
+        Bases.push_back({Cur, Merge});
     }
-    if (Seen.insert(Cur).second || Cur == V)
-      Push(Cur);
+    Uses[Cur].push_back(Merge);
+    Push(Cur);
   }
-  return true;
+  return all_of(Bases, [&](const Incoming &B) {
+    return sameIteration(DT, B.first, B.second, Uses);
+  });
 }
 
 // Whether the object of every address the published PHI/select R can hold is
 // published at the site too: through a base PHI next to R, or leaf by leaf.
-// With DT, publish missing bases. Without DT this is a read-only check.
+// With At, publish missing bases. Without At this is a read-only check.
 bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
-                         const DominatorTree *DT = nullptr,
+                         const DominatorTree &DT,
                          const Instruction *At = nullptr) {
   auto *P = dyn_cast<PHINode>(R);
   if (P && findBasePhi(*P, L, &Pub))
@@ -663,13 +697,13 @@ bool mergedLeavesCovered(Value *R, BitVector &Pub, RootLiveness &L,
       Pub.set(Id);
     return true;
   }
-  if (!DT || !P || !managed(P->getType()))
+  if (!At || !P || !managed(P->getType()))
     return false;
   // Loop rotation can leave multiple field PHIs for the same object. Reuse
   // its edge-matched PHI even if a different field needed it at another site.
   PHINode *Base = findBasePhi(*P, L, nullptr);
   if (!Base)
-    Base = synthesizeBasePhi(*P, L, *DT);
+    Base = synthesizeBasePhi(*P, L, DT);
   if (!Base)
     return false;
   unsigned Id = L.indexOf(Base);
@@ -833,14 +867,12 @@ bool emitFrame(Function &F, Constant *RootTop) {
 
   // I-INB: publish the dominating object-start base of each merged derived
   // reference that is published at a site but whose base is not.
-  {
-    DominatorTree DT(F);
-    for (Site &S : Sites) {
-      for (unsigned Id : S.Pub.set_bits()) {
-        Value *V = L.Values[Id];
-        if (isa<PHINode>(V) || isa<SelectInst>(V))
-          (void)mergedLeavesCovered(V, S.Pub, L, &DT, S.Call);
-      }
+  DominatorTree DT(F);
+  for (Site &S : Sites) {
+    for (unsigned Id : S.Pub.set_bits()) {
+      Value *V = L.Values[Id];
+      if (isa<PHINode>(V) || isa<SelectInst>(V))
+        (void)mergedLeavesCovered(V, S.Pub, L, DT, S.Call);
     }
   }
 
@@ -860,7 +892,7 @@ bool emitFrame(Function &F, Constant *RootTop) {
         It = Leaves.try_emplace(V, std::move(Out)).first;
       }
       if ((isa<PHINode>(V) || isa<SelectInst>(V)) &&
-          !mergedLeavesCovered(V, S.Pub, L)) {
+          !mergedLeavesCovered(V, S.Pub, L, DT)) {
         unsupportedRoot(F, *S.Call,
                         Twine("merged derived reference ") + V->getName() +
                             " has a non-inbounds or inttoptr incoming whose "
