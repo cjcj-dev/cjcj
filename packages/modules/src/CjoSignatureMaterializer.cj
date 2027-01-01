@@ -812,10 +812,31 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    private func CreateFlatImportSpec(reader: CjoFlatBuffer, importTable: Int64, targetFile: File): ImportSpec {
+    // Cycle checking must not publish symbols or require a library's private dependencies.
+    func ReadExplicitImports(): ArrayList<String> {
+        let result = ArrayList<String>()
+        let reader = CjoFlatBuffer(data ?? [])
+        if (!reader.VerifyPackageBuffer() || reader.StringField(reader.RootTable(), 8) != packageName ||
+            !CheckCjoVersion(reader, diagnose: false)) { return result }
+        let files = reader.VectorField(reader.RootTable(), 16)
+        if (files < 0) { return result }
+        for (i in 0..reader.VectorLength(files)) {
+            let table = reader.VectorOffsetElement(files, i)
+            if (table < 0) { continue }
+            let specs = reader.VectorField(table, 4)
+            if (specs < 0) { continue }
+            for (j in 0..reader.VectorLength(specs)) {
+                let spec = reader.VectorOffsetElement(specs, j)
+                if (spec < 0 || reader.U8Field(spec, 22, 0u8) != 0u8) { continue }
+                let content = ReadFlatImportContent(reader, spec).content
+                result.add(if (content.isDecl) { content.GetPrefixPath() } else { content.GetImportedPackageName() })
+            }
+        }
+        return result
+    }
+
+    private func ReadFlatImportContent(reader: CjoFlatBuffer, importTable: Int64): ImportSpec {
         let importSpec = ImportSpec()
-        importSpec.begin = LoadFlatPosition(reader, reader.TableField(importTable, 4))
-        importSpec.end = LoadFlatPosition(reader, reader.TableField(importTable, 6))
         let identifier = reader.StringField(importTable, 10)
         let aliasName = reader.StringField(importTable, 12)
         if (!aliasName.isEmpty()) {
@@ -841,6 +862,13 @@ extend CjoSignatureMaterializer {
         importSpec.content.aliasName = Identifier(aliasName, DEFAULT_POSITION, DEFAULT_POSITION)
         importSpec.content.isDecl = reader.U8Field(importTable, 16, 0u8) != 0u8
         importSpec.content.hasDoubleColon = reader.U8Field(importTable, 18, 0u8) != 0u8
+        return importSpec
+    }
+
+    private func CreateFlatImportSpec(reader: CjoFlatBuffer, importTable: Int64, targetFile: File): ImportSpec {
+        let importSpec = ReadFlatImportContent(reader, importTable)
+        importSpec.begin = LoadFlatPosition(reader, reader.TableField(importTable, 4))
+        importSpec.end = LoadFlatPosition(reader, reader.TableField(importTable, 6))
         importSpec.withImplicitExport = reader.U8Field(importTable, 20, 1u8) != 0u8
         // VerifyPackageBuffer checked a present slot; absent old fields read false.
         if (reader.U8Field(importTable, 22, 0u8) != 0u8) {

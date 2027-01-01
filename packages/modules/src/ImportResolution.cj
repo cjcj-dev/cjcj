@@ -77,7 +77,7 @@ extend ImportManager {
             }
         }
         ClearPrefetchedCjoBytes()
-        if (!success) { return false }
+        if (!success || !CheckExplicitImportCycles(packages)) { return false }
         LoadPackageDeclsOnDemand(packages)
         for (pkg2 in packages) {
             AddPackageDeclMap(pkg2.fullPackageName)
@@ -313,6 +313,61 @@ extend ImportManager {
             typeManager: typeManager.NewWriterTypes(),
             exportContent: true, exportForIncr: true, exportFuncBody: true,
             compileCjd: globalOptions.compileCjd)
+    }
+
+    private func ExplicitImports(name: String): ArrayList<String> {
+        let result = ArrayList<String>()
+        if (let Some(pkg) <- GetPackage(name)) {
+            for (file in pkg.files) {
+                for (spec in file.imports) {
+                    if (spec.IsImportMulti() || spec.TestAttr(Attribute.IMPLICIT_ADD)) { continue }
+                    let content = spec.content
+                    result.add(if (!pkg.TestAttr(Attribute.IMPORTED)) { GetPackageNameByImport(spec) }
+                        else if (content.isDecl) { content.GetPrefixPath() } else { content.GetImportedPackageName() })
+                }
+            }
+        } else {
+            let path = FindCjoPath(name)
+            if (!path.isEmpty() && (let Some(loader) <- ReadCjo(name, path, printErr: false))) {
+                return loader.ReadExplicitImports()
+            }
+        }
+        return result
+    }
+
+    private func CheckExplicitImportCycles(packages: ArrayList<Package>): Bool {
+        let visited = HashSet<String>()
+        let active = HashMap<String, Int64>()
+        let path = ArrayList<String>()
+        let stack = ArrayList<Iterator<String>>()
+        let enter = { name: String =>
+            active[name] = path.size
+            path.add(name)
+            stack.add(ExplicitImports(name).iterator())
+        }
+        for (pkg in packages) {
+            if (pkg.TestAttr(Attribute.IMPORTED) || !visited.add(pkg.fullPackageName)) { continue }
+            enter(pkg.fullPackageName)
+            while (!stack.isEmpty()) {
+                let top = stack.size - 1
+                let next = stack[top].next()
+                if (next.isNone()) {
+                    active.remove(path[top])
+                    path.remove(at: top)
+                    stack.remove(at: top)
+                    continue
+                }
+                let name = next.getOrThrow()
+                if (name.isEmpty() || name == path[top] || STANDARD_LIBS.contains(name) ||
+                    name.contains("/") || name.contains("\\") || name.contains("..")) { continue }
+                if (let Some(start) <- active.get(name)) {
+                    DiagnosePackageCycle(path, start)
+                    return false
+                }
+                if (visited.add(name)) { enter(name) }
+            }
+        }
+        return true
     }
 
     private func ResolveImportedPackageHeaders(pkg: Package, headers: HeaderResolution,

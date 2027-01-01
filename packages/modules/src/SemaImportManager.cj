@@ -17,6 +17,10 @@ public interface SemaCjoManager {
         return (0u8, 0u8)
     }
     func GetPackageNameByImport(importSpec: ASTImportSpec): String
+    func IsImportPackage(importSpec: ASTImportSpec): Bool {
+        let _ = importSpec
+        return false
+    }
     func GetPackageMembers(fullPackageName: String): HashMap<String, ArrayList<ASTDecl>>
     func AddGeneratedDeclToDeclMap(decl: ASTDecl): Unit
 }

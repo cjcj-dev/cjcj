@@ -106,6 +106,7 @@ public class PackageFormat_FuncParamList <: Table {
 // ModuleFormat_generated.h:2288-2320 (FuncBody).
 public class PackageFormat_FuncBody <: Table {
     public init(data: Array<UInt8>, pos: Int64) { super(data, pos) }
+    public func GetBodyIndex(): UInt32 { return GetField(MF_FUNC_BODY_VT_BODY, 0u32) }
 
     public func GetParamLists(): Option<Vector<Offset<Any>>> {
         return if (let Some(p) <- GetPointer(MF_FUNC_BODY_VT_PARAMLISTS)) { Some(Vector<Offset<Any>>(data, p)) } else { None }

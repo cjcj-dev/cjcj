@@ -248,7 +248,6 @@ class OrderDiffCompare {
     static func GetAddedDecls(modified: ModifiedDecls): HashSet<RawMangledName> {
         let result = HashSet<RawMangledName>()
         for (decl in modified.added) {
-            if (IsImported(decl)) { continue }
             if (IsOOEAffectedDecl(decl)) {
                 result.add(decl.rawMangleName)
                 continue
@@ -264,7 +263,6 @@ class OrderDiffCompare {
             }
         }
         for ((decl, _) in modified.types) {
-            if (IsImported(decl)) { continue }
             for (member in GetMembers(decl)) {
                 if (IsOOEAffectedDecl(member)) {
                     result.add(member.rawMangleName)
@@ -351,13 +349,10 @@ class OrderDiffCompare {
 }
 
 private class ASTDiffImpl {
-    private let srcInfo: (Bool, Bool)
     public let ret: ModifiedDecls = ModifiedDecls()
     public var mangled2Decl: RawMangled2DeclMap = RawMangled2DeclMap()
 
-    public init(srcInfo: (Bool, Bool)) {
-        this.srcInfo = srcInfo
-    }
+    public init() {}
 
     public func CompareCurPkgASTCache(cached: ASTCache, cur: ASTCache, cachedFileMap: CachedFileMap,
         curFileMap: FileMap): Unit {
@@ -496,15 +491,17 @@ private class ASTDiffImpl {
 }
 
 public func ASTDiff(args: ASTDiffArgs): ASTDiffResult {
-    let impl = ASTDiffImpl((args.op.enableCompileDebug, args.op.displayLineInfo))
+    // Direct extensions of the same type share a mangle across packages.
+    let impl = ASTDiffImpl()
+    impl.mangled2Decl = args.rawMangleName2DeclMap
+    impl.CompareCurPkgASTCache(args.prevCache.curPkgASTCache, args.astCacheInfo, args.prevCache.fileMap,
+        args.curFileMap)
+    impl.mangled2Decl = args.importedMangled2Decl
+    impl.CompareImportedASTCache(args.prevCache.importedASTCache, args.curImports)
     for ((mangled, decl) in args.rawMangleName2DeclMap) {
         if (!args.importedMangled2Decl.contains(mangled)) {
             args.importedMangled2Decl[mangled] = decl
         }
     }
-    impl.mangled2Decl = args.importedMangled2Decl
-    impl.CompareCurPkgASTCache(args.prevCache.curPkgASTCache, args.astCacheInfo, args.prevCache.fileMap,
-        args.curFileMap)
-    impl.CompareImportedASTCache(args.prevCache.importedASTCache, args.curImports)
     return ASTDiffResult(impl.ret, impl.mangled2Decl)
 }

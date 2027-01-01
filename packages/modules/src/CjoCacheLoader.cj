@@ -6,6 +6,23 @@ import cjcj::utils.{CJC_ASSERT, IncrementalCompilationLogger}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
 
+private func HasLocalConstDecl(decl: Decl): Bool {
+    let root: Node = if ((let Some(fn) <- (decl as FuncDecl)) && fn.outerDecl.isNone() &&
+        !fn.TestAttr(Attribute.GENERIC)) {
+        fn.funcBody ?? return false
+    } else if (let Some(field) <- (decl as VarDeclAbstract)) {
+        field.initializer ?? return false
+    } else { return false }
+    let found = [false]
+    Walker(root, visitPre: { node: Node =>
+        if ((let Some(local) <- (node as Decl)) && (local is VarDeclAbstract || local is FuncDecl) && local.IsConst()) {
+            found[0] = true
+        }
+        return if (found[0]) { VisitAction.SKIP_CHILDREN } else { VisitAction.WALK_CHILDREN }
+    }).Walk()
+    return found[0]
+}
+
 // IncrementalLoader.cpp:29-34 IsChangedDeclMayOmitType.
 private func IsChangedDeclMayOmitType(decl: Decl): Bool {
     return decl.toBeCompiled && !decl.TestAttr(Attribute.CONSTRUCTOR) &&
@@ -303,6 +320,7 @@ extend CjoSignatureMaterializer {
             let instantiatedDeclIndexes = ArrayList<UInt32>()
             let genericIndexes = ArrayList<UInt32>()
             let unfounded = HashSet<String>()
+            let initializerGroups = [HashMap<Int64, Decl>(), HashMap<Int64, Decl>()]
             for (wire in packageIndex.getOrThrow().EnumerateAll()) {
                 let realIndex = UInt32(wire)
                 let decl = GetFormatDeclByIndex(realIndex)
@@ -339,7 +357,9 @@ extend CjoSignatureMaterializer {
                         allLoadedDecls.add(realIndex, astDecl)
                     }
                     let info = decl.GetInfoAsFuncInfo()
-                    let bodyIndex = if (let Some(varInfo) <- decl.GetInfoAsVarInfo()) {
+                    let bodyIndex = if (let Some(body) <- info.flatMap({ f => f.GetFuncBody() })) {
+                        body.GetBodyIndex()
+                    } else if (let Some(varInfo) <- decl.GetInfoAsVarInfo()) {
                         varInfo.GetInitializer()
                     } else if (let Some(varWithPatternInfo) <- decl.GetInfoAsVarWithPatternInfo()) {
                         varWithPatternInfo.GetInitializer()
@@ -354,6 +374,25 @@ extend CjoSignatureMaterializer {
                         (info.isSome() && info.getOrThrow().GetIsInline() && canInline) ||
                         HasInlineDefaultParamFunc(decl)) {
                         astDecl.toBeCompiled = true
+                    }
+                    if ((!astDecl.toBeCompiled || astDecl.astKind == ASTKind.VAR_DECL) && HasLocalConstDecl(astDecl)) {
+                        astDecl.toBeCompiled = true
+                        if (astDecl.astKind == ASTKind.VAR_DECL && !astDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
+                            (let Some(owner) <- astDecl.outerDecl) && owner.IsNominalDecl()) {
+                            let group = if (astDecl.TestAttr(Attribute.STATIC)) { 1 } else { 0 }
+                            initializerGroups[group][owner.objectId] = owner
+                        }
+                    }
+                }
+            }
+            // Mark siblings only after cache loading so the wire order cannot affect restoration.
+            for (group in 0..initializerGroups.size) {
+                for (owner in initializerGroups[group].values()) {
+                    for (member in owner.GetMemberDecls()) {
+                        if (member.TestAttr(Attribute.STATIC) == (group == 1) && !member.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
+                            (member.TestAttr(Attribute.CONSTRUCTOR) || member.astKind == ASTKind.VAR_DECL)) {
+                            member.toBeCompiled = true
+                        }
                     }
                 }
             }

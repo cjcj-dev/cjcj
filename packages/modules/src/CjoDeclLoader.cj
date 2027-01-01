@@ -414,6 +414,7 @@ extend CjoSignatureMaterializer {
             case 106 => Some(Attribute.JS_EXPORT)
             case 107 => Some(Attribute.JS_EXPORT_IGNORE)
             case 108 => Some(Attribute.JS_ASYNC)
+            case 109 => Some(Attribute.RECEIVER_INOUT)
             case _ => None
         }
     }

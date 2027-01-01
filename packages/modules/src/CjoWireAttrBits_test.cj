@@ -28,7 +28,7 @@ class CjoWireAttrBitsTest {
     @TestCase
     func everyWireAttributeMapsBackToItsOwnOrdinal(): Unit {
         let loader = RoundTripLoader("wire.probe", CjoRoundTripServices())
-        for (idx in 0..=AttributeIndex(AstAttribute.JS_ASYNC)) {
+        for (idx in 0..=AttributeIndex(AstAttribute.RECEIVER_INOUT)) {
             let attr = loader.FlatAttributeByIndex(idx)
             // AST_ATTR_END is a sentinel and ArkTS uses a separate annotation marker.
             if (idx == AttributeIndex(AstAttribute.AST_ATTR_END) || idx == AttributeIndex(AstAttribute.ARKTS)) {

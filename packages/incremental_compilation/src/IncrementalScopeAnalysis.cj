@@ -3,7 +3,7 @@ package cjcj::incremental_compilation
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
-import cjcj::modules.SemaImportManager
+import cjcj::modules.{HashTypePackages, SemaImportManager}
 import cjcj::option.GlobalOptions
 import cjcj::parse.{ASTHasher, GetTrimmedPath}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, FileUtil, IncrementalCompilationLogger, NotIn, SipHash, TO_ANY}
@@ -340,11 +340,24 @@ private class ImportPackageWalker {
 
     private func VisitTopLevel(decl: Decl): TopLevelDeclCache {
         let result = TopLevelDeclCache()
+        var layout = decl.hash.instVar
+        if (let Some(en) <- (decl as EnumDecl)) {
+            for (ctor in en.constructors) {
+                let fn = ctor.GetTy().flatMap({ ty => ty as FuncTy }) ?? continue
+                for (param in fn.paramTys) {
+                    layout = HashTypePackages(ASTHasher.CombineHash(layout, SipHash.GetHashValue(param.String())), param)
+                }
+            }
+        }
         for (member in GetMembers(decl)) {
             if (member.rawMangleName.isEmpty()) { continue }
+            if (member.astKind == ASTKind.VAR_DECL && !member.TestAttr(Attribute.STATIC) &&
+                let Some(ty) <- member.GetTy()) {
+                layout = HashTypePackages(ASTHasher.CombineHash(layout, SipHash.GetHashValue(member.rawMangleName)), ty)
+            }
             result.members.add(VisitMember(member))
         }
-        result.instVarHash = decl.hash.instVar
+        result.instVarHash = layout
         result.virtHash = decl.hash.virt
         result.sigHash = decl.hash.sig
         result.srcUse = decl.hash.srcUse

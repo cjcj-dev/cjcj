@@ -16,6 +16,28 @@ private func MakeDeclCache(kind: ASTKind, sigHash: UInt64): TopLevelDeclCache {
 @Test
 class ASTDiffTest {
     @TestCase
+    func simultaneousDirectExtensionsKeepBothDeclarations(): Unit {
+        let source = ExtendDecl()
+        let imported = ExtendDecl()
+        imported.EnableAttr(Attribute.IMPORTED)
+        let name = "extend.Target"
+        source.rawMangleName = name
+        imported.rawMangleName = name
+        let current = ASTCache()
+        let imports = ASTCache()
+        current[name] = MakeDeclCache(ASTKind.EXTEND_DECL, 1u64)
+        imports[name] = MakeDeclCache(ASTKind.EXTEND_DECL, 2u64)
+        let localMap = RawMangled2DeclMap()
+        let importedMap = RawMangled2DeclMap()
+        localMap[name] = source
+        importedMap[name] = imported
+        let result = ASTDiff(ASTDiffArgs(CompilationCache(), imports, importedMap, localMap, current,
+            FileMap(), GlobalOptions()))
+        @Expect(result.changedDecls.added.contains(source))
+        @Expect(result.changedDecls.added.contains(imported))
+    }
+
+    @TestCase
     func changedBuiltInAndGlobalAsmDeclsAreComparedWithoutInvalidCasts(): Unit {
         let builtin = BuiltInDecl(BuiltInType.ARRAY)
         builtin.rawMangleName = "builtin.array"

@@ -112,6 +112,41 @@ public class ImportLookupFastPathTest {
     }
 
     @TestCase
+    func privateDependencyBackToSourceIsACycle(): Unit {
+        let services = ImportLookupTestServices()
+        let mgr = ImportManager(services, services, GlobalOptions())
+        let root = addPackage(mgr, "root")
+        let lib = addPackage(mgr, "lib")
+        lib.EnableAttr(AstAttribute.IMPORTED)
+        lib.EnableAttr(AstAttribute.TOOL_ADD)
+        reExport(mgr, root, lib)
+        root.files[0].imports[0].DisableAttr(AstAttribute.IMPLICIT_ADD)
+        let spec = CreateImportSpec("root", "*", "")
+        spec.DisableAttr(AstAttribute.IMPLICIT_ADD)
+        spec.withImplicitExport = false
+        lib.files[0].imports.add(spec)
+        @Expect(!mgr.ResolveImportedPackages(ArrayList<Package>([root])))
+        @Expect(services.cycles, 1u64)
+    }
+
+    @TestCase
+    func stdDependenciesDistinguishSourceCycleFromSharedLeaf(): Unit {
+        for (cycle in [false, true]) {
+            let services = ImportLookupTestServices()
+            let mgr = ImportManager(services, services, GlobalOptions())
+            let root = addPackage(mgr, "std.ast")
+            let a = addPackage(mgr, "std.fs")
+            let b = addPackage(mgr, "std.io")
+            root.AddDependentStdPkg(a.fullPackageName)
+            root.AddDependentStdPkg(b.fullPackageName)
+            reExport(mgr, a, b)
+            if (cycle) { reExport(mgr, b, root) }
+            let _ = mgr.GeneratePkgDepInfo(root)
+            @Expect(services.cycles, if (cycle) { 1u64 } else { 0u64 })
+        }
+    }
+
+    @TestCase
     func importedHeaderBackEdgeFailsButCompletedHeaderCanBeShared(): Unit {
         for (cycle in [true, false]) {
             let services = ImportLookupTestServices()

@@ -21,9 +21,20 @@ private func ExportIdentity(decl: Decl): UInt64 {
     return ASTHasher.CombineHash(id, UInt64(ASTKindIndex(decl.astKind)))
 }
 
+// Ty.String omits package names, including those inside tuple and function types.
+public func HashTypePackages(seed: UInt64, ty: Ty): UInt64 {
+    var hash = seed
+    if (let Some(owner) <- Ty.GetDeclPtrOfTy(ty)) {
+        hash = ASTHasher.CombineHash(hash, SipHash.GetHashValue(owner.fullPackageName))
+    }
+    for (i in 0..ty.TypeArgCount()) { hash = HashTypePackages(hash, ty.TypeArgAt(i)) }
+    return hash
+}
+
 private func TypedIdentity(decl: Decl): UInt64 {
-    let ty = decl.GetTy().map({ value => value.String() }) ?? ""
-    return ASTHasher.CombineHash(ExportIdentity(decl), SipHash.GetHashValue(ty))
+    let id = ExportIdentity(decl)
+    let ty = decl.GetTy() ?? return ASTHasher.CombineHash(id, SipHash.GetHashValue(""))
+    return HashTypePackages(ASTHasher.CombineHash(id, SipHash.GetHashValue(ty.String())), ty)
 }
 
 // Keep ABI order within a type, including private storage. The local instVar
@@ -32,7 +43,7 @@ private func LayoutHash(decl: InheritableDecl, seed: UInt64): UInt64 {
     var hash = seed
     for (parent in decl.inheritedTypes) {
         if (let Some(ty) <- parent.GetTy()) {
-            hash = ASTHasher.CombineHash(hash, SipHash.GetHashValue(ty.String()))
+            hash = HashTypePackages(ASTHasher.CombineHash(hash, SipHash.GetHashValue(ty.String())), ty)
         }
     }
     if (let Some(en) <- (decl as EnumDecl)) {
