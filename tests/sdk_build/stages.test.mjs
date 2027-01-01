@@ -64,8 +64,8 @@ test('source pins use full commit SHAs and select the expected tools revision',(
 
 test('standalone std and stdx source pins select the published commits',()=>{
   const {std,stdx}=loadPins().repos;
-  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'640341aa1bf9f66025a3bf926b271c6ddec81494'});
-  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'e36235c33e5b8c98584106e23943501ba1f22882'});
+  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'df70f1a09ea69b1926cc0cb6e6d75fe2e7a31851'});
+  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'606792e9f355f1c6637d460e53735afe9539446b'});
 });
 
 test('source pins select the expected LLVM revision',()=>{

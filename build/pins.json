@@ -19,11 +19,11 @@
     },
     "std": {
       "url": "https://github.com/cjcj-dev/cjcj-std.git",
-      "sha": "640341aa1bf9f66025a3bf926b271c6ddec81494"
+      "sha": "df70f1a09ea69b1926cc0cb6e6d75fe2e7a31851"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cjcj-stdx.git",
-      "sha": "e36235c33e5b8c98584106e23943501ba1f22882"
+      "sha": "606792e9f355f1c6637d460e53735afe9539446b"
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
