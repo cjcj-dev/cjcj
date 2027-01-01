@@ -874,4 +874,43 @@ class ArenaFoundationTest {
         @Expect(ArenaOptSubtype(types, concreteNom, expectedTarget), true)
         @Expect(ArenaOptSubtype(types, concreteNom, unexpectedCond), false)
     }
+
+    @TestCase
+    func CopyableExtensionBoundsMatchPrimitivesAndComposites(): Unit {
+        let lookup = FoundationLookup()
+        let types = lookup.types
+        var copyDef = DefSlot()
+        copyDef.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_CLASS))
+        copyDef.name = types.InternString("_CNat8CopyableE")
+        copyDef.packageName = types.InternString("std.core")
+        copyDef.sourceName = types.InternString("Copyable")
+        copyDef.isInterface = true
+        let copyDefId = types.ReserveDefinition(copyDef)
+        let copyIface = types.GetClassTy(copyDefId, [])
+
+        let elemT = types.InternGenericType("arr.T", "T")
+        let arrNom = lookup.Nominal(kind: CustomDefKind.TYPE_STRUCT, params: [elemT])
+        let extT = types.InternGenericType("ext.T", "T")
+        types.SetGenericBounds(extT, [copyIface])
+        let extPattern = ArenaOptSubstitute(types, arrNom, HashMap<ChirTypeId, ChirTypeId>([(elemT, extT)]))
+        let extDef = lookup.Extension(extPattern, [])
+        var extRow = types.ReadDefinition(extDef)
+        extRow.genericParams = types.StoreDeclarationIds([extT])
+        types.SetDefinition(extDef, extRow)
+
+        let nonCopyClass = types.GetRefTy(lookup.Nominal(kind: CustomDefKind.TYPE_CLASS))
+        let arrU8 = ArenaOptSubstitute(types, arrNom, HashMap<ChirTypeId, ChirTypeId>([(elemT, types.GetUInt8Ty())]))
+        let arrU8Modal = types.WithModal(arrU8, 2u8)
+        let arrTupleOk = ArenaOptSubstitute(types, arrNom, HashMap<ChirTypeId, ChirTypeId>(
+            [(elemT, types.GetTupleTy([types.GetUInt8Ty(), types.GetInt64Ty()]))]))
+        let arrTupleBad = ArenaOptSubstitute(types, arrNom, HashMap<ChirTypeId, ChirTypeId>(
+            [(elemT, types.GetTupleTy([types.GetUInt8Ty(), nonCopyClass]))]))
+        let arrClass = ArenaOptSubstitute(types, arrNom, HashMap<ChirTypeId, ChirTypeId>([(elemT, nonCopyClass)]))
+
+        @Expect(ArenaApplicableExtension(types, arrU8, extDef), true)
+        @Expect(ArenaApplicableExtension(types, arrU8Modal, extDef), true)
+        @Expect(ArenaApplicableExtension(types, arrTupleOk, extDef), true)
+        @Expect(ArenaApplicableExtension(types, arrTupleBad, extDef), false)
+        @Expect(ArenaApplicableExtension(types, arrClass, extDef), false)
+    }
 }

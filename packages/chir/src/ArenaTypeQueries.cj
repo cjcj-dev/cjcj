@@ -672,8 +672,12 @@ class ArenaTypeHierarchy {
             if (ArenaOptKind(types, parentDeref, TypeKind.TYPE_CLASS)) {
                 let base = types.ReadDefinition(types.ReadType(parentDeref).defId)
                 if (base.packageName != ARENA_INVALID_ID && base.sourceName != ARENA_INVALID_ID &&
-                    types.ReadString(base.packageName) == "std.core" && types.ReadString(base.sourceName) == "CType") {
-                    return SatisfiesCType(child)
+                    types.ReadString(base.packageName) == "std.core") {
+                    let baseName = types.ReadString(base.sourceName)
+                    if (baseName == "CType") { return SatisfiesCType(child) }
+                    if (baseName == "Copyable" && SatisfiesImplicitCopyable(childDeref, parentDeref, checking)) {
+                        return true
+                    }
                 }
             }
             if (ArenaOptKind(types, childDeref, TypeKind.TYPE_GENERIC)) {
@@ -749,6 +753,19 @@ class ArenaTypeHierarchy {
             ArenaOptKind(types, ty, TypeKind.TYPE_CPOINTER) || ArenaOptKind(types, ty, TypeKind.TYPE_CSTRING) ||
             (ArenaOptKind(types, ty, TypeKind.TYPE_FUNC) && (row.flags & 2) != 0) ||
             (ArenaOptKind(types, ty, TypeKind.TYPE_STRUCT) && types.ReadDefinition(row.defId).isCStruct)
+    }
+
+    private func SatisfiesImplicitCopyable(ty: ChirTypeId, copyableTy: ChirTypeId,
+        checking: HashSet<UInt64>): Bool {
+        if (SatisfiesCType(ty) || IsPrimitive(types, ty)) { return true }
+        if (ArenaOptKind(types, ty, TypeKind.TYPE_TUPLE) || ArenaOptKind(types, ty, TypeKind.TYPE_VARRAY)) {
+            let count = types.ReadType(ty).argLen
+            for (i in 0..count) {
+                if (!Subtype(types.TypeArgument(ty, i), copyableTy, checking)) { return false }
+            }
+            return true
+        }
+        false
     }
 
     func Ancestors(def: DefSlot, bindings: HashMap<ChirTypeId, ChirTypeId>): ArrayList<ChirTypeId> {
