@@ -394,8 +394,8 @@ public class ArenaSmallOpts {
                 if (body.RootGroup() != ARENA_INVALID_ID) { plans[Int64(id)] = collect(body) }
             })
         })
-        for (i in 0..plans.size) {
-            if (!plans[i].isEmpty()) { prepare(pkg.GetBody(UInt32(i)).getOrThrow(), plans[i]) }
+        for ((i, plan) in plans.enumerate() where !plan.isEmpty()) {
+            prepare(pkg.GetBody(UInt32(i)).getOrThrow(), plan)
         }
         return RunLocal({ body => edit(body, plans[Int64(body.FunctionId())]) })
     }
@@ -429,8 +429,8 @@ public class ArenaSmallOpts {
             throw e
         } finally {
             // The wire permutation map is shared by all workers.
-            for (i in 0..changes.size) {
-                if (changes[i] != 0) { ArenaOptClearWirePredecessors(pkg, pkg.GetBody(UInt32(i)).getOrThrow()) }
+            for ((i, count) in changes.enumerate() where count != 0) {
+                ArenaOptClearWirePredecessors(pkg, pkg.GetBody(UInt32(i)).getOrThrow())
             }
         }
         var changed = 0i64
@@ -513,7 +513,7 @@ public class ArenaSmallOpts {
                 pkg.EnsureGlobalUses(jobs: jobs)
                 usesByFunction = Some(pkg.funcUses)
             }
-            let uses = usesByFunction.getOrThrow().get(id) ?? noUses
+            let uses = usesByFunction.flatMap({ index => index.get(id) }) ?? noUses
             if (!OnlyDirectCalls(id, uses)) { continue }
             if (voidTy == ARENA_INVALID_ID) { voidTy = ArenaSmallOptType(types, TypeKind.TYPE_VOID) }
             let signatureVoid = voidTy

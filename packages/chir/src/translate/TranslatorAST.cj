@@ -211,13 +211,9 @@ class TranslatorAST {
         if (callExpr.args.size != rangeConstructorParamSize) {
             return false
         }
-        var idx: Int64 = 0
-        while (idx < rangeConstructorIntLength) {
+        for (idx in 0..rangeConstructorIntLength) {
             let argTy = callExpr.args[idx].GetTy() ?? return false
-            if (!argTy.IsInteger()) {
-                return false
-            }
-            idx++
+            if (!argTy.IsInteger()) { return false }
         }
         let stepExpr = callExpr.args[rangeConstructorIntLength - 1].expr ?? return false
         let stepLit = (stepExpr as AstLitConstExpr) ?? return false
@@ -225,14 +221,12 @@ class TranslatorAST {
         if (stepValue != 1 && stepValue != -1) {
             return false
         }
-        idx = rangeConstructorIntLength
-        while (idx < rangeConstructorParamSize) {
+        for (idx in rangeConstructorIntLength..rangeConstructorParamSize) {
             let argTy = callExpr.args[idx].GetTy() ?? return false
             let argExpr = callExpr.args[idx].expr ?? return false
             if (!argTy.IsBoolean() || !(argExpr is AstLitConstExpr)) {
                 return false
             }
-            idx++
         }
         let isClosedExpr = callExpr.args[rangeConstructorParamSize - 1].expr ?? return false
         let isClosedLit = (isClosedExpr as AstLitConstExpr) ?? return false
@@ -317,8 +311,7 @@ class TranslatorAST {
     }
 
     static func SortExceptionClassTypes(pool: ChirTypeInterner, exceptions: ArrayList<ChirTypeId>): Unit {
-        var idx: Int64 = 1
-        while (idx < exceptions.size) {
+        for (idx in 1..exceptions.size) {
             let value = exceptions[idx]
             var insertIdx = idx - 1
             while (insertIdx >= 0 && ArenaTypeName(pool, exceptions[insertIdx]) > ArenaTypeName(pool, value)) {
@@ -326,7 +319,6 @@ class TranslatorAST {
                 insertIdx--
             }
             exceptions[insertIdx + 1] = value
-            idx++
         }
     }
 
@@ -620,31 +612,17 @@ class TranslatorAST {
             throw IllegalStateException("faithful AST2CHIR enum constructor has no outer enum")
         let enumDecl = (outer as AstEnumDecl) ??
             throw IllegalStateException("faithful AST2CHIR enum constructor outer is not enum")
-        var idx: Int64 = 0
-        for (ctor in enumDecl.constructors) {
-            if (refEq(ctor, constructor)) {
-                return idx
-            }
-            idx++
+        for ((idx, ctor) in enumDecl.constructors.iterator().enumerate()) {
+            if (refEq(ctor, constructor)) { return idx }
         }
         throw IllegalStateException("faithful AST2CHIR enum constructor not found: ${constructor.identifier.Val()}")
     }
 
     static func GetSubscriptIndexExprs(subscriptExpr: AstSubscriptExpr): ArrayList<AstExpr> {
-        let out = ArrayList<AstExpr>()
-        for (indexExpr in subscriptExpr.indexExprs) {
-            out.add(indexExpr)
-        }
-        if (!out.isEmpty()) {
-            return out
-        }
-        if (let Some(desugar) <- subscriptExpr.desugarExpr) {
-            if (let Some(callExpr) <- (desugar as AstCallExpr)) {
-                for (arg in callExpr.args) {
-                    if (let Some(argExpr) <- arg.expr) {
-                        out.add(argExpr)
-                    }
-                }
+        let out = ArrayList<AstExpr>(subscriptExpr.indexExprs)
+        if (out.isEmpty() && (let Some(callExpr) <- subscriptExpr.desugarExpr.flatMap({ e => e as AstCallExpr }))) {
+            for (arg in callExpr.args) {
+                if (let Some(argExpr) <- arg.expr) { out.add(argExpr) }
             }
         }
         return out
@@ -702,16 +680,14 @@ class TranslatorAST {
         if (!funcTy.retTy.IsUnit() || funcTy.paramTys.size != indexExprs.size + 1) {
             return false
         }
-        var idx: Int64 = 0
-        for (indexExpr in indexExprs) {
+        for ((idx, indexExpr) in indexExprs.iterator().enumerate()) {
             let indexTy = indexExpr.GetTy() ?? return false
             if (!AstParamAcceptsArg(funcTy.paramTys[idx], indexTy)) {
                 return false
             }
-            idx++
         }
         let rhsTy = rightExpr.GetTy() ?? return false
-        return AstParamAcceptsArg(funcTy.paramTys[idx], rhsTy)
+        return AstParamAcceptsArg(funcTy.paramTys[indexExprs.size], rhsTy)
     }
 
     static func AstParamAcceptsArg(paramTy: AstTy, argTy: AstTy): Bool {

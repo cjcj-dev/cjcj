@@ -266,22 +266,16 @@ extend Translator {
         if (isSubScript) {
             let args = expr.desugarArgs.getOrThrow()
             CJC_ASSERT(!args.isEmpty())
-            var idx: Int64 = 0
-            while (idx + 1 < args.size) {
+            for (idx in 0..(args.size - 1)) {
                 ProcessMapExpr(TranslatorAST.RequireFuncArgExpr(args[idx].getOrThrow(), "subscript side-effect argument"), isSubScript)
-                idx++
             }
         }
         return ProcessCallExpr(expr)
     }
 
     internal func GetFirstNothingTypeArgIndex(args: Array<IrVal>): Option<Int64> {
-        var index: Int64 = 0
-        for (arg in args) {
-            if (IsNothing(pool, arg.ty)) {
-                return Some(index)
-            }
-            index++
+        for ((index, arg) in args.enumerate()) {
+            if (IsNothing(pool, arg.ty)) { return Some(index) }
         }
         return None
     }
@@ -350,15 +344,14 @@ extend Translator {
             currentBlock = CreateBlock()
             SetBlockLocation(CurrentBlock(), argumentRootLocation)
         }
-        let result = CreateApplyMaybeWithException(resultTy, callee, callContext, loc: loc)
-        let call = result
+        let call = CreateApplyMaybeWithException(resultTy, callee, callContext, loc: loc)
         if (expr.callKind == AstCallKind.CALL_SUPER_FUNCTION) {
             if (ArenaKind(emit.body, emit.DefExpr(call)) == ExprKind.APPLY) { SetPayloadWord(call, 2, 1u64) }
         }
         let warningLoc = if (let Some(base) <- expr.baseFunc) { TranslateLocation(base) } else { loc }
         if (firstNothing.isSome()) {
             FinalizeNothingCallArguments(call, loc, warningLoc)
-            return result
+            return call
         }
         if (IsNothing(pool, resultTy)) {
             let exit = emit.CreateExit(None, CurrentBlock())
@@ -366,7 +359,7 @@ extend Translator {
             currentBlock = CreateBlock()
             SetBlockLocation(CurrentBlock(), loc)
         }
-        return result
+        return call
     }
 
     internal func CreateAllocateMaybeWithException(resultTy: ChirTypeId, allocatedTy: ChirTypeId,
@@ -593,21 +586,18 @@ extend Translator {
     }
 
     internal func TranslateExprArg(node: AstNode, targetTy: ChirTypeId, deref!: Bool = true): IrVal {
-        var value = Translator.TranslateASTNode(node, this)
+        let value = Translator.TranslateASTNode(node, this)
         if (IsUnit(pool, targetTy)) {
             return emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
         }
         if (RequireAstTy(node).IsNothing() || IsNothing(pool, targetTy)) {
             return emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
         }
-        if (value.isNone()) {
-            if (RequireAstTy(node).IsUnit() && !IsUnit(pool, targetTy)) {
-                value = Some(emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock()))
-            } else {
-                return emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
-            }
+        var result = match (value) {
+            case Some(translated) => translated
+            case None where RequireAstTy(node).IsUnit() => emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
+            case None => return emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
         }
-        var result = value.getOrThrow()
         if (IsNothing(pool, result.ty)) {
             return result
         }
@@ -826,19 +816,15 @@ extend Translator {
         expectedParamTys: ArrayList<ChirTypeId>, previousDefaultArgs: ArrayList<IrVal>,
         assignedValue!: Option<IrVal> = None): Unit {
         let args = ActiveCallArgs(expr)
-        var idx: Int64 = 0
-        for (arg in args) {
+        for ((idx, arg) in args.iterator().enumerate()) {
             let funcArg = arg.getOrThrow()
             let value = if (idx == args.size - 1 && (let Some(rhs) <- assignedValue)) {
                 rhs
-            } else if (idx < expectedParamTys.size) {
-                TranslateOneCallArg(expr, calleeDecl, funcArg, idx, Some(expectedParamTys[idx]), previousDefaultArgs)
             } else {
-                TranslateOneCallArg(expr, calleeDecl, funcArg, idx, None, previousDefaultArgs)
+                TranslateOneCallArg(expr, calleeDecl, funcArg, idx, expectedParamTys.get(idx), previousDefaultArgs)
             }
             out.add(value)
             previousDefaultArgs.add(value)
-            idx++
         }
     }
 
@@ -886,16 +872,13 @@ extend Translator {
         let base = TranslatorAST.RequireExpr(expr.baseFunc, "function-value call base")
         let callee = TranslateExprArg(base)
         let funcType = TranslatorAST.RequireFuncType(pool, callee.ty)
-        let paramInstTys = ArrayList<ChirTypeId>(ParamTypesOf(pool, funcType))
+        let paramInstTys = ParamTypesOf(pool, funcType)
         let argValues = ArrayList<IrVal>()
-        var idx: Int64 = 0
-        for (arg in ActiveCallArgs(expr)) {
+        for ((idx, arg) in ActiveCallArgs(expr).iterator().enumerate()) {
             let funcArg = arg.getOrThrow()
             if (funcArg.expr.isSome()) {
-                let expectedTy: Option<ChirTypeId> = if (idx < paramInstTys.size) { Some(paramInstTys[idx]) } else { None }
-                argValues.add(TranslateTrivialArgWithNoSugar(funcArg, expectedTy))
+                argValues.add(TranslateTrivialArgWithNoSugar(funcArg, paramInstTys.get(idx)))
             }
-            idx++
         }
         return Some(CreateAndAppendApplyCallFromCallExpr(ReturnTypeOf(pool, funcType), callee,
             Call(args: argValues), expr))

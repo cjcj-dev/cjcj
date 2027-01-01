@@ -624,16 +624,16 @@ struct DeclTranslator {
         let baseParams = ParamTypesOf(types, funcTy)
         let explicitParamCount = GetExplicitParamCount(funcDecl)
         let astTypeAlreadyHasThis = baseParams.size > explicitParamCount
-        let params = ArrayList<ChirTypeId>()
         let ownerTy = receiver ?? driver.chirType.TranslateType(outerDecl)
         // Keep the declared receiver mode without --enable-local-mode too (see Translator.GetThisTypeWithModal):
         // otherwise imported mode overloads collapse into one vtable slot key.
         let receiverTy = types.WithModal(ownerTy, UInt8(ASTModal2CHIRModal(GetReceiverMode(funcDecl)).HashIndex()))
-        params.add(AddRefIfFuncIsMutOrClass(receiverTy, funcDecl))
-        var paramIndex: Int64 = if (astTypeAlreadyHasThis) { 1 } else { 0 }
-        while (paramIndex < baseParams.size) {
-            params.add(baseParams[paramIndex])
-            paramIndex++
+        let receiverParam = AddRefIfFuncIsMutOrClass(receiverTy, funcDecl)
+        let params = if (astTypeAlreadyHasThis) {
+            baseParams[0] = receiverParam
+            baseParams
+        } else {
+            [receiverParam].concat(baseParams)
         }
         let retTy = if (ConstructorReturnsReceiver(funcDecl)) {
             params[0]
@@ -642,7 +642,7 @@ struct DeclTranslator {
         } else {
             ReturnTypeOf(types, funcTy)
         }
-        return types.WithModal(types.GetFuncTy(params.toArray(), retTy), types.ReadType(funcTy).modal)
+        return types.WithModal(types.GetFuncTy(params, retTy), types.ReadType(funcTy).modal)
     }
 
     private func HasImplicitThisParam(funcDecl: AstFuncDecl): Bool {
@@ -817,11 +817,9 @@ struct DeclTranslator {
             parts.add(outer)
             outerDecl = outer.outerDecl
         }
-        var idx = parts.size - 1
         var out = FaithfulMangleName(EffectivePackageName(owner))
-        while (idx >= 0) {
+        for (idx in parts.size - 1..=0 : -1) {
             out += FaithfulMangleName(parts[idx].identifier.Val())
-            idx--
         }
         out += FaithfulMangleName(owner.identifier.Val())
         out += ARENA_MANGLE_FUNC_PARAM_TYPE_PREFIX + MangleFuncDeclParamTypes(owner)
@@ -893,14 +891,12 @@ struct DeclTranslator {
     private func FaithfulDecimalToManglingNumber(decimal: String): String {
         let base62Chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
         var parsed: Int64 = 0
-        var decimalIdx: Int64 = 0
-        while (decimalIdx < decimal.size) {
-            let byte = decimal[decimalIdx]
+        for (i in 0..decimal.size) {
+            let byte = decimal[i]
             if (byte < b'0' || byte > b'9') {
                 return ""
             }
             parsed = parsed * 10 + Int64(byte - b'0')
-            decimalIdx++
         }
         var num = parsed - 1
         if (num < 0) {
@@ -941,14 +937,13 @@ struct DeclTranslator {
     }
 
     private func FaithfulMangleGenericType(genericTy: ChirTypeId, genericsTypeStack: ArrayList<String>): String {
-        var idx = genericsTypeStack.size - 1
-        while (idx >= 0) {
-            if (genericsTypeStack[idx] == types.ReadString(UInt32(types.ReadType(genericTy).auxBits))) {
+        let name = types.ReadString(UInt32(types.ReadType(genericTy).auxBits))
+        for (idx in genericsTypeStack.size - 1..=0 : -1) {
+            if (genericsTypeStack[idx] == name) {
                 return ARENA_MANGLE_GENERIC_TYPE_PREFIX + FaithfulDecimalToManglingNumber(idx.toString())
             }
-            idx--
         }
-        throw IllegalArgumentException("Using undeclared generic type: " + types.ReadString(UInt32(types.ReadType(genericTy).auxBits)))
+        throw IllegalArgumentException("Using undeclared generic type: " + name)
     }
 
     private func FaithfulMangleType(ty: ChirTypeId, genericsTypeStack: ArrayList<String>): String {

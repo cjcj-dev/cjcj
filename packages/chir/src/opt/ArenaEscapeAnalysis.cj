@@ -974,17 +974,14 @@ private class ArenaEscapeGraph {
             Opaque(expr, ArenaEscapeReason.Reflection)
             return
         }
-        let summary = summaries.get(id)
         let count = body.FirstSuccessor(expr) - 1
         if (ArenaHasAttr(attrs, Attribute.FOREIGN) || ArenaHasAttr(attrs, Attribute.JAVA_FOREIGN) ||
             ArenaHasAttr(attrs, Attribute.OBJ_C_FOREIGN) || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
-            decl.isCFFIWrapper || decl.signature == ARENA_INVALID_ID || IsCFunc(types, decl.signature) ||
-            summary.isNone() || summary.getOrThrow().ParameterCount() != Int64(count)) {
-            Opaque(expr, ArenaEscapeReason.OpaqueCall)
-            return
+            decl.isCFFIWrapper || decl.signature == ARENA_INVALID_ID || IsCFunc(types, decl.signature)) {
+            return Opaque(expr, ArenaEscapeReason.OpaqueCall)
         }
-
-        let effects = summary.getOrThrow()
+        let effects = summaries.get(id) ?? return Opaque(expr, ArenaEscapeReason.OpaqueCall)
+        if (effects.ParameterCount() != Int64(count)) { return Opaque(expr, ArenaEscapeReason.OpaqueCall) }
         if (effects.widened) {
             Opaque(expr, ArenaEscapeReason.AnalysisLimit)
             return

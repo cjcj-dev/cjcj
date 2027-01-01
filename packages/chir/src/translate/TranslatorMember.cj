@@ -163,12 +163,10 @@ extend Translator {
             parentTypeOpt = GetExactParentType(thisDerefTy, originalFuncDecl, calleeFuncTy, funcInstArgs, true)
             virtualCall = true
         }
-        if (parentTypeOpt.isNone()) {
+        let parentType = parentTypeOpt ??
             throw IllegalStateException("faithful AST2CHIR GetInstCalleeInfoInGeneral failed to find parent type: " +
                 "callee=${originalFuncDecl.identifier.Val()}, this=${ArenaTypeName(pool, thisType)}, thisDeref=${ArenaTypeName(pool, thisDerefTy)}, " +
                 "virtual=${virtualCall}, isStatic=${originalFuncDecl.TestAttr(AstAttribute.STATIC)}")
-        }
-        let parentType = parentTypeOpt.getOrThrow()
         if (!originalFuncDecl.TestAttr(AstAttribute.STATIC) &&
             !(IsStruct(pool, thisDerefTy) && originalFuncDecl.TestAttr(AstAttribute.MUT))) {
             paramTys[0] = GetThisTypeWithModal(parentType, originalFuncDecl)
@@ -544,36 +542,20 @@ extend Translator {
 
     internal func AddMemberOwnerGenericReplacements(calleeDecl: AstFuncDecl, thisType: Option<ChirTypeId>,
         genericParams: ArrayList<ChirTypeId>, replacements: ArrayList<ChirTypeId>): Unit {
-        let outer = match (calleeDecl.outerDecl) {
-            case Some(value) => value
-            case None => return
-        }
-        if (!outer.IsNominalDecl()) {
-            return
-        }
-        let generic = match (outer.GetGeneric()) {
-            case Some(value) => value
-            case None => return
-        }
-        let receiverTy = match (thisType) {
-            case Some(value2) => value2
-            case None => return
-        }
+        let outer = calleeDecl.outerDecl ?? return ()
+        if (!outer.IsNominalDecl()) { return }
+        let generic = outer.GetGeneric() ?? return
+        let receiverTy = thisType ?? return
         let receiverCustom = StripAllRefs(pool, receiverTy)
         if (!IsCustom(pool, receiverCustom)) { return }
         let receiverArgs = TypeArgsOf(pool, receiverCustom)
-        var idx: Int64 = 0
-        while (idx < generic.typeParameters.size && idx < receiverArgs.size) {
-            match (generic.typeParameters[idx].GetTy()) {
-                case Some(paramTy) =>
-                    let genericTy = TranslateType(paramTy)
-                    if (IsGeneric(pool, genericTy)) {
-                        genericParams.add(genericTy)
-                        replacements.add(receiverArgs[idx])
-                    }
-                case None => ()
+        for (idx in 0..min(generic.typeParameters.size, receiverArgs.size)) {
+            let paramTy = generic.typeParameters[idx].GetTy() ?? continue
+            let genericTy = TranslateType(paramTy)
+            if (IsGeneric(pool, genericTy)) {
+                genericParams.add(genericTy)
+                replacements.add(receiverArgs[idx])
             }
-            idx++
         }
     }
 

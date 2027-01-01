@@ -191,15 +191,10 @@ extend Translator {
                 CollectEnumPatternInfo(pattern, matchInfo, 0)
             }
         }
-        let indexes = ArrayList<UInt64>()
-        let blocks = ArrayList<BlockId>()
-        for (key in matchInfo.firstSwitchBlocks.keys()) {
-            indexes.add(key)
-            blocks.add(matchInfo.firstSwitchBlocks.get(key).getOrThrow())
-        }
+        let targets = matchInfo.firstSwitchBlocks
         currentBlock = baseBlock
-        let term = emit.CreateMultiBranch(firstSelectorValue, firstDefaultBlock, indexes.toArray(), blocks.toArray(),
-            baseBlock)
+        let term = emit.CreateMultiBranch(firstSelectorValue, firstDefaultBlock, targets.keys().toArray(),
+            targets.values().toArray(), baseBlock)
         SetBranchSource(term, GetSourceExpr(impl))
         let branchInfos = TranslateSecondLevelAsTable(matchInfo, enumValue, firstDefaultBlock,
             sourceExpr: GetSourceExpr(impl))
@@ -245,16 +240,7 @@ extend Translator {
                 }
             }
         }
-        if (let None <- defaultBlock) {
-            defaultBlock = Some(CreateBlock())
-        }
-        let realDefaultBlock = defaultBlock.getOrThrow()
-        let indexes = ArrayList<UInt64>()
-        let blocks = ArrayList<BlockId>()
-        for (key in indexToBodies.keys()) {
-            indexes.add(key)
-            blocks.add(indexToBodies.get(key).getOrThrow())
-        }
+        let realDefaultBlock = defaultBlock ?? CreateBlock()
         currentBlock = baseBlock
         let targetType = if (let Some(enumTy) <- (RequireAstTy(TranslatorAST.RequireExpr(letPattern.initializer,
             "if-let initializer")) as AstEnumTy)) {
@@ -263,7 +249,8 @@ extend Translator {
             pool.GetUInt64Ty()
         }
         let castedValue = TypeCastOrBoxIfNeeded(value, targetType, DebugLocation())
-        let term = emit.CreateMultiBranch(castedValue, realDefaultBlock, indexes.toArray(), blocks.toArray(), baseBlock.getOrThrow())
+        let term = emit.CreateMultiBranch(castedValue, realDefaultBlock, indexToBodies.keys().toArray(),
+            indexToBodies.values().toArray(), baseBlock.getOrThrow())
         SetBranchSource(term, GetSourceExpr(impl))
         SetExpressionLocation(term, TranslateLocation(letPattern))
         currentBlock = impl.endBlock

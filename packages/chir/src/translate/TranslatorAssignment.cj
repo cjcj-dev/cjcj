@@ -75,10 +75,7 @@ extend Translator {
             lhs = info.base
             path = info.path
         }
-        if (lhs.isNone()) {
-            return None
-        }
-        let lhsValue = lhs.getOrThrow()
+        let lhsValue = lhs ?? return None
         if (!path.isEmpty()) {
             CreateAndAppendWrappedStoreElementByName(loc, rhs, lhsValue, path)
         } else {
@@ -182,17 +179,14 @@ extend Translator {
             let callee = GetSymbolTable(setter)
             let thisObj = TranslateSubscriptSetterThisObject(setter, callee, baseInfo, baseTy)
             let thisTy = thisObj.ty
-            let args = ArrayList<IrVal>()
-            args.add(thisObj)
-            var idx: Int64 = 0
-            for (indexExpr in indexExprs) {
+            let args = ArrayList<IrVal>([thisObj])
+            for ((idx, indexExpr) in indexExprs.iterator().enumerate()) {
                 var indexValue = Translator.TranslateASTNode(indexExpr, this) ??
                     throw IllegalStateException("faithful AST2CHIR subscript setter index produced no value")
-                if (idx < expectedParamTys.size && !IsGeneric(pool, expectedParamTys[idx])) {
-                    indexValue = CoerceValueForExpectedType(indexValue, expectedParamTys[idx])
+                if ((let Some(expected) <- expectedParamTys.get(idx)) && !IsGeneric(pool, expected)) {
+                    indexValue = CoerceValueForExpectedType(indexValue, expected)
                 }
                 args.add(indexValue)
-                idx++
             }
             args.add(rhsValue)
             let _ = CreateApplyMaybeWithException(pool.GetUnitTy(), callee,
@@ -269,9 +263,7 @@ extend Translator {
         let indexValue = Translator.TranslateASTNode(subscriptExpr.indexExprs[0], this) ??
             throw IllegalStateException("faithful AST2CHIR VArray assignment index produced no value")
         let index = GetDerefedValue(indexValue)
-        let args = ArrayList<IrVal>()
-        args.add(loadedBase)
-        args.add(index)
+        let args = ArrayList<IrVal>([loadedBase, index])
         let callContext = BodyIntrinsicArgs(kind: IntrinsicKind.VARRAY_GET, args: args)
         let lhsValue = CreateIntrinsicMaybeWithException(elementTy, callContext, loc: loc)
         var compoundValue: IrVal
@@ -308,10 +300,7 @@ extend Translator {
     // C++: TranslateAssignExpr.cpp:102-113 Translator::CreateAndAppendVArraySet.
     private func CreateAndAppendVArraySet(lhs: IrVal, rhs: IrVal, index: IrVal, elementTy: ChirTypeId,
         loc: DebugLocation): Unit {
-        let args = ArrayList<IrVal>()
-        args.add(lhs)
-        args.add(CastValueIfNeeded(rhs, elementTy))
-        args.add(index)
+        let args = ArrayList<IrVal>([lhs, CastValueIfNeeded(rhs, elementTy), index])
         let callContext = BodyIntrinsicArgs(kind: IntrinsicKind.VARRAY_SET, args: args)
         let _ = CreateIntrinsicMaybeWithException(pool.GetUnitTy(), callContext, loc: loc)
     }
@@ -386,16 +375,12 @@ extend Translator {
             SetWarning(allocated, loc)
             allocated
         }
-        let args = ArrayList<IrVal>()
-        args.add(thisObj)
-        for (arg in userArgs) {
-            args.add(arg)
-        }
+        userArgs.add(thisObj, at: 0)
         let callee = Specialization(expr, calleeDecl) ?? GetSymbolTable(calleeDecl)
         let returnsReceiver = ConstructorReturnsReceiver(calleeDecl)
         let resultType = if (returnsReceiver) { thisRefTy } else { pool.GetUnitTy() }
         let result = CreateAndAppendApplyCallFromCallExpr(resultType, callee,
-            Call(args: args, thisType: thisRefTy), expr)
+            Call(args: userArgs, thisType: thisRefTy), expr)
         let updatedReceiver = if (returnsReceiver) { result } else { thisObj }
         if (returnsReceiver && TranslatorAST.IsSuperOrThisCall(expr)) {
             StoreConstructorReceiver(updatedReceiver)
@@ -444,9 +429,7 @@ extend Translator {
         CJC_ASSERT(target.outerDecl.getOrThrow().astKind == ASTKind.STRUCT_DECL)
         let name = (target as AstVarDecl).getOrThrow().identifier.Val()
         CJC_ASSERT(!name.isEmpty())
-        let path = ArrayList<String>()
-        path.add(name)
-        return ArenaLeftValueInfo(GetImplicitThisParam(), path)
+        return ArenaLeftValueInfo(GetImplicitThisParam(), ArrayList<String>([name]))
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateRefExpr.cpp:44-55.
@@ -458,9 +441,7 @@ extend Translator {
         CJC_ASSERT(IsReferenceTypeWithRefDims(pool, implicitThis.ty, 1))
         let name = (target as AstVarDecl).getOrThrow().identifier.Val()
         CJC_ASSERT(!name.isEmpty())
-        let path = ArrayList<String>()
-        path.add(name)
-        return ArenaLeftValueInfo(implicitThis, path)
+        return ArenaLeftValueInfo(implicitThis, ArrayList<String>([name]))
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateRefExpr.cpp:57-87.
@@ -476,13 +457,12 @@ extend Translator {
         let selectorType = GetSelectorType(enumAstType)
         let enumDecl = enumAstType.decl.getOrThrow()
         if (enumDecl.hasArguments) {
-            let args = ArrayList<IrVal>()
-            if (IsBoolean(pool, selectorType)) {
-                args.add(emit.CreateBoolConstant(selectorType, enumId != 0, CurrentBlock()))
+            let selector = if (IsBoolean(pool, selectorType)) {
+                emit.CreateBoolConstant(selectorType, enumId != 0, CurrentBlock())
             } else {
-                args.add(emit.CreateIntConstant(selectorType, enumId, CurrentBlock()))
+                emit.CreateIntConstant(selectorType, enumId, CurrentBlock())
             }
-            let tupleExpr = emit.CreateTuple(enumType, args.toArray(), CurrentBlock())
+            let tupleExpr = emit.CreateTuple(enumType, [selector], CurrentBlock())
             SetExpressionLocation(tupleExpr, loc)
             return ArenaLeftValueInfo(tupleExpr, ArrayList<String>())
         }
@@ -496,8 +476,8 @@ extend Translator {
     private func TranslateVarRefAsLeftValue(refExpr: AstRefExpr): ArenaLeftValueInfo {
         let target = refExpr.ref.target.getOrThrow()
         CJC_ASSERT(target.astKind == ASTKind.VAR_DECL || target.astKind == ASTKind.FUNC_PARAM)
-        if (target.outerDecl.isSome() && !target.TestAttr(AstAttribute.STATIC)) {
-            let outerKind = target.outerDecl.getOrThrow().astKind
+        if ((let Some(outer) <- target.outerDecl) && !target.TestAttr(AstAttribute.STATIC)) {
+            let outerKind = outer.astKind
             if (outerKind == ASTKind.STRUCT_DECL) {
                 return TranslateStructMemberVarRefAsLeftValue(refExpr)
             }
@@ -542,8 +522,7 @@ extend Translator {
             var targetBaseMode = ModalInfo()
             let path = ArrayList<String>()
             var readOnly = false
-            while (base.isSome()) {
-                let baseExpr = base.getOrThrow()
+            while (let Some(baseExpr) <- base) {
                 let desugarBaseExpr = (DesugaredNode(baseExpr) as AstExpr) ??
                     throw IllegalStateException("faithful AST2CHIR member access base is not an expression")
                 if (let Some(ma) <- (desugarBaseExpr as AstMemberAccess)) {
@@ -553,11 +532,13 @@ extend Translator {
                         throw IllegalStateException("faithful AST2CHIR member access target is missing")
                     if ((!isTargetClassOrClassUpper || path.isEmpty()) && !maTarget.TestAttr(AstAttribute.STATIC) &&
                         maTarget.astKind != ASTKind.PROP_DECL && !TranslatorAST.IsPackageMemberAccess(ma)) {
-                        path.add((maTarget as AstVarDecl).getOrThrow().identifier.Val(), at: 0)
-                        readOnly = readOnly || !(maTarget as AstVarDecl).getOrThrow().isVar
-                        targetBaseAstTy = Some(RequireAstTy((maTarget.outerDecl ??
-                            throw IllegalStateException("faithful AST2CHIR member target has no outer declaration"))))
-                        CJC_ASSERT(targetBaseAstTy.getOrThrow().IsStruct() || targetBaseAstTy.getOrThrow().IsClass())
+                        let field = (maTarget as AstVarDecl).getOrThrow()
+                        path.add(field.identifier.Val(), at: 0)
+                        readOnly = readOnly || !field.isVar
+                        let ownerTy = RequireAstTy(maTarget.outerDecl ??
+                            throw IllegalStateException("faithful AST2CHIR member target has no outer declaration"))
+                        CJC_ASSERT(ownerTy.IsStruct() || ownerTy.IsClass())
+                        targetBaseAstTy = Some(ownerTy)
                         targetBaseMode = ASTModal2CHIRModal(ma.baseExpr.getOrThrow().resolvedMode)
                         base = ma.baseExpr
                         continue
@@ -570,10 +551,12 @@ extend Translator {
                                 if ((refTargetOuterDecl.astKind == ASTKind.STRUCT_DECL ||
                                     refTargetOuterDecl.astKind == ASTKind.CLASS_DECL) &&
                                     !refTarget.TestAttr(AstAttribute.STATIC)) {
-                                    path.add((refTarget as AstVarDecl).getOrThrow().identifier.Val(), at: 0)
-                                    readOnly = readOnly || !(refTarget as AstVarDecl).getOrThrow().isVar
-                                    targetBaseAstTy = Some(RequireAstTy(refTargetOuterDecl))
-                                    CJC_ASSERT(targetBaseAstTy.getOrThrow().IsStruct() || targetBaseAstTy.getOrThrow().IsClass())
+                                    let field = (refTarget as AstVarDecl).getOrThrow()
+                                    path.add(field.identifier.Val(), at: 0)
+                                    readOnly = readOnly || !field.isVar
+                                    let ownerTy = RequireAstTy(refTargetOuterDecl)
+                                    CJC_ASSERT(ownerTy.IsStruct() || ownerTy.IsClass())
+                                    targetBaseAstTy = Some(ownerTy)
                                     base = None
                                 }
                             }
@@ -645,15 +628,9 @@ extend Translator {
             // uses its base.
             let mode = if (base.isNone()) { pool.ReadType(strippedBaseValueTy).modal } else { UInt8(targetBaseMode.HashIndex()) }
             targetBaseTy = pool.WithModal(targetBaseTy, mode)
-            if (ArenaOptRefDepth(pool, targetBaseTy) > baseValRefDims) {
-                baseValRefDims = ArenaOptRefDepth(pool, targetBaseTy)
-            }
+            baseValRefDims = max(baseValRefDims, ArenaOptRefDepth(pool, targetBaseTy))
             targetBaseTy = ArenaOptSubstitute(pool, StripAllRefs(pool, targetBaseTy), instMap)
-            var refIdx: Int64 = 0
-            while (refIdx < baseValRefDims) {
-                targetBaseTy = pool.GetRefTy(targetBaseTy)
-                refIdx++
-            }
+            for (_ in 0..baseValRefDims) { targetBaseTy = pool.GetRefTy(targetBaseTy) }
             let castedBase = TypeCastOrBoxIfNeeded(baseVal, targetBaseTy, loc)
             return ArenaLeftValueInfo(castedBase, path)
         }
@@ -661,8 +638,7 @@ extend Translator {
     }
 
     internal func TranslateInstanceFieldRefAsLeftValue(varDecl: AstVarDecl): ArenaLeftValueInfo {
-        let path = ArrayList<String>()
-        path.add(varDecl.identifier.Val())
+        let path = ArrayList<String>([varDecl.identifier.Val()])
         return ArenaLeftValueInfo(GetCurrentThisObject(), path)
     }
 
