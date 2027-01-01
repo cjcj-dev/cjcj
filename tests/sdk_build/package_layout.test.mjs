@@ -113,15 +113,15 @@ function fakeHostSdk(root) {
   put(root + '/tools/bin/hle', 'hle');
   put(root + '/tools/bin/node', 'node binary');
   for (const name of ['analysis.js', 'package.json'])
-    put(root + '/tools/share/hle/dtsparser/' + name, name);
-  put(root + '/tools/share/hle/dtsparser/download-binary.js', `const RELEASE_TAG = 'old';
+    put(root + '/tools/dtsparser/' + name, name);
+  put(root + '/tools/dtsparser/download-binary.js', `const RELEASE_TAG = 'old';
 const BINARY_URLS = {};
 const BINARY_SHA256 = {};
 const ALLOWED_DOWNLOAD_HOSTS = new Set(['old.example']);
 verifyDownload();`);
-  put(root + '/tools/share/hle/dtsparser/node_modules/typescript/package.json', '{}');
-  put(root + '/tools/share/hle/dtsparser/node_modules/.bin/cjbind', 'cjbind');
-  put(root + '/tools/share/hle/dependencies.json', '{}');
+  put(root + '/tools/dtsparser/node_modules/typescript/package.json', '{}');
+  put(root + '/tools/dtsparser/node_modules/.bin/cjbind', 'cjbind');
+  put(root + '/tools/dtsparser/dependencies.json', '{}');
   put(root + '/tools/share/java/cjprof.jar', 'jar');
   put(root + '/third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py', 'lldb');
   put(root + '/third_party/llvm/bin/lldb', 'lldb');
@@ -150,7 +150,7 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   fs.mkdirSync(dir + '/fresh');
   assert.equal(spawnSync('tar', ['-xzf', main, '-C', dir + '/fresh']).status, 0);
   const sdk = dir + '/fresh/cangjie';
-  for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/share/hle', ...SELF_HOST_LLVM_HANDOFFS])
+  for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/dtsparser/node_modules', ...SELF_HOST_LLVM_HANDOFFS])
     assert.equal(exists(sdk, rel), false, rel + ' must not ship in the main SDK');
   assert.ok(exists(sdk, 'third_party/llvm/lib/libLLVM.so.23.1') && exists(sdk, 'third_party/llvm/bin/lldb'), 'LLVM runtime is kept');
   for (const name of ['analysis.js', 'package.json'])
@@ -190,7 +190,7 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'third_party/llvm/include',
     'third_party/llvm/runtime_shim',
     'tools/bin/node',
-    'tools/share/hle',
+    'tools/dtsparser/node_modules',
     'stdx',
     'share',
   ]) assert.equal(exists(dest, rel), false, rel);
@@ -205,6 +205,16 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'tools/share/java/cjprof.jar',
     'tools/dtsparser/analysis.js',
   ]) assert.equal(exists(dest, rel), true, rel);
+});
+
+test('stagePackagedSdk refuses to ship hle without its parser', (t) => {
+  const dir = tmp(t, 'hle-parser-');
+  fakeHostSdk(dir + '/host');
+  fs.rmSync(dir + '/host/tools/dtsparser', { recursive: true });
+  const stage = () => stagePackagedSdk(dir + '/host', dir + '/sdk', sdkPlatform('linux-x64'));
+  assert.throws(stage, /hle parser is missing/);
+  fs.rmSync(dir + '/host/tools/bin/hle');
+  assert.doesNotThrow(stage);
 });
 
 test('HLE postinstall uses the target cjbind pin and keeps checksum verification', t => {
@@ -562,9 +572,9 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     'stdx',
     'tools/bin/node',
     'tools/bin/node.exe',
-    'tools/share/hle',
-    'tools/share/hle/dtsparser',
-    'tools/share/hle/dtsparser/node_modules',
+    'tools/dtsparser/node_modules',
+    'tools/dtsparser/node_modules/typescript',
+    'tools/dtsparser/dependencies.json',
     'third_party/llvm/include',
     'third_party/llvm/include/llvm/IR',
     'third_party/llvm/runtime_shim',
@@ -668,7 +678,7 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'share',
     'stdx',
     'tools/bin/node',
-    'tools/share/hle',
+    'tools/dtsparser/node_modules',
     'third_party/llvm/include-extra',
     'third_party/llvm/runtime_shim.txt',
     'third_party/other',

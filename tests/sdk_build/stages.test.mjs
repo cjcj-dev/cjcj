@@ -2946,6 +2946,7 @@ test('Intel packaging installs direct cjdb symlink without entry wrappers and ve
     'stdx/darwin_x86_64_cjnative/static/stdx/stdx.chir.cjo',
     'stdx/darwin_x86_64_cjnative/dynamic/stdx/libstdx.chir.dylib',
     'modules/darwin_x86_64_cjnative/std/std.core.cjo', 'tools/config/cangjie-repo.toml', 'tools/bin/node',
+    'tools/dtsparser/analysis.js',
     ...['cjpm', 'cjfmt', 'hle', 'cjcov', 'cjtrace-recover', 'cjcompat'].map(tool => 'tools/bin/' + tool),
   ]) put(sdk + '/' + rel, 'fixture');
   const {child,calls}=darwinStage(dir,'package-sdk',['--sdk',sdk,'--target','darwin-x64','--out',out,'--version','1.0.0','--verify-relocated'],`
