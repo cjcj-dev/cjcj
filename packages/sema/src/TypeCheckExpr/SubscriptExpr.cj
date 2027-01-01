@@ -22,7 +22,7 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
     if (se.indexExprs.isEmpty()) {
         return false
     }
-    SetIsNotAlone(baseExpr)
+    SetReceiverIsNotAlone(baseExpr)
     var baseTy = synthesizer(SynPos.EXPR_ARG, baseExpr)
     let indexTys = ArrayList<Ty>()
     for (indexExpr in se.indexExprs) {

@@ -309,7 +309,7 @@ public class Collector {
             }
         } else if (let Some(subscriptExpr) <- (node as SubscriptExpr)) {
             if (let Some(baseExpr2) <- subscriptExpr.baseExpr) {
-                SetIsNotAlone(baseExpr2)
+                SetReceiverIsNotAlone(baseExpr2)
             }
         } else if (let Some(assignExpr) <- (node as AssignExpr)) {
             if ((let None <- assignExpr.desugarExpr) && (let Some(leftValue) <- assignExpr.leftValue)) {

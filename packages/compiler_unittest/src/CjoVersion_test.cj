@@ -7,7 +7,7 @@ import cjcj::ast.*
 import cjcj::flatbuffers.ReadScalar
 import cjcj::frontend.*
 import cjcj::modules.ASTLoader as HeaderLoader
-import cjcj::modules.{CJO_MAJOR_VERSION, CJO_MINOR_VERSION}
+import cjcj::modules.{CJO_MAJOR_VERSION, CJO_MINOR_VERSION, CJO_PATCH_VERSION}
 import cjcj::basic.DiagKindRefactorName
 import cjcj::basic.DiagnosticEngine as HeaderDiagnostics
 
@@ -37,7 +37,7 @@ public class CjoVersionTest {
         let offset = VersionOffset(data)
         @Expect(data[offset], 2u8)
         @Expect(data[offset + 1], CJO_MINOR_VERSION)
-        @Expect(data[offset + 2], 0u8)
+        @Expect(data[offset + 2], CJO_PATCH_VERSION)
         for (minor in [0u8, 1u8]) {
             let copy = data.clone()
             copy[offset + 1] = minor
@@ -157,7 +157,7 @@ public class CjoVersionTest {
         let offset = VersionOffset(data)
         @Assert(data[offset], 2u8)
         @Assert(data[offset + 1], CJO_MINOR_VERSION)
-        @Assert(data[offset + 2], 0u8)
+        @Assert(data[offset + 2], CJO_PATCH_VERSION)
         let control = VersionLoader(result, data)
         @Expect(control.LoadPackageDependencies(data), true)
         @Expect(result.diag.GetErrorCount(), 0u64)

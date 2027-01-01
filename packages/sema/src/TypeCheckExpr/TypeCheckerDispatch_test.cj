@@ -1,7 +1,7 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::sema.TypeManager
+import cjcj::sema.{SetIsNotAlone, SetReceiverIsNotAlone, TypeManager}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -51,5 +51,24 @@ class TypeCheckerDispatchTest {
 
         @Expect(!checker.Check(ctx, boolTy, reference))
         @Expect(reference.GetTy().getOrThrow().IsInvalid())
+    }
+
+    @TestCase
+    func setIsNotAloneAndReceiverKeepParenSuperDistinct(): Unit {
+        let superRef = RefExpr()
+        superRef.isSuper = true
+        let parenSuper = ParenExpr()
+        parenSuper.expr = Some(superRef)
+        SetIsNotAlone(parenSuper)
+        @Expect(superRef.isAlone, true)
+
+        SetReceiverIsNotAlone(parenSuper)
+        @Expect(superRef.isAlone, false)
+
+        let typeRef = RefExpr()
+        let parenType = ParenExpr()
+        parenType.expr = Some(typeRef)
+        SetIsNotAlone(parenType)
+        @Expect(typeRef.isAlone, false)
     }
 }

@@ -762,6 +762,37 @@ class UpstreamSemaFixesTest {
         @Expect(virtualCallers.toArray(), ["control"])
     }
 
+    // 4a0efc9c, 63e5f727
+    @TestCase
+    func parenthesizedTypeStaticAccessAndSuperRules(): Unit {
+        let valid = CompileSema("""
+            open class Base {
+                public static let value: Int64 = 7
+                public static func make(): Int64 { value }
+                public operator func [](index: Int64): Int64 { index }
+            }
+            class Derived <: Base {
+                public func read(): Int64 {
+                    let a = (Base).value
+                    let b = ((Base)).make()
+                    let c = (super)[1]
+                    a + b + c
+                }
+            }
+            """)
+        @Expect(valid.ok, true)
+        @Expect(valid.diag.GetErrorCount(), 0u64)
+
+        let standaloneSuper = CompileSema("""
+            open class Base {}
+            class Derived <: Base {
+                public func bad(): Unit { let _ = (super) }
+            }
+            """)
+        @Expect(standaloneSuper.ok, false)
+        @Expect(CountKind(standaloneSuper, DiagKindRefactor.sema_illegal_super_alone), 1)
+    }
+
     @TestCase
     func genericCallWithGenericEnumCtorReportsBothDiags(): Unit {
         let result = CompileSema("""

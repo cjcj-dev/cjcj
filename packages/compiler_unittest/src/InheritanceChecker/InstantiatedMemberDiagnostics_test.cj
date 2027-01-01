@@ -71,7 +71,7 @@ public class InstantiatedMemberDiagnosticsTest {
         let legal = (pkg.files[0].decls[2] as ClassDecl).getOrThrow()
         let members = checker.GetStoredMembersForDecl(legal)
         for (name in ["scope", "mode", "typed"]) { @Expect(members.Get(name).size, 2) }
-        let key = DeclTySeqKey(legal, [TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)])
+        let key = DeclTySeqKey(legal, [TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)], file: pkg.files[0])
         @Assert(checker.HasCheckedSignaturesForTest(key))
         @Expect(checker.DiagnosticGroupCountForTest(), 0)
         @Expect(ci.diag.getOrThrow().GetErrorCount(), 0u64)
@@ -95,7 +95,7 @@ public class InstantiatedMemberDiagnosticsTest {
         let decl = (pkg.files[0].decls[0] as ClassDecl).getOrThrow()
         let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
         let args = ArrayList<Ty>([integer, integer])
-        let key = DeclTySeqKey(decl, args.toArray())
+        let key = DeclTySeqKey(decl, args.toArray(), file: pkg.files[0])
         checker.PushInstantiationTrigger(RequireTopLevelFunc(pkg, "use"), decl, args)
         CheckInstMemberSignaturesForTest(checker, decl, args)
         checker.PopInstantiationTrigger()
@@ -122,7 +122,8 @@ public class InstantiatedMemberDiagnosticsTest {
         checker.PushInstantiationTrigger(RequireTopLevelFunc(pkg, "nextUse"), decl, nextArgs)
         CheckInstMemberSignaturesForTest(checker, decl, nextArgs)
         checker.PopInstantiationTrigger()
-        let nextPairs = checker.DiagnosticPairsForTest(DeclTySeqKey(decl, nextArgs.toArray())).getOrThrow()
+        let nextPairs = checker.DiagnosticPairsForTest(
+            DeclTySeqKey(decl, nextArgs.toArray(), file: pkg.files[0])).getOrThrow()
         @Assert(nextPairs.size, 1)
         @Expect(nextPairs[0][0].begin.line, 2)
         @Expect(nextPairs[0][1].begin.line, 4)
@@ -161,7 +162,7 @@ public class InstantiatedMemberDiagnosticsTest {
         let members = checker.GetStoredMembersForDecl(decl)
         @Expect(members.Size(), 8)
         @Expect(members.Get("overload").size, 2)
-        let key = DeclTySeqKey(decl, [TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)])
+        let key = DeclTySeqKey(decl, [TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)], file: pkg.files[0])
         @Expect(checker.HasCheckedSignaturesForTest(key))
         @Expect(checker.DiagnosticPairsForTest(key).isNone())
     }
@@ -252,7 +253,7 @@ func third(x: A<Bad>): Unit {}
             opts: ci.globalOptions)
         let decl = (pkg.files[0].decls[1] as ExtendDecl).getOrThrow()
         let args = ArrayList<Ty>([TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)])
-        let key = DeclTySeqKey(decl, args.toArray())
+        let key = DeclTySeqKey(decl, args.toArray(), file: pkg.files[0])
         for (site in [RequireTopLevelFunc(pkg, "first"), RequireTopLevelFunc(pkg, "second")]) {
             checker.PushInstantiationTrigger(site, decl, args)
             CheckInstMemberSignaturesForTest(checker, decl, args)

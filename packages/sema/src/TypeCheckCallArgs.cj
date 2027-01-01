@@ -675,7 +675,7 @@ private func HasBaseOfPlaceholderTy(typeManager: TypeManager, diag: Option<Basic
     if (typeManager.GetUnsolvedTyVars().isEmpty()) { return false }
     if (let Some(memberAccess) <- (expr as MemberAccess)) {
         if (let Some(baseExpr) <- memberAccess.baseExpr) {
-            SetIsNotAlone(baseExpr)
+            SetReceiverIsNotAlone(baseExpr)
             if (HasBaseOfPlaceholderTy(typeManager, diag, ctx, Some(baseExpr), exprSynthesizer)) {
                 return true
             }

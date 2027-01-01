@@ -123,15 +123,27 @@ public func UnwrapParenExpr(expr: Expr): Expr {
     return current
 }
 
-// Only a direct `super` is a valid member access receiver.
+// Only member and subscript receivers can use parenthesized super.
 public func SetReceiverIsNotAlone(baseExpr: Expr): Unit {
-    let inner = UnwrapParenExpr(baseExpr)
-    if (baseExpr is ParenExpr && let Some(ref) <- (inner as RefExpr) && ref.isSuper) { return }
-    SetIsNotAlone(inner)
+    SetIsNotAlone(if (IsThisOrSuper(baseExpr)) { UnwrapParenExpr(baseExpr) } else { baseExpr })
 }
 
 public func SetIsNotAlone(baseExpr: Expr): Unit {
-    if (let Some(nameRef) <- (baseExpr as NameReferenceExpr)) {
+    var inner = baseExpr
+    var wrappedInParen = false
+    while (let Some(paren) <- (inner as ParenExpr)) {
+        if (let Some(expr) <- paren.expr) {
+            inner = expr
+            wrappedInParen = true
+        } else {
+            return
+        }
+    }
+    // A parenthesized `super` is not a direct member access base, so keep it reported as a standalone `super`.
+    if (wrappedInParen && let Some(ref) <- (inner as RefExpr) && ref.isSuper) {
+        return
+    }
+    if (let Some(nameRef) <- (inner as NameReferenceExpr)) {
         nameRef.isAlone = false
     }
 }
