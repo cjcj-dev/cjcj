@@ -96,6 +96,9 @@ const SELF_HOST_HANDOFF_FILES = [
   'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o',
 ];
 
+// Packaging must not depend on what the downloader contains.
+const DOWNLOADER = "const config = require('./cjbind.json');\nverifyDownload(config);\n";
+
 function fakeHostSdk(root) {
   put(root + '/LICENSE', 'license');
   put(root + '/envsetup.sh', 'export CANGJIE_HOME=fixture\n');
@@ -114,11 +117,7 @@ function fakeHostSdk(root) {
   put(root + '/tools/bin/node', 'node binary');
   for (const name of ['analysis.js', 'package.json'])
     put(root + '/tools/dtsparser/' + name, name);
-  put(root + '/tools/dtsparser/download-binary.js', `const RELEASE_TAG = 'old';
-const BINARY_URLS = {};
-const BINARY_SHA256 = {};
-const ALLOWED_DOWNLOAD_HOSTS = new Set(['old.example']);
-verifyDownload();`);
+  put(root + '/tools/dtsparser/download-binary.js', DOWNLOADER);
   put(root + '/tools/dtsparser/node_modules/typescript/package.json', '{}');
   put(root + '/tools/dtsparser/node_modules/.bin/cjbind', 'cjbind');
   put(root + '/tools/dtsparser/dependencies.json', '{}');
@@ -155,9 +154,10 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   assert.ok(exists(sdk, 'third_party/llvm/lib/libLLVM.so.23.1') && exists(sdk, 'third_party/llvm/bin/lldb'), 'LLVM runtime is kept');
   for (const name of ['analysis.js', 'package.json'])
     assert.equal(fs.readFileSync(sdk + '/tools/dtsparser/' + name, 'utf8'), name);
-  const downloader = fs.readFileSync(sdk + '/tools/dtsparser/download-binary.js', 'utf8');
-  assert.ok(downloader.includes(loadPins().toolchains.cjbind['linux-x64'].url));
-  assert.deepEqual(fs.readdirSync(sdk + '/tools/dtsparser').sort(), ['analysis.js', 'download-binary.js', 'package.json']);
+  assert.equal(fs.readFileSync(sdk + '/tools/dtsparser/download-binary.js', 'utf8'), DOWNLOADER);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sdk + '/tools/dtsparser/cjbind.json', 'utf8')).binaryUrls,
+    { linux: loadPins().toolchains.cjbind['linux-x64'].url });
+  assert.deepEqual(fs.readdirSync(sdk + '/tools/dtsparser').sort(), ['analysis.js', 'cjbind.json', 'download-binary.js', 'package.json']);
   assert.ok(exists(sdk, 'tools/bin/hle'));
   assert.ok(exists(sdk, 'tools/share/java/cjprof.jar'), 'unrelated tools/share content is kept');
   assert.ok(exists(sdk, 'third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py'), 'LLDB Python module is kept');
@@ -217,27 +217,31 @@ test('stagePackagedSdk refuses to ship hle without its parser', (t) => {
   assert.doesNotThrow(stage);
 });
 
-test('HLE postinstall uses the target cjbind pin and keeps checksum verification', t => {
+test('HLE postinstall reads the target cjbind pin from cjbind.json and its script ships verbatim', t => {
   const dir = tmp(t, 'hle-download-');
   fakeHostSdk(dir + '/host');
   const { cjbind } = loadPins().toolchains;
   for (const key of ['linux-x64', 'linux-aarch64', 'windows-x64', 'darwin-arm64', 'darwin-x64']) {
     const platform = sdkPlatform(key);
     stagePackagedSdk(dir + '/host', dir + '/sdk', platform);
-    const script = fs.readFileSync(dir + '/sdk/tools/dtsparser/download-binary.js', 'utf8');
-    assert.doesNotMatch(script, /old\.example/);
+    const parser = dir + '/sdk/tools/dtsparser/';
+    assert.equal(fs.readFileSync(parser + 'download-binary.js', 'utf8'), DOWNLOADER);
+    const config = JSON.parse(fs.readFileSync(parser + 'cjbind.json', 'utf8'));
     if (key === 'darwin-x64') {
-      assert.match(script, /hle -b/);
-      assert.doesNotMatch(script, /darwin-arm64/);
+      assert.deepEqual(config, {
+        unsupportedMessage: `No Intel Mac cjbind release. Build ${cjbind['darwin-x64-source'].url} at ${cjbind.version} and pass its path to hle -b.`,
+      });
       continue;
     }
     const pin = cjbind[key];
     const asset = key.replace('aarch64', 'arm64') + '-static' + platform.exe;
     assert.equal(pin.url, `https://github.com/cjbind/cjbind/releases/download/${cjbind.version}/cjbind-${asset}`);
-    assert.ok(script.includes(JSON.stringify({ [platform.os]: pin.url })));
-    assert.ok(script.includes(JSON.stringify({ [platform.os]: pin.sha256 })));
-    assert.match(script, /release-assets\.githubusercontent\.com/);
-    assert.match(script, /verifyDownload\(\);/);
+    assert.deepEqual(config, {
+      releaseTag: cjbind.version,
+      binaryUrls: { [platform.os]: pin.url },
+      binarySha256: { [platform.os]: pin.sha256 },
+      allowedDownloadHosts: ['github.com', 'release-assets.githubusercontent.com'],
+    });
   }
 });
 
