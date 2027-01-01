@@ -4,6 +4,11 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.*
 
+private func IsInterfaceMember(member: MemberSignature): Bool {
+    let outerDecl = member.decl.flatMap({ decl => decl.outerDecl }) ?? return false
+    return outerDecl.astKind == ASTKind.INTERFACE_DECL
+}
+
 extend StructInheritanceChecker {
     internal func RemoveAbstractMembers(members: MemberMap): Unit {
         members.RemoveIf({ signature => signature.decl.map({ decl => decl.TestAttr(Attribute.ABSTRACT) }) ?? false })
@@ -22,29 +27,11 @@ extend StructInheritanceChecker {
             if (let Some(childFuncTy) <- childTy) {
                 var hasConsistentReturnTy = true
                 if (status[0]) {
-                    var parentAbstract = false
-                    if (let Some(parentDecl) <- parent.decl) {
-                        parentAbstract = parentDecl.TestAttr(Attribute.ABSTRACT)
-                    }
-                    var childAbstract = false
-                    if (let Some(childDecl) <- child.decl) {
-                        childAbstract = childDecl.TestAttr(Attribute.ABSTRACT)
-                    }
+                    let parentAbstract = parent.decl.map({ decl => decl.TestAttr(Attribute.ABSTRACT) }) ?? false
+                    let childAbstract = child.decl.map({ decl => decl.TestAttr(Attribute.ABSTRACT) }) ?? false
                     let isValidOverride = parentAbstract || !childAbstract
                     hasConsistentReturnTy = isValidOverride && AreReturnTypesCompatible(parentFuncTy, childFuncTy)
-                    var bothInterfaceMember = false
-                    if (status[1]) {
-                        if (let Some(childDecl) <- child.decl) {
-                            if (let Some(parentDecl) <- parent.decl) {
-                                if (let Some(childOuter) <- childDecl.outerDecl) {
-                                    if (let Some(parentOuter) <- parentDecl.outerDecl) {
-                                        bothInterfaceMember = childOuter.astKind == ASTKind.INTERFACE_DECL &&
-                                            parentOuter.astKind == ASTKind.INTERFACE_DECL
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    let bothInterfaceMember = status[1] && IsInterfaceMember(child) && IsInterfaceMember(parent)
                     let needUpdateTy = bothInterfaceMember && (!parentAbstract || childAbstract) &&
                         AreReturnTypesCompatible(childFuncTy, parentFuncTy)
                     hasConsistentReturnTy = hasConsistentReturnTy || needUpdateTy

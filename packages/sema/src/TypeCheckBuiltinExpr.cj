@@ -434,12 +434,8 @@ public func ChkSizedArrayElement(typeManager: TypeManager, elemTargetTy: Ty, arr
     // type-checks its body against the element type and can leave builtin constructor references
     // invalid when the function-form check follows. A named `repeat:` lambda remains a value and
     // keeps the ordinary element-form probe below.
-    var isLambdaInitializer = false
-    if (arrayExpr.args.size > 1 && arrayExpr.args[1].name.Empty()) {
-        if (let Some(expr) <- arrayExpr.args[1].expr) {
-            isLambdaInitializer = expr.astKind == ASTKind.LAMBDA_EXPR
-        }
-    }
+    let isLambdaInitializer = arrayExpr.args.size > 1 && arrayExpr.args[1].name.Empty() &&
+        (arrayExpr.args[1].expr.map({ expr => expr.astKind == ASTKind.LAMBDA_EXPR }) ?? false)
     if (!isLambdaInitializer) {
         try (scope = PData.CommitScope(typeManager.constraints)) {
             try (suppressor = DiagSuppressor(diag)) {
@@ -1137,8 +1133,4 @@ private func JoinCaseTysForBuiltin(typeManager: TypeManager, tys: ArrayList<Ty>,
         tySet.Add(ty)
     }
     return JoinAsVisibleTy(typeManager, tySet, curFile: curFile)
-}
-
-public func SelfhostPortStatus_TypeCheckBuiltinExpr(): Bool {
-    return true
 }

@@ -117,10 +117,8 @@ extend StructInheritanceChecker {
         if (let Some(parentProp) <- (parentDecl as PropDecl)) {
             if (let Some(childProp) <- (child as PropDecl)) {
                 // The mode of an instance property is also its receiver mode, so copy types are exempt only when static.
-                var isStaticCopy = false
-                if (childProp.TestAttr(Attribute.STATIC) && (let Some(ty) <- childSig.ty)) {
-                    isStaticCopy = typeManager.IsModalCopyType(ty)
-                }
+                let isStaticCopy = childProp.TestAttr(Attribute.STATIC) &&
+                    (childSig.ty.map({ ty => typeManager.IsModalCopyType(ty) }) ?? false)
                 let sameMode = isStaticCopy || PropertyMode(parentProp) == PropertyMode(childProp)
                 if (!HasSameDataType(parent, childSig) || !sameMode || !parent.inconsistentTypes.IsEmpty()) {
                     DiagnoseRefactor(diag, DiagKindRefactor.sema_property_override_implement_type_diff, child).Emit()

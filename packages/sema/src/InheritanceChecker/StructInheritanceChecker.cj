@@ -7,10 +7,6 @@ import cjcj::modules.SemaImportManager
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::sema.*
 
-public func SelfhostPortStatus_InheritanceChecker_StructInheritanceChecker(): Bool {
-    return true
-}
-
 public class StructInheritanceChecker {
     public let diag: DiagnosticEngine
     public let typeManager: TypeManager

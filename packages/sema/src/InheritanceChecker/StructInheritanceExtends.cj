@@ -212,17 +212,10 @@ extend StructInheritanceChecker {
                     return None
                 }
             }
-            var noRelatedImpl = false
-            if (let None <- hasSubImpl) {
-                noRelatedImpl = true
-            }
-            if (let Some(_) <- hasSuperImpl) {
-                noRelatedImpl = false
-            }
-            if (noRelatedImpl) {
+            if (hasSubImpl.isNone() && hasSuperImpl.isNone()) {
                 continue
             }
-            let nextSkip = if (let Some(_) <- hasSubImpl) { true } else { false }
+            let nextSkip = hasSubImpl.isSome()
             if (let Some(previousSkip) <- skipExtend) {
                 if (previousSkip != nextSkip) {
                     let builder = DiagnoseRefactor(

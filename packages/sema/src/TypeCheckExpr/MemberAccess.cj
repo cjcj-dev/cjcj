@@ -156,14 +156,7 @@ extend TypeChecker {
             let primitiveTy = TypeManager.GetPrimitiveTy(typeKind)
             for (target in impl.ExtendFieldLookup(ctx, ma.curFile.getOrThrow(), Some(primitiveTy), ma.field.Val())) {
                 if (!target.TestAttr(Attribute.STATIC)) {
-                    var found = false
-                    for (candidate in candidates) {
-                        if (candidate == target) {
-                            found = true
-                            break
-                        }
-                    }
-                    if (!found) {
+                    if (!candidates.contains(target)) {
                         candidates.add(target)
                     }
                     targetTys.add(primitiveTy)
@@ -278,14 +271,7 @@ extend TypeChecker {
                     genericsTy.upperBounds.add(upperBound)
                 }
                 for (sumTy in constraint.sum.values) {
-                    var found = false
-                    for (upperBound in genericsTy.upperBounds) {
-                        if (upperBound == sumTy) {
-                            found = true
-                            break
-                        }
-                    }
-                    if (!found) {
+                    if (!genericsTy.upperBounds.contains(sumTy)) {
                         genericsTy.upperBounds.add(sumTy)
                     }
                 }
@@ -531,14 +517,7 @@ extend TypeChecker {
             let candidates = ArrayList<Decl>()
             for ((_, targets) in allTargets) {
                 for (target in targets) {
-                    var found = false
-                    for (candidate in candidates) {
-                        if (candidate == target) {
-                            found = true
-                            break
-                        }
-                    }
-                    if (!found) {
+                    if (!candidates.contains(target)) {
                         candidates.add(target)
                     }
                 }
