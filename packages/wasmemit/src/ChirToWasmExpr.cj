@@ -145,10 +145,7 @@ extend ChirWasmEmitter {
                 let lBox = f.addLocal(WASM_I32)
                 f.i32Const(16); f.call(rt.fnAlloc); f.localSet(lBox)
                 // Virtual calls and type tests on the box read its type ID at offset 0.
-                let boxedDef = types.ReadType(valTy).defId
-                if (boxedDef != ARENA_INVALID_ID) {
-                    f.localGet(lBox); f.i32Const(typeIdOfDef(boxedDef)); f.i32Store(offset: 0u32)
-                }
+                f.localGet(lBox); f.i32Const(typeIdOfType(valTy)); f.i32Store(offset: 0u32)
                 f.localGet(lBox)
                 emitVal(valId)
                 emitStoreValue(f, valTy, offset: 8u32)
@@ -182,7 +179,7 @@ extend ChirWasmEmitter {
                 let trow = types.ReadType(targetTy)
                 let tids: Array<Int32> = if (trow.defId != ARENA_INVALID_ID) {
                     collectMatchingTypeIds(trow.defId)
-                } else { [0i32] }
+                } else { [typeIdOfType(targetTy)] }
                 let lObj = f.addLocal(WASM_I32)
                 let lTid = f.addLocal(WASM_I32)
                 emitVal(objId); f.localSet(lObj)

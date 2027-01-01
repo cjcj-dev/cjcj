@@ -342,7 +342,7 @@ private func BuildRawArrayElementProbe(): Array<UInt8> {
     emitted.wasmBytes
 }
 
-// Boxes a struct and tests the box against its own type and against another struct type.
+// Boxes structs and builtin values and tests each box against its own type and against other types.
 private func BuildBoxedTypeTestProbe(): Array<UInt8> {
     let types = ChirTypeArena()
     let pkg = ChirArenaPackage(types, name: "boxtype")
@@ -373,7 +373,10 @@ private func BuildBoxedTypeTestProbe(): Array<UInt8> {
     let boxedTy = addStruct("Boxed")
     let otherTy = addStruct("Other")
     let exports = HashMap<String, String>()
-    for ((name, target) in [("isBoxed", boxedTy), ("isOther", otherTy)]) {
+    let boolTy = types.GetBoolTy()
+    for ((name, boxedTy, target) in [("isBoxed", boxedTy, boxedTy), ("isOther", boxedTy, otherTy),
+        ("intIsInt", i64Ty, i64Ty), ("intIsBool", i64Ty, boolTy), ("intIsBoxed", i64Ty, boxedTy),
+        ("boxedIsInt", boxedTy, i64Ty)]) {
         var fnRow = FuncSlot()
         fnRow.name = types.strings.Intern(name)
         fnRow.sourceName = fnRow.name
@@ -781,6 +784,7 @@ WebAssembly.instantiate(wasm, { cj: {
     process.stdout.write('ok');
   } else if (mode === 'boxedType') {
     assert.deepEqual([e.isBoxed(), e.isOther()], [1, 0]);
+    assert.deepEqual([e.intIsInt(), e.intIsBool(), e.intIsBoxed(), e.boxedIsInt()], [1, 0, 0, 0]);
     process.stdout.write('ok');
   } else if (mode === 'enumPayload') {
     for (const flag of [0, 1]) {

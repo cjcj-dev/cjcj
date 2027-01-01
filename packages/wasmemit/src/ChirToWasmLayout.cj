@@ -92,6 +92,13 @@ extend ChirWasmEmitter {
         return tid
     }
 
+    // Runtime type ID of a boxed value. Types without a definition (Int64, Bool, tuples, ...)
+    // are interned, so their type identifies them; negative IDs keep them apart from definitions.
+    func typeIdOfType(id: ChirTypeId): Int32 {
+        let defId = types.ReadType(id).defId
+        if (defId != ARENA_INVALID_ID) { typeIdOfDef(defId) } else { -1i32 - Int32(id) }
+    }
+
     private func recordSubtype(parentDef: DefId, childDef: DefId): Unit {
         if (parentDef == childDef) { return }
         let set = match (subtypeDefsMap.get(parentDef)) {
