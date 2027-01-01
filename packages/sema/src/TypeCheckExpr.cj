@@ -14,16 +14,9 @@ public func CheckOptionBox(typeManager: TypeManager, target: Ty, ty: Ty): Bool {
         return true
     }
     var currentTarget = target
-    var keepGoing = true
-    while (keepGoing) {
-        if (Ty.IsTyCorrect(currentTarget) && currentTarget.IsCoreOptionType() && currentTarget.typeArgs.size == 1) {
-            currentTarget = currentTarget.typeArgs[0]
-            if (typeManager.IsTyEqual(ty, currentTarget)) {
-                return true
-            }
-        } else {
-            keepGoing = false
-        }
+    while (Ty.IsTyCorrect(currentTarget) && currentTarget.IsCoreOptionType() && currentTarget.typeArgs.size == 1) {
+        currentTarget = currentTarget.typeArgs[0]
+        if (typeManager.IsTyEqual(ty, currentTarget)) { return true }
     }
     return false
 }
@@ -35,50 +28,28 @@ public func GenerateTypeMappingForTypeAliasDecl(typeManager: TypeManager, tad: T
 
 private func GenerateTypeMappingForTypeAliasDeclVisit(typeManager: TypeManager, tad: TypeAliasDecl,
     visited: HashSet<Decl>): TypeSubst {
-    let mapping = TypeSubst()
-    if (let None <- tad.typeNode) {
-        return mapping
-    }
-    if (visited.contains(tad)) {
-        return mapping
-    }
-    visited.add(tad)
-    let typeNode = UnwrapParenType(tad.typeNode.getOrThrow())
-    if (!Ty.IsTyCorrect(typeNode.GetTy())) {
-        return mapping
-    }
-    let targetOpt = typeNode.GetTarget()
-    if (let None <- targetOpt) {
-        return mapping
-    }
-    let target = targetOpt.getOrThrow()
+    let syntax = tad.typeNode ?? return TypeSubst()
+    if (!visited.add(tad)) { return TypeSubst() }
+    let typeNode = UnwrapParenType(syntax)
+    let ty = typeNode.GetTy() ?? return TypeSubst()
+    if (!Ty.IsTyCorrect(ty)) { return TypeSubst() }
+    let target = typeNode.GetTarget() ?? return TypeSubst()
     if (let Some(targetAlias) <- (target as TypeAliasDecl)) {
+        let typeArgs = resolvedAliasArguments(GetSyntaxTypeArguments(typeNode)) ?? return TypeSubst()
         let nested = GenerateTypeMappingForTypeAliasDeclVisit(typeManager, targetAlias, visited)
-        let typeArgs = ArrayList<Ty>()
-        if (let Some(typeArguments) <- GetSyntaxTypeArguments(typeNode)) {
-            for (typeArg in typeArguments) {
-                typeArgs.add(typeArg.GetTy().getOrThrow())
-            }
-        }
         SubstituteTypeForTypeAliasTypeMapping(typeManager, targetAlias, typeArgs, nested)
         return nested
     }
-    if (let Some(ty) <- typeNode.GetTy()) {
-        for (arg in ty.typeArgs) {
-            if (let Some(genTy) <- (arg as GenericsTy)) {
-                mapping.Put(genTy, genTy)
-            }
-        }
+    let mapping = TypeSubst()
+    for (arg in ty.typeArgs) {
+        if (let Some(genTy) <- (arg as GenericsTy)) { mapping.Put(genTy, genTy) }
     }
     return mapping
 }
 
 private func SubstituteTypeForTypeAliasTypeMapping(typeManager: TypeManager, tad: TypeAliasDecl,
     typeArgs: ArrayList<Ty>, mapping: TypeSubst): Unit {
-    if (let None <- tad.generic) {
-        return
-    }
-    let generic = tad.generic.getOrThrow()
+    let generic = tad.generic ?? return ()
     if (generic.typeParameters.size != typeArgs.size) {
         return
     }
@@ -91,65 +62,41 @@ private func SubstituteTypeForTypeAliasTypeMapping(typeManager: TypeManager, tad
             }
         }
     }
-    var mapIdx: Int64 = 0
-    while (mapIdx < mapping.entries.size) {
-        mapping.entries.SetValueAt(mapIdx, typeManager.SubstituteTypeAliasInTy(mapping.entries.ValueAt(mapIdx), needSubstituteGeneric: true,
-            typeMapping: aliasParamMapping))
-        mapIdx++
+    for (i in 0..mapping.entries.size) {
+        mapping.entries.SetValueAt(i, typeManager.SubstituteTypeAliasInTy(mapping.entries.ValueAt(i),
+            needSubstituteGeneric: true, typeMapping: aliasParamMapping))
     }
 }
 
-// C++ src/Sema/TypeCheckerImpl.h:1548-1572 GenerateTypeMappingForTypeAliasUse<Type>.
+private func resolvedAliasArguments(syntax: Option<ArrayList<Type>>): Option<ArrayList<Ty>> {
+    let args = syntax ?? return Some(ArrayList<Ty>(0))
+    let resolved = ArrayList<Ty>(args.size)
+    for (arg in args) {
+        // An unresolved argument invalidates the entire positional mapping.
+        resolved.add(arg.GetTy() ?? return None)
+    }
+    return Some(resolved)
+}
+
 public func GenerateTypeMappingForTypeAliasUse(typeManager: TypeManager, tad: TypeAliasDecl,
     usage: Type): TypeSubst {
-    if (let None <- tad.typeNode) {
-        return TypeSubst()
-    }
-    let typeArgs = ArrayList<Ty>()
-    if (let Some(typeArguments) <- GetSyntaxTypeArguments(usage)) {
-        for (typeArg in typeArguments) {
-            typeArgs.add(typeArg.GetTy().getOrThrow())
-        }
-    }
-    let target = UnwrapParenType(tad.typeNode.getOrThrow()).GetTarget()
-    if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {
-        return GenerateTypeMapping(tad, typeArgs)
-    }
-    let mapping = GenerateTypeMappingForTypeAliasDecl(typeManager, tad)
-    SubstituteTypeForTypeAliasTypeMapping(typeManager, tad, typeArgs, mapping)
-    let directMapping = GenerateTypeMapping(tad, typeArgs)
-    var mapIdx: Int64 = 0
-    while (mapIdx < directMapping.entries.size) {
-        mapping.Put(directMapping.entries.KeyAt(mapIdx).value, directMapping.entries.ValueAt(mapIdx))
-        mapIdx++
-    }
-    return mapping
+    return aliasUseMapping(typeManager, tad, GetSyntaxTypeArguments(usage))
 }
 
-// C++ src/Sema/TypeCheckerImpl.h:1548-1572 GenerateTypeMappingForTypeAliasUse<NameReferenceExpr>.
 public func GenerateTypeMappingForTypeAliasUse(typeManager: TypeManager, tad: TypeAliasDecl,
     usage: NameReferenceExpr): TypeSubst {
-    if (let None <- tad.typeNode) {
-        return TypeSubst()
-    }
-    let typeArgs = ArrayList<Ty>()
-    if (let Some(typeArguments) <- GetSyntaxTypeArguments(usage)) {
-        for (typeArg in typeArguments) {
-            typeArgs.add(typeArg.GetTy().getOrThrow())
-        }
-    }
-    let target = UnwrapParenType(tad.typeNode.getOrThrow()).GetTarget()
-    if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {
-        return GenerateTypeMapping(tad, typeArgs)
-    }
+    return aliasUseMapping(typeManager, tad, GetSyntaxTypeArguments(usage))
+}
+
+private func aliasUseMapping(typeManager: TypeManager, tad: TypeAliasDecl, args: Option<ArrayList<Type>>): TypeSubst {
+    let syntax = tad.typeNode ?? return TypeSubst()
+    let typeArgs = resolvedAliasArguments(args) ?? return TypeSubst()
+    let direct = GenerateTypeMapping(tad, typeArgs)
+    let target = UnwrapParenType(syntax).GetTarget() ?? return direct
+    if (target.astKind != ASTKind.TYPE_ALIAS_DECL) { return direct }
     let mapping = GenerateTypeMappingForTypeAliasDecl(typeManager, tad)
     SubstituteTypeForTypeAliasTypeMapping(typeManager, tad, typeArgs, mapping)
-    let directMapping = GenerateTypeMapping(tad, typeArgs)
-    var mapIdx: Int64 = 0
-    while (mapIdx < directMapping.entries.size) {
-        mapping.Put(directMapping.entries.KeyAt(mapIdx).value, directMapping.entries.ValueAt(mapIdx))
-        mapIdx++
-    }
+    typeManager.mergeTypeSubst(mapping, direct)
     return mapping
 }
 
@@ -159,18 +106,10 @@ public func GetLastTypeAliasTarget(decl: TypeAliasDecl): TypeAliasDecl {
 }
 
 private func GetLastTypeAliasTargetVisit(decl: TypeAliasDecl, visited: HashSet<Decl>): TypeAliasDecl {
-    if (visited.contains(decl)) {
-        return decl
-    }
-    visited.add(decl)
-    if (let Some(typeNode) <- decl.typeNode) {
-        if (let Some(realTarget) <- UnwrapParenType(typeNode).GetTarget()) {
-            if (let Some(innerAlias) <- (realTarget as TypeAliasDecl)) {
-                if (innerAlias.typeNode.isSome()) {
-                    return GetLastTypeAliasTargetVisit(innerAlias, visited)
-                }
-            }
-        }
-    }
-    return decl
+    if (!visited.add(decl)) { return decl }
+    let typeNode = decl.typeNode ?? return decl
+    let target = UnwrapParenType(typeNode).GetTarget() ?? return decl
+    let inner = (target as TypeAliasDecl) ?? return decl
+    if (inner.typeNode.isNone()) { return decl }
+    return GetLastTypeAliasTargetVisit(inner, visited)
 }

@@ -522,8 +522,7 @@ public class TypeManager {
     internal func BindResolvedImportedFileMap(fileHash: UInt64, fileMap: HashMap<String, ArrayList<Decl>>,
         delta!: Option<(String, ArrayList<Decl>)> = None): Unit {
         // A private map can contain TypeManager-only imports. Merge subsequent writes into it.
-        if (!sharedResolvedFileHashes.contains(fileHash) && resolvedImportedDeclsMap.contains(fileHash)) {
-            let owned = resolvedImportedDeclsMap[fileHash]
+        if (!sharedResolvedFileHashes.contains(fileHash) && (let Some(owned) <- resolvedImportedDeclsMap.get(fileHash))) {
             if (let Some((name, decls)) <- delta) {
                 localImportMerges.Add(fileHash, owned, name, decls)
             } else {
@@ -544,43 +543,38 @@ public class TypeManager {
     }
 
     public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
-        if (sharedResolvedFileHashes.remove(fileHash)) {
+        let fileMap = if (sharedResolvedFileHashes.remove(fileHash)) {
             boundImportMerges.Finish()
             let detached = HashMap<String, ArrayList<Decl>>()
             for ((key, values) in resolvedImportedDeclsMap[fileHash]) { detached[key] = values }
             resolvedImportedDeclsMap[fileHash] = detached
-        } else if (!resolvedImportedDeclsMap.contains(fileHash)) {
-            resolvedImportedDeclsMap[fileHash] = HashMap<String, ArrayList<Decl>>()
+            detached
+        } else if (let Some(owned) <- resolvedImportedDeclsMap.get(fileHash)) {
+            owned
+        } else {
+            let created = HashMap<String, ArrayList<Decl>>()
+            resolvedImportedDeclsMap[fileHash] = created
+            created
         }
-        localImportMerges.Add(fileHash, resolvedImportedDeclsMap[fileHash], name, decls)
+        localImportMerges.Add(fileHash, fileMap, name, decls)
         RecordResolvedImportedTypeAliases(name, decls)
     }
 
     private func RecordTypeAlias(decl: Decl, alias: String): Unit {
-        var keyDecl = decl
-        var redirectedTypeAlias = false
-        if (let Some(typeAliasDecl) <- (decl as TypeAliasDecl)) {
-            if (let Some(typeNode) <- typeAliasDecl.typeNode) {
-                if (let Some(originDecl) <- typeNode.GetTarget()) {
-                    // are indexed by the aliased declaration so extend visibility can find them.
-                    keyDecl = originDecl
-                    redirectedTypeAlias = true
-                }
-            }
+        let origin = (decl as TypeAliasDecl).flatMap({ aliasDecl => aliasDecl.typeNode }).flatMap({ t => t.GetTarget() })
+        let key = DeclAliasKey(origin ?? decl)
+        let values = if (let Some(existing) <- declToTypeAlias.get(key)) {
+            existing
+        } else {
+            let created = HashSet<String>()
+            declToTypeAlias[key] = created
+            created
         }
-        let key = DeclAliasKey(keyDecl)
-        if (!declToTypeAlias.contains(key)) {
-            declToTypeAlias[key] = HashSet<String>()
-        }
-        if (let Some(values) <- declToTypeAlias.get(key)) {
-            values.add(alias)
-            // Mirror C++ ImportManager.cpp:1176-1179: when a non-typealias imported name differs from the
-            // decl's own identifier, record BOTH so cross-package extend-member visibility
-            // (IsDeclAccessible's type-alias fallback) can resolve via the decl's real name.
+        values.add(alias)
+        // Extend visibility also looks up ordinary renamed imports by their declared name.
+        if (origin.isNone()) {
             let ident = decl.identifier.Val()
-            if (!redirectedTypeAlias && ident != alias) {
-                values.add(ident)
-            }
+            if (ident != alias) { values.add(ident) }
         }
     }
 

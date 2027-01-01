@@ -7,6 +7,30 @@ import std.unittest.testmacro.*
 @Test
 class GetRealTargetFastPathTest {
     @TestCase
+    func aliasMappingWaitsForResolvedArguments(): Unit {
+        let manager = TypeManager()
+        let param = GenericParamDecl()
+        let ty = manager.GetGenericsTy(param)
+        param.SetTy(ty)
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        let alias = TypeAliasDecl()
+        alias.generic = generic
+        alias.typeNode = RefType()
+        let argument = RefType()
+        let syntax = RefType()
+        syntax.typeArguments.add(argument)
+        let reference = RefExpr()
+        reference.typeArguments.add(argument)
+        @Expect(GenerateTypeMappingForTypeAliasUse(manager, alias, syntax).entries.size, 0)
+        @Expect(GenerateTypeMappingForTypeAliasUse(manager, alias, reference).entries.size, 0)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        argument.SetTy(integer)
+        @Expect(GenerateTypeMappingForTypeAliasUse(manager, alias, syntax).Get(ty) == Some<Ty>(integer))
+        @Expect(GenerateTypeMappingForTypeAliasUse(manager, alias, reference).Get(ty) == Some<Ty>(integer))
+    }
+
+    @TestCase
     func nonAliasDeclResolvesToItself(): Unit {
         let cls = ClassDecl()
         cls.identifier = SrcIdentifier("C")
@@ -43,11 +67,14 @@ class GetRealTargetFastPathTest {
         @Expect(IsTypeAliasDeclForRealTarget(innerDecl))
         @Expect(refEq(GetRealTarget(outerDecl), cls))
         @Expect(refEq(GetRealTarget(innerDecl), cls))
+        @Expect(refEq(GetLastTypeAliasTarget(outer), inner))
         if (let Some(resolved) <- GetRealTarget(Some<Decl>(outerDecl))) {
             @Expect(refEq(resolved, cls))
         } else {
             @Expect(false)
         }
+        innerRef.ref.target = outer
+        @Expect(refEq(GetLastTypeAliasTarget(outer), outer))
     }
 
     @TestCase

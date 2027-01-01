@@ -12,28 +12,17 @@ internal func TypeCheckCallGenericListContains(values: ArrayList<GenericsTy>, ty
     values.any({ value => Ptr<Ty>(value) == Ptr<Ty>(ty) })
 }
 
-private func TypeCheckCallCollectTypeArgTys(typeArgs: ArrayList<Type>): ArrayList<Ty> {
-    let out = ArrayList<Ty>()
-    for (typeArg in typeArgs) {
-        if (let Some(ty) <- typeArg.GetTy()) {
-            out.add(ty)
-        }
-    }
-    return out
-}
-
 private func ErasePromoteMappingForOmittedBaseTypeArgs(mapping: MultiTypeSubst, baseDecl: Decl,
     baseTypeArgs: Option<ArrayList<Type>>): Unit {
     let baseTy = baseDecl.GetTy() ?? return;
     let genericTys = GetAllGenericTys(baseTy)
-    let definedTys = baseTypeArgs.map({ args => TypeCheckCallCollectTypeArgTys(args) })
     for (mapIdx in 0..mapping.entries.size) {
         let tys = mapping.entries.ValueAt(mapIdx)
         let retained = SubstTySet()
         for (tyIdx in 0..tys.size) {
             let mappedTy = tys.ValueAt(tyIdx)
             if (!TypeCheckCallGenericListContains(genericTys, mappedTy.value) ||
-                (definedTys.map({ types => TyListContains(types, mappedTy.value) }) ?? false)) {
+                HasExplicitTypeArgument(baseTypeArgs, mappedTy.value)) {
                 retained.add(mappedTy)
             }
         }
@@ -413,10 +402,6 @@ private func MakeBlameMsg(builder: DiagnosticBuilder, diagInfo: SolvingErrInfo):
             }
         case SolvingErrStyle.DEFAULT => ()
     }
-}
-
-private func TyListContains(values: ArrayList<Ty>, ty: Ty): Bool {
-    values.any({ value => SameTy(value, ty) })
 }
 
 private class TyArgSynState {

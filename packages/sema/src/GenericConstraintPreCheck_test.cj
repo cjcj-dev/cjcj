@@ -50,6 +50,41 @@ private func RunPreCheckAssumptions(source: String): (Package, GenericConstraint
 @Test
 public class GenericConstraintPreCheckTest {
     @TestCase
+    func writtenAndResolvedArgumentsCheckTheSameBounds(): Unit {
+        let tm = TypeManager()
+        let checker = TypeCheckerImpl(typeManager: tm)
+        let param = GenericParamDecl()
+        let parameterTy = tm.GetGenericsTy(param)
+        param.SetTy(parameterTy)
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        let decl = StructDecl()
+        decl.generic = generic
+        decl.SetTy(tm.GetStructTy(decl, [parameterTy]))
+        let site = RefType("Box")
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let written = RefType("Int64")
+        written.SetTy(integer)
+        let syntax = ArrayList<Type>([written])
+        let resolved = ArrayList<Ty>([integer])
+        @Expect(checker.CheckGenericDeclInstantiation(decl, syntax, site))
+        @Expect(checker.CheckGenericDeclInstantiation(decl, resolved, site))
+
+        let constraint = GenericConstraint()
+        let refType = RefType("T")
+        refType.SetTy(parameterTy)
+        constraint.refType = refType
+        let bound = RefType()
+        constraint.upperBounds.add(bound)
+        generic.genericConstraints.add(constraint)
+        for ((ty, expected) in [(integer, true), (TypeManager.GetBoolTy(), false)]) {
+            bound.SetTy(ty)
+            @Expect(checker.CheckGenericDeclInstantiation(decl, syntax, site), expected)
+            @Expect(checker.CheckGenericDeclInstantiation(decl, resolved, site), expected)
+        }
+    }
+
+    @TestCase
     func acceptsAnyVisibleImplementingInterface(): Unit {
         let tm = TypeManager()
         let file = File()

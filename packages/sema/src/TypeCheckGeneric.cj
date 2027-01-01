@@ -22,31 +22,18 @@ private func genericListContainsTy(values: ArrayList<GenericsTy>, ty: Ty): Bool 
     return false
 }
 
-private func mergeTypeSubst(target: TypeSubst, source: TypeSubst): Unit {
-    var mapIdx: Int64 = 0
-    while (mapIdx < source.entries.size) {
-        target.Put(source.entries.KeyAt(mapIdx).value, source.entries.ValueAt(mapIdx))
-        mapIdx++
+internal func HasExplicitTypeArgument(args: Option<ArrayList<Type>>, ty: Ty): Bool {
+    let nodes = args ?? return false
+    for (node in nodes) {
+        if (let Some(arg) <- node.GetTy() && SameTy(arg, ty)) { return true }
     }
-}
-
-private func collectTypeArgTys(typeArgs: ArrayList<Type>): ArrayList<Ty> {
-    let out = ArrayList<Ty>()
-    for (typeArg in typeArgs) {
-        if (let Some(ty) <- typeArg.GetTy()) {
-            out.add(ty)
-        }
-    }
-    return out
+    return false
 }
 
 private func filterPromoteMappingForExplicitBaseArgs(mapping: MultiTypeSubst, realBase: Decl,
     baseTypeArgs: Option<ArrayList<Type>>): Unit {
-    if (let None <- realBase.GetTy()) {
-        return
-    }
-    let genericTys = GetAllGenericTys(realBase.GetTy().getOrThrow())
-    let explicitTys = baseTypeArgs.map({ args => collectTypeArgTys(args) })
+    let baseTy = realBase.GetTy() ?? return ()
+    let genericTys = GetAllGenericTys(baseTy)
     var mapIdx: Int64 = 0
     while (mapIdx < mapping.entries.size) {
         let tys = mapping.entries.ValueAt(mapIdx)
@@ -55,7 +42,7 @@ private func filterPromoteMappingForExplicitBaseArgs(mapping: MultiTypeSubst, re
         while (tyIdx < tys.size) {
             let mappedTy = tys.ValueAt(tyIdx)
             if (!genericListContainsTy(genericTys, mappedTy.value) ||
-                (explicitTys.map({ types => typeListContainsTy(types, mappedTy.value) }) ?? false)) {
+                HasExplicitTypeArgument(baseTypeArgs, mappedTy.value)) {
                 retained.add(mappedTy)
             }
             tyIdx++
@@ -77,20 +64,9 @@ private func hasUpperBoundMapping(memberAccess: MemberAccess, target: Decl): Boo
 }
 
 private func isGenericUpperBoundCall(memberAccess: MemberAccess, target: Decl): Bool {
-    if (let None <- memberAccess.baseExpr) {
-        return false
-    }
-    let baseExpr = memberAccess.baseExpr.getOrThrow()
-    if (let None <- baseExpr.GetTy()) {
-        return false
-    }
-    if (!baseExpr.GetTy().getOrThrow().IsGeneric()) {
-        return false
-    }
-    if (let None <- target.outerDecl) {
-        return false
-    }
-    return hasUpperBoundMapping(memberAccess, target)
+    let baseExpr = memberAccess.baseExpr ?? return false
+    let ty = baseExpr.GetTy() ?? return false
+    return ty.IsGeneric() && target.outerDecl.isSome() && hasUpperBoundMapping(memberAccess, target)
 }
 
 private func generateTypeMappingForUpperBounds(typeManager: TypeManager, memberAccess: MemberAccess,
@@ -123,14 +99,8 @@ private func generateTypeMappingForUpperBounds(typeManager: TypeManager, memberA
 
 public func GenerateTypeMappingForBaseExpr(typeManager: TypeManager, memberAccess: MemberAccess,
     typeMapping: MultiTypeSubst): Unit {
-    if (let None <- memberAccess.baseExpr) {
-        return
-    }
-    let baseExpr = memberAccess.baseExpr.getOrThrow()
-    if (let None <- baseExpr.GetTy()) {
-        return
-    }
-    let baseTy = baseExpr.GetTy().getOrThrow()
+    let baseExpr = memberAccess.baseExpr ?? return ()
+    let baseTy = baseExpr.GetTy() ?? return ()
     if (!Ty.IsTyCorrect(baseTy)) {
         return
     }
@@ -248,53 +218,23 @@ public func IsNumericAliasCallee(tm: TypeManager, alias: TypeAliasDecl, expr: Ex
     return Ty.IsTyCorrect(resolved) && (resolved.IsNumeric() || resolved.IsRune())
 }
 
-// C++ src/Sema/TypeCheckExpr.cpp:340-365 TypeCheckerImpl::HandleAlias.
-private func HandleAlias(typeManager: TypeManager, expr: Expr, targets: ArrayList<Decl>): Unit {
-    var idx: Int64 = 0
-    while (idx < targets.size) {
-        if (let Some(aliasDecl) <- (targets[idx] as TypeAliasDecl)) {
-            if (let Some(_) <- aliasDecl.typeNode) {
-                let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
-                if (let Some(innerType) <- innerTypeAliasTarget.typeNode) {
-                    if (let Some(realTarget) <- innerType.GetTarget()) {
-                        if (realTarget is GenericParamDecl && IsNumericAliasCallee(typeManager, aliasDecl, expr)) {
-                            idx++
-                            continue
-                        }
-                        targets[idx] = realTarget
-                        if (let Some(reference) <- (expr as NameReferenceExpr)) {
-                            let wasEmpty = !reference.HasNonEmptyTypeArguments()
-                            if (!wasEmpty || HasSyntaxTypeArguments(innerType)) {
-                                let typeMapping = GenerateTypeMappingForTypeAliasUse(typeManager, aliasDecl, reference)
-                                SubstituteTypeArguments(typeManager, innerTypeAliasTarget, reference.typeArguments,
-                                    typeMapping)
-                            }
-                            let _ = UpdateInstTysWithTypeArgs(reference)
-                            if (wasEmpty && reference.HasNonEmptyTypeArguments()) {
-                                reference.compilerAddedTyArgs = true
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        idx++
-    }
-}
-
-// C++ src/Sema/TypeCheckExpr.cpp:255-260 TypeCheckerImpl::GetRealTarget(Expr*, Decl*).
 private func GetRealTarget(typeManager: TypeManager, expr: Expr, target: Option<Decl>): Option<Decl> {
-    if (let None <- target) {
-        return None
+    let decl = target ?? return None
+    let alias = (decl as TypeAliasDecl) ?? return target
+    let inner = GetLastTypeAliasTarget(alias)
+    let syntax = inner.typeNode ?? return target
+    let resolved = syntax.GetTarget() ?? return target
+    if (resolved is GenericParamDecl && IsNumericAliasCallee(typeManager, alias, expr)) { return target }
+    if (let Some(reference) <- (expr as NameReferenceExpr)) {
+        let wasEmpty = !reference.HasNonEmptyTypeArguments()
+        if (!wasEmpty || HasSyntaxTypeArguments(syntax)) {
+            let mapping = GenerateTypeMappingForTypeAliasUse(typeManager, alias, reference)
+            SubstituteTypeArguments(typeManager, inner, reference.typeArguments, mapping)
+        }
+        let _ = UpdateInstTysWithTypeArgs(reference)
+        if (wasEmpty && reference.HasNonEmptyTypeArguments()) { reference.compilerAddedTyArgs = true }
     }
-    // HandleAlias only rewrites TypeAliasDecl entries; skip the per-call ArrayList for every other target.
-    if ((target.getOrThrow() as TypeAliasDecl).isNone()) {
-        return target
-    }
-    let targets = ArrayList<Decl>()
-    targets.add(target.getOrThrow())
-    HandleAlias(typeManager, expr, targets)
-    return Some(targets[0])
+    return resolved
 }
 
 // Match the constrained formal before substitution. Several written arguments can have the same type.
@@ -730,90 +670,15 @@ extend TypeCheckerImpl {
 
     public func CheckGenericDeclInstantiation(decl: Option<Decl>, typeArgs: ArrayList<Ty>,
         checkNode: Node): Bool {
-        if (let None <- decl) {
-            return false
-        }
-        let targetDecl = decl.getOrThrow()
-        if (!Ty.IsTyCorrect(targetDecl.GetTy())) {
-            return false
-        }
-        let genericParams = GetDeclTypeParams(targetDecl)
-        if (typeArgs.isEmpty() || genericParams.size != typeArgs.size) {
-            if (let Some(diagEngine) <- diag) {
-                let range = MakeRange(checkNode.begin,
-                    if (checkNode.end.IsZero()) { checkNode.begin + 1 } else { checkNode.end })
-                DiagnoseRefactor(diagEngine, BasicDiagKindRefactor.sema_generic_argument_no_match,
-                    checkNode, range).Emit()
-            }
-            return false
-        }
-        let genericDecl = targetDecl.GetGeneric()
-        if (let None <- genericDecl) {
-            return true
-        }
-        let instantiateMap = TypeSubst()
-        if (let Some(memberAccess) <- (checkNode as MemberAccess)) {
-            mergeTypeSubst(instantiateMap, generateTypeMappingForMemberAccess(typeManager, memberAccess, targetDecl))
-        }
-        mergeTypeSubst(instantiateMap, GenerateTypeMapping(targetDecl, typeArgs))
-        for (constraint in genericDecl.getOrThrow().genericConstraints) {
-            if (let None <- constraint.refType) {
-                return false
-            }
-            let refType = constraint.refType.getOrThrow()
-            if (!Ty.IsTyCorrect(refType.GetTy())) {
-                return false
-            }
-            let instTy = typeManager.GetInstantiatedTy(refType.GetTy().getOrThrow(), instantiateMap)
-            if (!Ty.IsTyCorrect(instTy)) {
-                return false
-            }
-            if (let Some(genTy) <- (instTy as GenericsTy)) {
-                if (!genTy.isUpperBoundLegal) {
-                    continue
-                }
-            }
-            for (upperBound in constraint.upperBounds) {
-                if (!Ty.IsTyCorrect(upperBound.GetTy())) {
-                    return false
-                }
-                let upperBoundTy = typeManager.GetInstantiatedTy(upperBound.GetTy().getOrThrow(), instantiateMap)
-                if (!Ty.IsTyCorrect(upperBoundTy)) {
-                    return false
-                }
-                let sameTyButCType = SameTy(instTy, upperBoundTy) && instTy.IsCType()
-                if (!typeManager.IsSubtype(instTy, upperBoundTy, implicitBoxed: true, allowOptionBox: false) ||
-                    sameTyButCType) {
-                    if (let Some(declTy) <- targetDecl.GetTy()) {
-                        if (let Some(diagEngine) <- diag) {
-                            let builder = DiagnoseRefactor(diagEngine,
-                                BasicDiagKindRefactor.sema_generic_type_argument_not_match_constraint,
-                                checkNode,
-                                arguments: [declTy.String()])
-                            let noteMsg = "'${instTy.String()}' is not a subtype of '${upperBoundTy.String()}'"
-                            let notePos = constraint.GetBegin()
-                            if (notePos.IsZero()) {
-                                builder.AddNote(noteMsg)
-                            } else {
-                                builder.AddNote(notePos, noteMsg)
-                            }
-                            builder.Emit()
-                        }
-                    }
-                    return false
-                }
-            }
-        }
-        return true
+        return CheckResolvedInstantiation(decl ?? return false, typeArgs, checkNode, None)
     }
 
     public func CheckGenericDeclInstantiation(decl: Decl, typeArgs: ArrayList<Ty>, checkNode: Node): Bool {
-        let declOpt: Option<Decl> = decl
-        return CheckGenericDeclInstantiation(declOpt, typeArgs, checkNode)
+        return CheckResolvedInstantiation(decl, typeArgs, checkNode, None)
     }
 
     public func CheckGenericDeclInstantiation(decl: Decl, typeNodes: ArrayList<Type>, checkNode: Node): Bool {
-        let typeArgs = ArrayList<Ty>()
+        let typeArgs = ArrayList<Ty>(typeNodes.size)
         for (typeNode in typeNodes) {
             if (let Some(ty) <- typeNode.GetTy()) {
                 typeArgs.add(ty)
@@ -826,6 +691,11 @@ extend TypeCheckerImpl {
                 return false
             }
         }
+        return CheckResolvedInstantiation(decl, typeArgs, checkNode, Some(typeNodes))
+    }
+
+    private func CheckResolvedInstantiation(decl: Decl, typeArgs: ArrayList<Ty>, checkNode: Node,
+        typeNodes: Option<ArrayList<Type>>): Bool {
         if (!Ty.IsTyCorrect(decl.GetTy())) {
             return false
         }
@@ -839,24 +709,19 @@ extend TypeCheckerImpl {
             }
             return false
         }
-        let genericDecl = decl.GetGeneric()
-        if (let None <- genericDecl) {
-            return true
+        let genericDecl = decl.GetGeneric() ?? return true
+        let instantiateMap = if (let Some(memberAccess) <- (checkNode as MemberAccess)) {
+            let member = generateTypeMappingForMemberAccess(typeManager, memberAccess, decl)
+            typeManager.mergeTypeSubst(member, GenerateTypeMapping(decl, typeArgs))
+            member
+        } else {
+            if (genericDecl.genericConstraints.isEmpty()) { return true }
+            GenerateTypeMapping(decl, typeArgs)
         }
-        let instantiateMap = TypeSubst()
-        if (let Some(memberAccess) <- (checkNode as MemberAccess)) {
-            mergeTypeSubst(instantiateMap, generateTypeMappingForMemberAccess(typeManager, memberAccess, decl))
-        }
-        mergeTypeSubst(instantiateMap, GenerateTypeMapping(decl, typeArgs))
-        for (constraint in genericDecl.getOrThrow().genericConstraints) {
-            if (let None <- constraint.refType) {
-                return false
-            }
-            let refType = constraint.refType.getOrThrow()
-            if (!Ty.IsTyCorrect(refType.GetTy())) {
-                return false
-            }
-            let refTy = refType.GetTy().getOrThrow()
+        for (constraint in genericDecl.genericConstraints) {
+            let refType = constraint.refType ?? return false
+            let refTy = refType.GetTy() ?? return false
+            if (!Ty.IsTyCorrect(refTy)) { return false }
             let instTy = typeManager.GetInstantiatedTy(refTy, instantiateMap)
             if (!Ty.IsTyCorrect(instTy)) {
                 return false
@@ -867,10 +732,9 @@ extend TypeCheckerImpl {
                 }
             }
             for (upperBound in constraint.upperBounds) {
-                if (!Ty.IsTyCorrect(upperBound.GetTy())) {
-                    return false
-                }
-                let upperBoundTy = typeManager.GetInstantiatedTy(upperBound.GetTy().getOrThrow(), instantiateMap)
+                let bound = upperBound.GetTy() ?? return false
+                if (!Ty.IsTyCorrect(bound)) { return false }
+                let upperBoundTy = typeManager.GetInstantiatedTy(bound, instantiateMap)
                 if (!Ty.IsTyCorrect(upperBoundTy)) {
                     return false
                 }
@@ -878,8 +742,11 @@ extend TypeCheckerImpl {
                 if (!typeManager.IsSubtype(instTy, upperBoundTy, implicitBoxed: true, allowOptionBox: false) ||
                     sameTyButCType) {
                     if (let Some(declTy) <- decl.GetTy()) {
-                        let diagNode = getGenericConstraintDiagNode(checkNode, typeNodes, genericParams, refTy)
                         if (let Some(diagEngine) <- diag) {
+                            let diagNode = match (typeNodes) {
+                                case Some(nodes) => getGenericConstraintDiagNode(checkNode, nodes, genericParams, refTy)
+                                case None => checkNode
+                            }
                             let builder = DiagnoseRefactor(diagEngine,
                                 BasicDiagKindRefactor.sema_generic_type_argument_not_match_constraint,
                                 diagNode,
@@ -902,20 +769,15 @@ extend TypeCheckerImpl {
     }
 
     public func CheckGenericExpr(expr: Expr): Unit {
-        let targetOption = exprTarget(expr)
-        if (let None <- targetOption) {
-            return
-        }
-        let target = targetOption.getOrThrow()
-        let realTarget = GetRealTarget(typeManager, expr, targetOption)
+        let target = exprTarget(expr) ?? return ()
+        let realTarget = GetRealTarget(typeManager, expr, target) ?? return ()
         let rawTypeArgs = GetSyntaxTypeArguments(expr)
-        if ((let None <- realTarget) ||
-            (!(rawTypeArgs.map({ args => !args.isEmpty() }) ?? false) && exprInstantiationTys(expr).isEmpty())) {
+        if (!(rawTypeArgs.map({ args => !args.isEmpty() }) ?? false) && exprInstantiationTys(expr).isEmpty()) {
             return
         }
         let effectiveTypeArgs = filteredTypeArgsForTarget(target, rawTypeArgs ?? ArrayList<Type>(0))
-        expr.SetTy(GetGenericType(typeManager, realTarget.getOrThrow(), effectiveTypeArgs))
-        if (!CheckGenericDeclInstantiation(realTarget.getOrThrow(), effectiveTypeArgs, expr)) {
+        expr.SetTy(GetGenericType(typeManager, realTarget, effectiveTypeArgs))
+        if (!CheckGenericDeclInstantiation(realTarget, effectiveTypeArgs, expr)) {
             expr.SetTy(TypeManager.GetInvalidTy())
         }
     }
