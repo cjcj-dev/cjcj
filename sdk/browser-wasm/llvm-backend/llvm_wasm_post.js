@@ -200,7 +200,6 @@
     return { args: args, outputPath: outputPath };
   }
 
-  var mountedArchiveCache = Object.create(null);
   var callSeq = 0;
 
   Module.version = function () {
@@ -215,17 +214,12 @@
       if (!f || !f.path) continue;
       var full = normalizePath(f.path, '/sdk');
       var bytes = toUint8Array(f.bytes !== undefined ? f.bytes : f.content);
-      var cached = mountedArchiveCache[full];
-      if (!cached || cached.len !== bytes.byteLength ||
-          (bytes.byteLength > 0 &&
-            (cached.first !== bytes[0] || cached.last !== bytes[bytes.byteLength - 1]))) {
+      // Check MEMFS itself: both the input view and the mounted file can change between links.
+      var current = FS.analyzePath(full).exists ? FS.readFile(full) : null;
+      if (!current || current.length !== bytes.length ||
+          !current.every((value, index) => value === bytes[index])) {
         mkdirp(FS, dirname(full));
         FS.writeFile(full, bytes);
-        mountedArchiveCache[full] = {
-          len: bytes.byteLength,
-          first: bytes.byteLength ? bytes[0] : 0,
-          last: bytes.byteLength ? bytes[bytes.byteLength - 1] : 0,
-        };
       }
       mounted.push(full);
     }
@@ -393,7 +387,7 @@
     var totalObjBytes = 0;
 
     try {
-      // 1. Mount any archive files (.a / .o libraries) in MEMFS (cached across calls)
+      // 1. Mount any archive files (.a / .o libraries) in MEMFS.
       var archivePaths = Module.mountFiles(req.archiveFiles || []);
 
       // 2. Write any prebuilt object files
