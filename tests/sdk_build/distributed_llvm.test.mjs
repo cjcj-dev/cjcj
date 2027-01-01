@@ -1,4 +1,4 @@
-// Phase 2 distributed build: LLVM shard partitioning, the optional S3/R2 sccache
+// Distributed LLVM build: LLVM shard partitioning, the optional S3/R2 sccache
 // backend, and the Prepare fan-out/fan-in topology that wires them together.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

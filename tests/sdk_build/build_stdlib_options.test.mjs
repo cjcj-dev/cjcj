@@ -507,7 +507,7 @@ test('partitionStdlibTargets levels the measured compile seconds and leaves std.
   assert.deepEqual(alone, ['std.unittest']);
 });
 
-test('overlaySelfhostRuntime prefers stage2 pure-Cangjie runtime over Stage-0 OFF runtime for Linux final-stdlib', (t) => {
+test('overlaySelfhostRuntime prefers stage2 pure-Cangjie runtime over stage-0 seed runtime for Linux final-stdlib', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-selfhost-overlay-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const put = (file, content) => {

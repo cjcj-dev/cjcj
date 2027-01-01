@@ -435,7 +435,7 @@ export function buildWasmStdFull({
     fs.rmSync(pw, { recursive: true, force: true });
     if (name === 'std.core') {
       // std.core is attempted at -O2 first. The SDK compiler's prelude (--no-prelude) package
-      // entry emitter can fail at -O2; then fall back to the default level the r5 overlay used and
+      // entry emitter can fail at -O2; then fall back to the default optimization level and
       // record it, so the inventory never claims an -O2 std.core that was not built.
       const inputs = wasmStdInputs({ stdlibSource, clang, llvmAr });
       let built;
@@ -841,9 +841,8 @@ export function stdlibBuildFlags(stage, cross) {
       'off',
       '--stdlib-build-lto-bc',
       'off',
-      // Stage-1 compiler defaults to --runtime-abi=cangjie on Linux, while
-      // disposable bootstrap stdlib links against the Stage-0 C++ (OFF) runtime
-      // before Stage-2 builds the pure-Cangjie (ON) selfhost runtime.
+      // Bootstrap stdlib passes use the legacy-c calling convention for
+      // compatibility with the stage-1 bootstrap toolchain before final-stdlib.
       '--build-args=--runtime-abi=legacy-c',
     );
   }

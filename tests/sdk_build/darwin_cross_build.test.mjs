@@ -23,7 +23,7 @@ const targets = [
 ];
 
 function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-darwin-phase2-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-darwin-cross-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
