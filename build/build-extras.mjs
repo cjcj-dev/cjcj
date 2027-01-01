@@ -367,16 +367,19 @@ main() {
   fs.accessSync(output);
 }
 
-async function buildPrivateStdx({ options, sdk, cwd, env, tuple, work, dest, minimal, java }) {
+async function buildPrivateStdx({ options, sdk, cwd, env, tuple, work, dest, minimal, localModeApi, java }) {
   const wasm = Boolean(options.target);
+  const useLocalModeApi = localModeApi ?? (!wasm && options.only !== 'cjpm');
   const key = options.target || sdkPlatform(options.platform).key;
   if (wasm) probeGuest({ options, sdk, key, tuple, env, work });
   const targetDir = path.join(work, 'cjpm-stdx-' + tuple);
   const build = prepareCjpmBuild({
     options, cwd, sdk, key, tuple, targetDir,
     env: { ...env, STDX_TARGET: targetTriple(key), STDX_TARGET_DIR: targetDir },
-    // stdx.encoding.json picks its local-mode API with this cfg, which cjpm.toml does not set.
-    args: ['--override-compile-option', '--cfg local_mode_api=' + (wasm ? 'off' : 'on')],
+    // stdx.encoding.json selects its local-mode API with this cfg. Wasm and --only cjpm
+    // (which can run on stage2.tar built without --local-mode-api) turn it off; full
+    // non-Wasm host SDK builds run on final-stdlib built with --local-mode-api.
+    args: ['--override-compile-option', '--cfg local_mode_api=' + (useLocalModeApi ? 'on' : 'off')],
   });
   if (java) await buildStagedExtras(java.cmd, [build.command, java]);
   else build.run();
@@ -444,7 +447,7 @@ async function buildWasmStdx(options) {
     const opts = { cwd: repoCheckoutDir(path.resolve(options.sources), 'stdx'), env };
     const llvm = sdk + '/third_party/llvm/bin/';
     if (nativeStdx(opts.cwd)) return buildCjpmStdx({
-      options, sdk, cwd: opts.cwd, tuple,
+      options, sdk, cwd: opts.cwd, tuple, localModeApi: false,
       env: {
         ...env, STDX_CC: llvm + 'clang' + platform.exe, STDX_CXX: llvm + 'clang++' + platform.exe,
         STDX_AR: llvm + 'llvm-ar' + platform.exe, STDX_SYSROOT: sysroot,
@@ -598,7 +601,7 @@ async function buildExtras(options, darwinToolsSdk) {
         if (platform.os !== 'linux') tools.OPENSSL_ROOT_DIR = path.dirname(openssl);
         await buildCjpmStdx({
           options, sdk: stage2, cwd: opts.cwd, tuple: platform.tuple, work, dest: sdk,
-          minimal: minimalStdx, java: parallelJava ? java : undefined,
+          minimal: minimalStdx, localModeApi: !cjpmOnly, java: parallelJava ? java : undefined,
           env: { ...stdEnv, ...tools },
         });
       } else {

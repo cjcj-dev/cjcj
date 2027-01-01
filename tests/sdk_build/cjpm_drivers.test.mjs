@@ -139,12 +139,40 @@ test('cjpm-only extras use seed cjpm for stdx and the selected tools member', li
   assert.deepEqual(JSON.parse(read('sdk/stdx/' + tuple + '/package.json')),
     { cjc_version: '9.8.7', version: '9.8.7.1', description: '' });
   assert.equal(stdx.env.TARGET, stdx.env.HOST);
-  assert.ok(stdx.args.some(arg => arg.includes('local_mode_api=on')));
+  const stdxOverride = stdx.args[stdx.args.indexOf('--override-compile-option') + 1];
+  assert.equal(stdxOverride, '--cfg local_mode_api=off');
+  assert.equal(stdx.args.some(arg => arg.includes('local_mode_api=on')), false);
   assert.notEqual(stdx.target, tools.target);
   assert.equal(tools.member, 'packages/cjpm');
   assert.equal(tools.env.CANGJIE_STDX_PATH, dir + '/sdk/stdx/' + tuple + '/static/stdx');
   assert.equal(read('sdk/tools/bin/cjpm'), 'tools');
   assert.equal(read('sdk/tools/config/cangjie-repo.toml'), 'repo config');
+});
+
+test('native stdx passes local_mode_api=on for full SDK builds and off for --only cjpm', linux, t => {
+  const { build, put, calls } = fixture(t, `
+    if (cwd === 'stdx') {
+      emit(path.join(env.STDX_TARGET_DIR, tuple, 'static/stdx/stdx.encoding.json.cjo'));
+      emit(path.join(env.STDX_TARGET_DIR, tuple, 'dynamic/stdx/libstdx.encoding.json.so'));
+    } else {
+      emit(target + '/release/bin/cjpm');
+    }
+  `);
+  put('src/stdx/cjpm.toml');
+  put('src/stdx/package.json', '{"version": "1"}');
+  put('src/tools/cjpm.toml');
+  put('src/tools/packages/cjpm/config/cangjie-repo.toml', 'repo config');
+
+  ok(build('extras', '--only', 'stdx'));
+  ok(build('extras', '--only', 'cjpm'));
+
+  const stdxCalls = calls().filter(c => c.cwd === 'stdx');
+  assert.equal(stdxCalls.length, 2);
+  const [fullStdx, cjpmStdx] = stdxCalls;
+  assert.equal(fullStdx.args[fullStdx.args.indexOf('--override-compile-option') + 1], '--cfg local_mode_api=on');
+  assert.equal(fullStdx.args.some(arg => arg.includes('local_mode_api=off')), false);
+  assert.equal(cjpmStdx.args[cjpmStdx.args.indexOf('--override-compile-option') + 1], '--cfg local_mode_api=off');
+  assert.equal(cjpmStdx.args.some(arg => arg.includes('local_mode_api=on')), false);
 });
 
 test('a native build failure never invokes the legacy producer', linux, t => {
@@ -190,7 +218,8 @@ test(`${guest} stdx probes the pinned cjpm, stages and links the target tuple`, 
   checkInvocation(dir, call);
   assert.equal(call.env.TARGET, guest);
   assert.equal(call.args[call.args.indexOf('--target') + 1], guest);
-  assert.ok(call.args.some(arg => arg.includes('local_mode_api=off')));
+  assert.equal(call.args[call.args.indexOf('--override-compile-option') + 1], '--cfg local_mode_api=off');
+  assert.equal(call.args.some(arg => arg.includes('local_mode_api=on')), false);
   const llvm = dir + '/sdk/third_party/llvm/bin/';
   assert.deepEqual([call.env.STDX_TARGET, call.env.STDX_CC, call.env.STDX_CXX, call.env.STDX_AR, call.env.STDX_SYSROOT],
     [guest, llvm + 'clang', llvm + 'clang++', llvm + 'llvm-ar', dir + '/sdk/third_party/wasi-sysroot']);

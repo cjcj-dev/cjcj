@@ -56,7 +56,10 @@ cp.spawnSync = (cmd, args, opts) => {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ cmd, args, cwd: opts?.cwd, env }) + '\\n');
   if (cmd === 'git' && args.includes('rev-parse')) return { status: 0, stdout: '12345' };
   ${respond}
-  if (cmd === '/usr/bin/llvm-lipo-19') return { status: 0, stdout: '${arch}' };
+  if (cmd === '/usr/bin/llvm-lipo-19') {
+    if (args.some((a) => a.endsWith('.a'))) return { status: 139, stderr: 'llvm-lipo cannot inspect .a archive' };
+    return { status: 0, stdout: '${arch}' };
+  }
   if (cmd === '/usr/bin/llvm-otool-19')
     return { status: 0, stdout: ${signed} ? ' cmd LC_CODE_SIGNATURE' : '' };
   return { status: 0, stdout: '' };
@@ -184,9 +187,11 @@ for (const { key, arch, python, triple } of targets) {
       const { child, calls } = onLinux(dir, 'build/build-compiler.mjs', ['--platform', key, '--stage', 'stage3',
         '--sdk', parent, '--native', native, '--std', std, '--source', source, '--out', out, '--host-sdk', host],
       { arch, signed, respond: `
-  if (args[0]?.endsWith('build_shim.mjs'))
+  if (args[0]?.endsWith('build_shim.mjs')) {
     for (const name of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc'])
       put(opts.cwd + '/runtime_shim/' + name + '.o', 'macho');
+    put(opts.cwd + '/runtime_shim/libcjselfhost_support.a', 'macho-archive');
+  }
   if (cmd.endsWith('/cjpm') && args[0] === 'build') {
     fs.copyFileSync(opts.cwd + '/packages/cjc/cjpm.toml', ${JSON.stringify(dir + '/during')});
     put(${JSON.stringify(release)} + '/bin/cjc', 'macho');
@@ -211,8 +216,11 @@ for (const { key, arch, python, triple } of targets) {
       assert.deepEqual(option(build.args, '--target'), [triple]);
       assert.equal(build.env.SDKROOT, dir + '/MacOSX.sdk');
       assert.equal(fs.readFileSync(out + '/bin/cjc', 'utf8'), 'macho');
+      assert.equal(fs.readFileSync(out + '/share/cjcj/runtime_shim/libcjselfhost_support.a', 'utf8'), 'macho-archive');
       assert.ok(calls.some((c) => c.cmd === build.env.CANGJIE_HOME + '/third_party/flatbuffers/bin/flatc'));
-      assert.ok(calls.some((c) => c.cmd.endsWith('llvm-lipo-19') && c.args[1] === out + '/bin/cjc'));
+      for (const rel of ['bin/cjc', ...['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc'].map((n) => 'share/cjcj/runtime_shim/' + n + '.o')])
+        assert.ok(calls.some((c) => c.cmd.endsWith('llvm-lipo-19') && c.args[1] === out + '/' + rel), rel);
+      assert.equal(calls.some((c) => c.cmd.endsWith('llvm-lipo-19') && c.args.some((a) => a.endsWith('.a'))), false, 'llvm-lipo must never inspect .a archives');
       // ld64.lld already signed cjc and nothing changed it afterwards.
       assert.deepEqual(signedFiles(calls), []);
       assert.ok(!calls.some((c) => ['lipo', 'otool', 'codesign', 'xcrun', 'install_name_tool'].includes(c.cmd)));

@@ -67,7 +67,7 @@ import {
   resolveLlvmProfdata,
   validatePgoProfile,
 } from './compiler/pgo.mjs';
-import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
+import { buildSupport, isValidCachedLlvmShim, shimTool, supportArchive } from './compiler/support.mjs';
 import {
   CANGJIE_PASSES_ARCHIVE,
   SELF_HOST_LLVM_SHIM,
@@ -1008,6 +1008,9 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     ].map((name) => 'runtime_shim/' + name + '.o');
     for (const object of shimObjects)
       copyTree(path.join(source, object), path.join(out, 'share/cjcj', object));
+    // Tools link libcjselfhost_support.a alongside the staged .o shims. Stage it
+    // separately from shimObjects so checkDarwinArch (llvm-lipo) never inspects .a.
+    copyTree(path.join(source, supportArchive), path.join(out, 'share/cjcj', supportArchive));
     if (darwinSdk) {
       const arch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
       for (const rel of ['bin/cjc', ...shimObjects.map((obj) => 'share/cjcj/' + obj)])

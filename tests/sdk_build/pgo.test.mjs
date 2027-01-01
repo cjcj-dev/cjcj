@@ -169,6 +169,7 @@ test('stage3 builds forward gen/use through cjpm, then train and merge with the 
 import fs from 'node:fs';
 for (const name of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc'])
   fs.writeFileSync('runtime_shim/' + name + '.o', 'fixture');
+fs.writeFileSync('runtime_shim/libcjselfhost_support.a', 'support-archive');
 `);
   script(file('host/tools/bin/cjpm'), record + `
 if (args.includes('--help')) {

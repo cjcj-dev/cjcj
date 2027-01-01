@@ -253,6 +253,7 @@ test('build-compiler rejects --incremental on stage1 and keeps the cached target
   for (const obj of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc']) {
     put(path.join(src, 'runtime_shim/' + obj + '.o'), 'obj');
   }
+  put(path.join(src, 'runtime_shim/libcjselfhost_support.a'), 'support-archive');
   put(path.join(parent, 'bin/cjc'), 'bin');
   put(path.join(parent, 'bin/cjc-frontend'), 'bin');
   put(path.join(parent, 'tools/bin/chir-dis'), 'bin');
@@ -396,6 +397,7 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   for (const obj of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc']) {
     put(path.join(src, 'runtime_shim/' + obj + '.o'), 'obj');
   }
+  put(path.join(src, 'runtime_shim/libcjselfhost_support.a'), 'support-archive');
   put(path.join(parent, 'bin/cjc'), 'linux-cjc');
   put(path.join(parent, 'third_party/flatbuffers/bin/flatc'), 'linux-flatc');
   putCjpm(path.join(linuxHost, 'tools/bin/cjpm'));
@@ -468,6 +470,7 @@ cp.spawnSync = (cmd, args, opts) => {
   const cjpm = calls.find(c => c.cmd.endsWith('/tools/bin/cjpm'));
   const override = (flag) => cjpm.args[cjpm.args.indexOf(flag) + 1];
   assert.equal(override('--override-compile-option'), '--trimpath ' + JSON.stringify(src));
+  assert.equal(fs.readFileSync(path.join(out, 'share/cjcj/runtime_shim/libcjselfhost_support.a'), 'utf8'), 'support-archive');
   for (const library of ['libLLVM-23.1.dll', 'libc++.dll.a', 'libunwind.dll.a'])
     assert.ok(override('--override-link-option').includes(library), library);
   assert.equal(cjpm.workspace, fs.readFileSync(path.join(src, 'cjpm.toml'), 'utf8'));

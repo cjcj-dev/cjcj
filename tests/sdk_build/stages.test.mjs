@@ -349,7 +349,7 @@ function compilerFixture(t){
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs','build/wasip2/layout.mjs','build/wasip3/layout.mjs',
     ...['lib','compiler','package'].flatMap(dir=>fs.readdirSync(path.join(repo,'build',dir)).map(name=>`build/${dir}/${name}`)),
     'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','schema/chir-attributes.txt','packages/chir/src/Enums.cj',
-    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjselfhost_llvmshim.cpp','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
+    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjselfhost_llvmshim.cpp','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjselfhost_support.c','runtime_shim/macro_runtime_binding.inc','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
     put(src+'/'+file,fs.readFileSync(path.join(repo,file)));
   const env={...process.env,CC:dir+'/bin/cc',CXX:dir+'/bin/cc',CMAKE_CXX_COMPILER_LAUNCHER:'',CMAKE_C_COMPILER_LAUNCHER:'',
     PATH:dir+'/bin:'+process.env.PATH};
@@ -362,6 +362,7 @@ function compilerFixture(t){
   exec('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-qm','fixture']);
   const commit=exec('git',['rev-parse','HEAD']);
   put(native+'/third_party/llvm/include/llvm/IR/Module.h');
+  put(native+'/third_party/llvm/include/llvm/Config/llvm-config.h');
   put(selected,'stage1 shim');put(native+'/third_party/llvm/lib/libLLVM.so.23.1');
   put(native+'/third_party/llvm/lib/libcjcj-llvm-passes.a','passes');
   put(host+'/lib/'+tuple+'/host');put(host+'/runtime/lib/'+tuple+'/host');
@@ -532,6 +533,10 @@ echo built > "$3/release/bin/cjc"
     const object='runtime_shim/cjc_llvm_backend.o';
     const args=fs.readFileSync(dest+'/share/cjcj/'+object,'utf8');
     assert.equal(args,fs.readFileSync(src+'/'+object,'utf8'));
+    assert.deepEqual(
+      fs.readFileSync(dest+'/share/cjcj/runtime_shim/libcjselfhost_support.a'),
+      fs.readFileSync(src+'/runtime_shim/libcjselfhost_support.a'),
+    );
     assert.ok(args.includes('-I'+(stage==='installed'?parent:native)+'/third_party/llvm/include'));
     assert.ok(args.includes('-c '+src+'/runtime_shim/cjc_llvm_backend.cpp'));
     assert.doesNotMatch(args,/flatbuffers|schema/i);
@@ -600,7 +605,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM.so.23.1','N LLVM');
   put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
-  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
+  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture'); fs.writeFileSync('runtime_shim/libcjselfhost_support.a','support-archive');`);
   put(src+'/schema/StdxChirFormat.fbs');put(src+'/schema/chir-attributes.txt');put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(parent+'/bin/cjc','old compiler');
   put(parent+'/bin/cjc-frontend','old compiler');
@@ -622,6 +627,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
       assert.equal(fs.readFileSync(out+'/'+rel,'utf8'),fs.readFileSync(src+'/'+rel,'utf8'),rel);
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),stage);
+    assert.equal(fs.readFileSync(out+'/share/cjcj/runtime_shim/libcjselfhost_support.a','utf8'),'support-archive');
     assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
     assert.equal(fs.readlinkSync(out+'/tools/bin/chir-dis'),'../../bin/cjc');
     assert.equal(fs.existsSync(out+'/.compiler-exec'),false);
@@ -2638,8 +2644,8 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, leaves manifests alone 
       '--native',native,'--std',std,'--source',source,'--out',out,'--host-sdk',host],`
       const put=(p,s)=>{fs.mkdirSync(p.slice(0,p.lastIndexOf('/')),{recursive:true});fs.writeFileSync(p,s)};
       if(cmd==='git')return {status:0,stdout:'12345'};
-      if(cmd==='lipo')return {status:0,stdout:'x86_64'};
-      if(args[0]?.endsWith('build_shim.mjs'))for(const name of ${JSON.stringify(objects)})put(opts.cwd+'/runtime_shim/'+name+'.o','intel');
+      if(cmd==='lipo'){if(args.some(a=>a.endsWith('.a')))return {status:139,stderr:'lipo segfault on archive'};return {status:0,stdout:'x86_64'};}
+      if(args[0]?.endsWith('build_shim.mjs')){for(const name of ${JSON.stringify(objects)})put(opts.cwd+'/runtime_shim/'+name+'.o','intel');put(opts.cwd+'/runtime_shim/libcjselfhost_support.a','intel-archive');}
       if(cmd.endsWith('/cjpm')){
         const text=fs.readFileSync(opts.cwd+'/packages/cjc/cjpm.toml','utf8');
         fs.writeFileSync('${dir}/during',text);
@@ -2669,11 +2675,13 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, leaves manifests alone 
     assert.equal(fs.existsSync(out+'/libexec'),false);
     assert.equal(fs.existsSync(out+'/.compiler-exec'),false);
     assert.equal(fs.readFileSync(out+'/share/cjcj/cjo/driver.cjo','utf8'),'intel');
+    assert.equal(fs.readFileSync(out+'/share/cjcj/runtime_shim/libcjselfhost_support.a','utf8'),'intel-archive');
     assert.equal(fs.readFileSync(out+'/third_party/llvm/bin/opt','utf8'),'intel');
     assert.ok(calls.some(c=>c.cmd===build.home+'/third_party/flatbuffers/bin/flatc'));
     assert.equal(calls.some(c=>['otool','install_name_tool','codesign'].includes(c.cmd)),false);
     for(const rel of ['bin/cjc',...objects.map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
       assert.ok(calls.some(c=>c.cmd==='lipo' && c.args[1]===out+'/'+rel),rel);
+    assert.equal(calls.some(c=>c.cmd==='lipo' && c.args.some(a=>a.endsWith('.a'))),false,'lipo must never inspect .a archives');
   }
 });
 
@@ -2683,6 +2691,8 @@ for(const [osName,platform,cxx] of [
 ]){
   test('native shim compiler selection, PATH and PIC on '+platform,linux,t=>{
     const {dir,src,host,native,out,exec}=compilerFixture(t);
+    put(host+'/third_party/llvm/include/llvm/IR/Module.h');
+    put(host+'/third_party/llvm/include/llvm/Config/llvm-config.h');
     const log=dir+'/compile.jsonl',preload=dir+'/compilers.mjs',mingw=dir+'/mingw';
     const delimiter=osName==='win32'?';':':',hostBin=dir+'/bin';
     const shadow=[host+'/bin',host+'/tools/bin',native+'/third_party/llvm/bin/',hostBin].join(delimiter);
@@ -2703,6 +2713,7 @@ cp.spawnSync=(cmd,args,opts)=>{
   if(cmd==='git')return {status:0,stdout:args.includes('rev-parse')?'cafef00d':''};
   if(args[1]==='--help')return {status:0,stdout:'--opt-level --override-compile-option --override-link-option'};
   if(args.includes('--version'))return {status:0,stdout:''};
+  if(/(?:^|[\\\\/])(?:llvm-)?ar(?:\\.exe)?$/.test(cmd))return {status:0,stdout:''};
   if(/(?:^|[\\\\/])(?:llvm-)?nm(?:\\.exe)?$/.test(cmd))return {status:0,stdout:'0000000000000000 T CJCSetStoreCJStrength\\n0000000000000010 T CJCLLVMHasStoreCJStrength\\n'};
   return original(cmd,args,opts);
 };
@@ -3424,7 +3435,7 @@ printf 'built' > "$tdir/release/bin/cjc"
   const origPkgToml='[package]\n[target.x86_64-unknown-linux-gnu]\nlink-option = "--export-dynamic runtime_shim/cjselfhost_llvmshim.o"\n';
   put(src+'/cjpm.toml',origToml);
   put(src+'/packages/cjc/cjpm.toml',origPkgToml);
-  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
+  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture'); fs.writeFileSync('runtime_shim/libcjselfhost_support.a','support-archive');`);
   put(src+'/schema/StdxChirFormat.fbs');put(src+'/schema/chir-attributes.txt');
   put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(parent+'/bin/cjc','parent');
@@ -4228,7 +4239,7 @@ printf 'built' > "$3/release/bin/cjc"
   const origToml = '[workspace]\ncompile-option = "-O2"\n';
   put(src + '/cjpm.toml', origToml);
   put(src + '/packages/cjc/cjpm.toml', '[package]\n');
-  put(src + '/runtime_shim/build_shim.mjs', `import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
+  put(src + '/runtime_shim/build_shim.mjs', `import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture'); fs.writeFileSync('runtime_shim/libcjselfhost_support.a','support-archive');`);
   put(src + '/schema/StdxChirFormat.fbs');
   put(src + '/schema/chir-attributes.txt');
   put(src + '/packages/chir/src/Enums.cj', 'public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
