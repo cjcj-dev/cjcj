@@ -242,8 +242,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             manager.AddImportedDeclsForSourcePackage(pkg)
         }
         // Record each source package's directly-imported macro packages after the dependency graph is
-        // built. Faithful to C++ ImportManager::ResolveImports -> UpdateMacroPackageUsage
-        // (src/Modules/ImportManager.cpp:594-597,538-546): only direct (not transitive) imports count.
+        // built. Only direct (not transitive) imports count.
         for (pkg in pkgs) {
             UpdateMacroPackageUsage(pkg)
         }
@@ -375,12 +374,10 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     // an inline candidate. Its export must be built from the final metadata.
     public var deferPluginExport = false
 
-    // ImportManager.cpp:342-363 ImportManager::ExportDeclsWithContent.
     public func ExportDeclsWithContent(saveFileWithAbsPath: Bool, pkg: Package): Unit {
         if (!deferPluginExport) { astWriters[pkg] = PrepareWriter(saveFileWithAbsPath, pkg) }
     }
 
-    // ImportManager.cpp:289-320 ImportManager::ExportAST.
     public func ExportAST(saveFileWithAbsPath: Bool, pkg: Package): Array<UInt8> {
         let preparedHere = !astWriters.contains(pkg)
         let writer = astWriters.get(pkg) ?? PrepareWriter(saveFileWithAbsPath, pkg)
@@ -395,7 +392,6 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         }
     }
 
-    // ImportManager.cpp:578-586 ImportManager::DeleteASTWriters.
     public func DeleteASTWriters(): Unit {
         for ((_, writer) in astWriters) {
             writer.close()
@@ -469,8 +465,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         return out
     }
 
-    // Faithful port of C++ ImportManager::UpdateMacroPackageUsage (src/Modules/ImportManager.cpp:538-546):
-    // record the macro packages that pkg imports directly (GetCurImportedPackages returns direct
+    // Record the macro packages that pkg imports directly (GetCurImportedPackages returns direct
     // dependencies only), skipping compiler/tool-injected packages. Transitively-imported macro
     // packages are intentionally excluded.
     private func UpdateMacroPackageUsage(pkg: Package): Unit {
@@ -532,7 +527,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         return result
     }
 
-    // ImportManager.cpp:1634-1660: load through the package header loader
+    // Load through the package header loader
     // before consuming dependencies, including its verification diagnostics.
     public func AnalyzeDepStdPkgsOfBC(fullPackageName: String): Bool {
         let manager = this
@@ -600,8 +595,9 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             for ((_, decls) in importedDeclsMap) {
                 for (decl in decls) {
                     if (!seen.contains(decl)) {
-                        if (localIds.isNone()) { localIds = Some(HashSet<Int64>()) }
-                        if (localIds.getOrThrow().add(decl.objectId)) {
+                        let ids = localIds ?? HashSet<Int64>()
+                        localIds = Some(ids)
+                        if (ids.add(decl.objectId)) {
                             out.add(decl)
                         }
                     }
@@ -612,8 +608,9 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             for ((_, decls) in fileMap) {
                 for (decl in decls) {
                     if (!seen.contains(decl)) {
-                        if (localIds.isNone()) { localIds = Some(HashSet<Int64>()) }
-                        if (localIds.getOrThrow().add(decl.objectId)) {
+                        let ids = localIds ?? HashSet<Int64>()
+                        localIds = Some(ids)
+                        if (ids.add(decl.objectId)) {
                             out.add(decl)
                         }
                     }
@@ -815,7 +812,8 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         newFile.curPackage = Some(pkg)
         for (importSpec in file.imports) {
             if (importSpec.TestAttr(Attribute.IMPLICIT_ADD)) {
-                newFile.imports.add((ASTCloner.Clone(importSpec) as ImportSpec).getOrThrow())
+                let cloned = (ASTCloner.Clone(importSpec) as ImportSpec) ?? throw NoneValueException("Expected import")
+                newFile.imports.add(cloned)
             }
         }
         manager.RemoveImportedPackageNames(file.imports)
@@ -895,12 +893,9 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         CJC_ASSERT(!decl.fullPackageName.isEmpty())
         CJC_ASSERT(decl.outerDecl.isNone())
 
-        let infoOpt = GetPackageInfo(decl.fullPackageName)
-        if ((let None <- infoOpt) || !IsVisitedPackage(decl.fullPackageName)) {
-            return
+        if (let Some(info) <- GetPackageInfo(decl.fullPackageName) && IsVisitedPackage(decl.fullPackageName)) {
+            info.declMap.AddDecl(decl)
         }
-
-        infoOpt.getOrThrow().declMap.AddDecl(decl)
     }
 
     public func GetPackage(name: String): Option<Package> {
@@ -940,7 +935,6 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         return decl
     }
 
-    // ImportManager.cpp:1397-1417 ImportManager::IsDeclAccessible.
     public func IsDeclAccessible(file: File, decl: Decl): Bool {
         let filePackage = file.curPackage.getOrThrow()
         var accessible = decl.fullPackageName == filePackage.fullPackageName
@@ -984,12 +978,10 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     }
 
     public func IsExtendAllUpperBoundsImported(ed: ExtendDecl, file: File, builder: Option<DiagnosticBuilder>): Bool {
-        if (let None <- ed.generic) {
-            return true
-        }
+        let generic = ed.generic ?? return true
         let upperboundsNotImported = TreeSet<String>()
         var areAllUpperBoundsImported = true
-        for (gc in ed.generic.getOrThrow().genericConstraints) {
+        for (gc in generic.genericConstraints) {
             for (ub in gc.upperBounds) {
                 if (!IsTypeAccessible(file, ub)) {
                     areAllUpperBoundsImported = false
@@ -1005,10 +997,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     }
 
     public func IsExtendAccessible(file: File, ed: ExtendDecl, builder: Option<DiagnosticBuilder>): Bool {
-        if (let None <- file.curPackage) {
-            return true
-        }
-        let filePackage = file.curPackage.getOrThrow()
+        let filePackage = file.curPackage ?? return true
         if (ed.fullPackageName == filePackage.fullPackageName) {
             return true
         }
@@ -1090,12 +1079,8 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
 
     public func IsExtendMemberAccessible(file: File, member: Decl, baseTy: Ty,
         builder: Option<DiagnosticBuilder>): Bool {
-        let extendOpt = typeManager.GetExtendDeclByMember(member, baseTy)
-        if ((let None <- extendOpt) || (let None <- file.curPackage)) {
-            return true
-        }
-        let extendDecl = extendOpt.getOrThrow()
-        let curPkgName = file.curPackage.getOrThrow().fullPackageName
+        let extendDecl = typeManager.GetExtendDeclByMember(member, baseTy) ?? return true
+        let curPkgName = file.curPackage?.fullPackageName ?? return true
         if (globalOptions.compileTestsOnly && !member.TestAttr(Attribute.PRIVATE) &&
             extendDecl.TestAttr(Attribute.FOR_TEST) && IsTestPackage(curPkgName) &&
             GetMainPartPkgNameForTestPkg(curPkgName) == member.fullPackageName) {

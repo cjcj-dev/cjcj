@@ -3,7 +3,6 @@ package cjcj::sema.NativeFFI.ObjC
 import cjcj::ast.*
 import cjcj::utils.CJC_ASSERT_WITH_MSG
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/CheckMirrorTypes.cpp:19-39.
 public class CheckMirrorTypes <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         let checker = HandlerFactory.Start<TypeCheckContext>(CheckAbstractClass())
@@ -24,7 +23,6 @@ public class CheckMirrorTypes <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/CheckImplTypes.cpp:19-30.
 public class CheckImplTypes <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         let checker = HandlerFactory.Start<TypeCheckContext>(CheckImplAttr())
@@ -42,7 +40,6 @@ public class CheckImplTypes <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/FindMirrors.cpp:21-45.
 public class FindMirrors <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (file in ctx.pkg.files) {

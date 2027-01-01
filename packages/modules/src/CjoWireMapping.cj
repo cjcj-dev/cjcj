@@ -113,7 +113,7 @@ func OverflowPolicyToFlat(strategy: OverflowStrategy): UInt8 {
 }
 
 // ModuleFormat.fbs enum LitConstKind (fbs:388-397): Integer=0,RuneByte=1,Float=2,Rune=3,
-// String=4,JString=5,Bool=6,Unit=7. Mirrors ASTWriter.cpp LIT_CONST_KIND_MAP.
+// String=4,JString=5,Bool=6,Unit=7.
 func LitConstKindToFlat(kind: LitConstKind): UInt8 {
     match (kind) {
         case LitConstKind.INTEGER => 0u8
@@ -140,7 +140,6 @@ func StringKindToFlat(kind: StringKind): UInt8 {
     }
 }
 
-// Mirrors CALL_KIND_MAP from ASTWriter.cpp:72-76 via Mapping.h:115-124.
 func CallKindToFlat(kind: CallKind): UInt8 {
     match (kind) {
         case CallKind.CALL_INVALID => 0u8

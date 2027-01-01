@@ -5,7 +5,6 @@ import cjcj::ast.InsertPropSetterSignature
 import cjcj::ast.ConstructorCall
 
 extend Parser {
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:492-499
     private func CheckPropDeclJavaMirror(decl: PropDecl): Unit {
         if (let Some(outerDecl) <- decl.outerDecl && outerDecl.TestAttr(Attribute.JAVA_FOREIGN)) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_java_mirror_prop_is_forbidden, decl).Emit()
@@ -14,7 +13,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:501-508
     private func CheckPrimaryCtorDeclJavaMirror(ctor: PrimaryCtorDecl): Unit {
         if (let Some(outerDecl) <- ctor.outerDecl && outerDecl.TestAttr(Attribute.JAVA_FOREIGN)) {
             ctor.EnableAttr(Attribute.JAVA_FOREIGN)
@@ -23,7 +21,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:521-562
     func CheckJavaInteropMember(decl: Decl): Unit {
         let outerDecl = decl.outerDecl ?? return ()
         if (outerDecl.TestAttr(Attribute.JAVA_EXPORT) &&
@@ -55,7 +52,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:564-619
     func CheckObjCInteropMember(member: Decl): Unit {
         let outerDecl = member.outerDecl ?? return ()
         if (outerDecl.TestAttr(Attribute.OBJ_C_EXPORT)) {
@@ -97,7 +93,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:651-674
     private func CheckMemberFuncObjCMirror(funcDecl: FuncDecl): Unit {
         if (let Some(outerDecl) <- funcDecl.outerDecl) {
             if (!outerDecl.TestAttr(Attribute.OBJ_C_FOREIGN)) {
@@ -122,7 +117,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:718-757
     private func CheckInitCtorDeclObjCMirror(ctor: FuncDecl): Unit {
         if (let Some(outerDecl) <- ctor.outerDecl) {
             if (!outerDecl.TestAttr(Attribute.OBJ_C_FOREIGN)) {
@@ -169,7 +163,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:759-784
     private func CheckVarDeclObjCMirror(field: VarDecl): Unit {
         if (let Some(outerDecl) <- field.outerDecl) {
             if (!outerDecl.TestAnyAttr(Attribute.OBJ_C_FOREIGN)) {
@@ -197,7 +190,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:786-816
     private func CheckPropDeclObjCMirror(propDecl: PropDecl): Unit {
         if (let Some(outerDecl) <- propDecl.outerDecl) {
             if (!outerDecl.TestAttr(Attribute.OBJ_C_FOREIGN)) {
@@ -230,7 +222,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:818-827
     private func CheckPrimaryCtorDeclObjCMirror(ctor: PrimaryCtorDecl): Unit {
         if (let Some(outerDecl) <- ctor.outerDecl) {
             if (!outerDecl.TestAttr(Attribute.OBJ_C_FOREIGN)) {
@@ -242,7 +233,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:621-649
     private func CheckMemberFuncJavaMirror(decl: FuncDecl): Unit {
         if (let Some(outerDecl) <- decl.outerDecl) {
             if (!outerDecl.TestAttr(Attribute.JAVA_FOREIGN)) {
@@ -271,7 +261,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:676-716
     private func CheckInitCtorDeclJavaMirror(ctor: FuncDecl): Unit {
         if (!ctor.TestAttr(Attribute.JAVA_FOREIGN)) {
             return
@@ -318,7 +307,6 @@ extend Parser {
         }
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:2103-2119
     private func FFICheckClassLikeFuncBody(decl: FuncDecl, functionMustHaveReturnType: DiagKindRefactor,
         functionCanNotHaveBody: DiagKindRefactor): Unit {
         let funcBody = decl.funcBody ?? return ()

@@ -1,6 +1,5 @@
 package cjcj::sema.NativeFFI.ObjC
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Desugar.cpp:16-75.
 public func Desugar(ctx: InteropContext): Unit {
     if (!ctx.bridge.IsInteropLibAccessible()) {
         return

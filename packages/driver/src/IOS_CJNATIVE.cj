@@ -26,7 +26,6 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         tool.AppendArg(sdkVersion)
     }
 
-    // Upstream e392f089: IOS_CJNATIVE.cpp:34; platform-specific LTO archive preparation.
     protected override func GenerateStaticLibObjects(objFiles: ArrayList<TempFileInfo>): TempFileInfo {
         let darwinSDKVersion = GetDarwinSDKVersion(driverOptions.sysroot)
         if (driverOptions.enableVerbose) {
@@ -61,7 +60,6 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
         tool.AppendArg("-o")
         tool.AppendArg(outputFileInfo.filePath)
-        // C++: src/Driver/Toolchains/CJNATIVE/IOS_CJNATIVE.cpp:91-97
         if (driverOptions.IsLTOEnabled()) {
             GenerateLinkOptionsForLTO(tool)
             if (!driverOptions.IsFullLTOEnabled()) {

@@ -322,12 +322,10 @@ public func ForwardName(mangled: String, state: ParseState, idx!: Int64 = 0): In
 }
 
 public func ForwardNumber(mangled: String, idx!: Int64 = 0): Int64 {
-    var curIdx = idx
-    while (curIdx < mangled.size && IsAlnum(mangled[curIdx])) {
-        curIdx++
-    }
-    if (curIdx < mangled.size && mangled[curIdx] == b'_') {
-        return curIdx + MANGLE_CHAR_LEN
+    for (pos in idx..mangled.size) {
+        if (!IsAlnum(mangled[pos])) {
+            return if (mangled[pos] == b'_') { pos + MANGLE_CHAR_LEN } else { idx }
+        }
     }
     return idx
 }

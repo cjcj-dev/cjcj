@@ -35,7 +35,6 @@ extend Parser {
         return GetModifierAttrs(defKind, scopeKind, modifiersVec, arktsAnnotated, wasmJsImported)
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseModifiers.cpp:85-132
     private func GetModifierAttrs(
         defKind: DefKind,
         scopeKind: ScopeKind,

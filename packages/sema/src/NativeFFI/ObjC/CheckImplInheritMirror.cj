@@ -5,14 +5,13 @@ import cjcj::sema.NativeFFI.TyOf
 import cjcj::basic.DiagKindRefactor
 
 public class CheckImplInheritMirror <: Handler<TypeCheckContext> {
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckImplInheritMirror.cpp:19-48.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
         let targetTy = TyOf(ctx.target)
         if (!IsObjCImpl(targetTy)) {
             return
         }
 
-        // C++ TODO branch retained until hierarchy-root @ObjCImpl is supported.
+        // A hierarchy root cannot yet be an @ObjCImpl.
         if (let Some(classTy) <- (targetTy as ClassTy)) {
             var hasOnlyMirrorSuperInterfaces = classTy.GetSuperInterfaceTys().size > 0
             for (superInterfaceTy in classTy.GetSuperInterfaceTys()) {
@@ -23,8 +22,7 @@ public class CheckImplInheritMirror <: Handler<TypeCheckContext> {
             }
 
             let superClassTy = classTy.GetSuperClassTy()
-            if (hasOnlyMirrorSuperInterfaces &&
-                (superClassTy.isNone() || superClassTy.getOrThrow().IsObject())) {
+            if (hasOnlyMirrorSuperInterfaces && (superClassTy?.IsObject() ?? true)) {
                 DiagnoseRefactor(ctx.diag,
                     DiagKindRefactor.sema_objc_impl_must_have_objc_mirror_super_class,
                     ctx.target).Emit()

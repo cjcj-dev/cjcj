@@ -72,8 +72,7 @@ class SearchTest {
     }
 
     private func sortStrings(values: ArrayList<String>): Unit {
-        var idx: Int64 = 1
-        while (idx < values.size) {
+        for (idx in 1..values.size) {
             let value = values[idx]
             var cursor = idx
             while (cursor > 0 && value < values[cursor - 1]) {
@@ -81,7 +80,6 @@ class SearchTest {
                 cursor--
             }
             values[cursor] = value
-            idx++
         }
     }
 

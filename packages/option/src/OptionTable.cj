@@ -356,10 +356,8 @@ public class OptionTable {
             }
             if (argStr == "--") {
                 argList.endOfOptions = argList.entries.size
-                idx++
-                while (idx < argsStrs.size) {
-                    argList.AddParsedInput(argsStrs[idx])
-                    idx++
+                for (input in (idx + 1)..argsStrs.size) {
+                    argList.AddParsedInput(argsStrs[input])
                 }
                 break
             }

@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.ObjC
 import cjcj::ast.*
 import cjcj::basic.{DEFAULT_POSITION, DiagKindRefactor, DiagnosticEngine}
 import cjcj::modules.SemaImportManager
-import cjcj::sema.NativeFFI.{BodyOf, TyOf}
+import cjcj::sema.NativeFFI.TyOf
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, OBJ_C_BLOCK_IDENT, OBJ_C_FUNC_IDENT,
     OBJ_C_LANG_PACKAGE_IDENT, OBJ_C_POINTER_IDENT}
 
@@ -71,8 +71,7 @@ public class InteropLibBridge {
     private static var mutexLock: Option<FuncDecl> = None
     private static var mutexUnlock: Option<FuncDecl> = None
     private static var mutexConstructor: Option<FuncDecl> = None
-    // C++ InteropLibBridge.cpp:89-230 uses function-local statics. Cangjie only supports static
-    // members, so the outer Option is initialization state and the inner Option caches a failed lookup.
+    // The outer Option is initialization state and the inner Option caches a failed lookup.
     private static var forwarderMutexDecl: Option<Option<TypeAliasDecl>> = None
     private static var nativeObjCIdMarkerDecl: Option<Option<StructDecl>> = None
     private static var nativeObjCIdMarkerInstance: Option<Option<VarDecl>> = None
@@ -200,7 +199,6 @@ public class InteropLibBridge {
         InteropLibBridge.nativeObjCIdDecl = Some(result)
         return result
     }
-    // Upstream 0d3c5230, InteropLibBridge.cpp:92-102.
     public func GetNativeObjCIdMarkerDecl(): Option<StructDecl> {
         if (let Some(result) <- InteropLibBridge.nativeObjCIdMarkerDecl) { return result }
         let result = GetInteropLibDecl<StructDecl>(INTEROPLIB_NATIVE_OBJ_C_ID_MARKER, ASTKind.STRUCT_DECL)
@@ -270,7 +268,6 @@ public class InteropLibBridge {
         InteropLibBridge.registryIdDecl = Some(result)
         return result
     }
-    // Upstream a51ced71, InteropLibBridge.cpp:340-350.
     public func GetSetRegistryIdDecl(): Option<FuncDecl> {
         return GetInteropLibDecl<FuncDecl>("setRegistryId", ASTKind.FUNC_DECL)
     }
@@ -297,7 +294,6 @@ public class InteropLibBridge {
         InteropLibBridge.objCOptionalMethodUnimplementedExceptionDecl = Some(result)
         return result
     }
-    // Upstream 39ad854f, InteropLibBridge.cpp:171-174. Lookup is objc.lang, same as the optional-method exception.
     public func GetObjCInitException(): Option<ClassDecl> {
         if (let Some(result) <- InteropLibBridge.objCInitExceptionDecl) { return result }
         let result = GetObjCLangDecl<ClassDecl>(INTEROPLIB_OBJ_C_INIT_EXCEPTION, ASTKind.CLASS_DECL)
@@ -501,8 +497,8 @@ public class InteropLibBridge {
         CJC_NULLPTR_CHECK(outer)
         for (member in outer.getOrThrow().body.getOrThrow().decls) {
             if (let Some(funcDecl) <- (member as FuncDecl)) {
-                if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && funcDecl.funcBody.isSome() &&
-                    BodyOf(funcDecl).paramLists[0].params.size == 1) {
+                if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && let Some(body) <- funcDecl.funcBody &&
+                    body.paramLists[0].params.size == 1) {
                     InteropLibBridge.objCPointerConstructor = Some(funcDecl)
                     break
                 }
@@ -530,8 +526,8 @@ public class InteropLibBridge {
         CJC_NULLPTR_CHECK(outer)
         for (member in outer.getOrThrow().body.getOrThrow().decls) {
             if (let Some(funcDecl) <- (member as FuncDecl)) {
-                if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && funcDecl.funcBody.isSome() &&
-                    BodyOf(funcDecl).paramLists[0].params.size == 1) {
+                if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && let Some(body) <- funcDecl.funcBody &&
+                    body.paramLists[0].params.size == 1) {
                     InteropLibBridge.objCFuncConstructor = Some(funcDecl)
                     break
                 }
@@ -615,8 +611,7 @@ private func GetObjCBlockConstructorByABIName(bridge: InteropLibBridge,
     for (member in outer.getOrThrow().body.getOrThrow().decls) {
         if (let Some(funcDecl) <- (member as FuncDecl)) {
             if (!funcDecl.TestAttr(Attribute.CONSTRUCTOR)) { continue }
-            if (funcDecl.funcBody.isNone()) { continue }
-            let body = BodyOf(funcDecl)
+            let body = funcDecl.funcBody ?? continue
             if (body.paramLists.size != 1 || body.paramLists[0].params.size != 1) { continue }
             let paramTy = TyOf(body.paramLists[0].params[0])
             if (!paramTy.IsPointer()) { continue }

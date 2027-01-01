@@ -34,7 +34,7 @@ public func RunDriverMain(args: Array<String>): Int64 {
             return 1
         }
         let sourceManager = SourceManager()
-        // C++: src/main.cpp:62-64, main-scope SourceManager and DiagnosticEngine lifetime.
+        // Keep the source manager and diagnostic engine alive throughout compilation.
         let diag = DiagnosticEngine()
         var failed = false
         try {
@@ -72,16 +72,14 @@ public func RunDriverMain(args: Array<String>): Int64 {
             try {
                 RuntimeInit.GetInstance().CloseRuntime()
             } catch (e: Exception) {
-                if (cleanupFailure.isNone()) { cleanupFailure = Some(e) }
+                cleanupFailure = Some(cleanupFailure ?? e)
             }
             try {
                 diag.close()
             } catch (e: Exception) {
-                if (cleanupFailure.isNone()) { cleanupFailure = Some(e) }
+                cleanupFailure = Some(cleanupFailure ?? e)
             }
-            if (!failed) {
-                if (let Some(e) <- cleanupFailure) { throw e }
-            }
+            if (!failed && let Some(e) <- cleanupFailure) { throw e }
         }
     } catch (nullPointerException: NullPointerException) {
         try (iceSetter = TriggerPointSetter(nullPointerException.GetTriggerPoint())) {

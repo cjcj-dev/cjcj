@@ -2,7 +2,6 @@ package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/GenerateWrappers.cpp:19-167.
 public class GenerateWrappers <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (impl in ctx.impls where !impl.TestAttr(Attribute.IS_BROKEN)) {
@@ -24,7 +23,6 @@ public class GenerateWrappers <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/GenerateGlueCode.cpp:20-92.
 public class GenerateGlueCode <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (impl in ctx.impls) {
@@ -36,7 +34,6 @@ public class GenerateGlueCode <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/DrainGeneratedDecls.cpp:17-24.
 public class DrainGeneratedDecls <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (decl in ctx.genDecls) {

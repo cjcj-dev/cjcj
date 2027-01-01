@@ -20,7 +20,7 @@ public class Driver {
     public let executableName: String
     public var cangjieHome: String
 
-    // C++: src/Driver/Driver.cpp:41-43, Driver::Driver stores the main DiagnosticEngine reference.
+    // Keep the main diagnostic engine for the lifetime of the driver.
     public init(args: Array<String>, diag: DiagnosticEngine, executableName!: String = "cjc") {
         this.args = args
         this.diag = diag

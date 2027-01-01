@@ -600,8 +600,7 @@ public class ManglerContext {
 
     // Extend names carry the file name without its path, so files with the same name in one package must
     // share an index space. Common-part files follow the specific-part files, so the extends of later
-    // same-named files are counted first; this keeps the names already used by the common CHIR
-    // (BaseMangler.cpp GetIndexOfExtend, upstream !2300).
+    // same-named files are counted first; this keeps the names already used by the common CHIR.
     public func CountExtendsInLaterSameNamedFiles(file: File, extendedTy: String): Int64 {
         var count: Int64 = 0
         if (let Some(curPackage) <- file.curPackage) {

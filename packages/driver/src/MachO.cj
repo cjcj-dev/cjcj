@@ -48,7 +48,7 @@ private func MachOLTOCStdFFILib(staticLib: String): Option<String> {
 }
 
 // Mach-O symbols carry a leading '_' relative to LLVM IR names, except when the IR name
-// starts with '\x01' (LLVM's literal/no-mangle marker, llvm/lib/IR/Mangler.cpp:42-60).
+// starts with '\x01' (LLVM's literal/no-mangle marker).
 func RenderMachOSymbolLocalizationFile(symbols: ArrayList<String>): String {
     let builder = StringBuilder()
     for (symbol in symbols) {
@@ -268,13 +268,11 @@ public open class MachO <: ToolChain {
             let fileName = FileUtil.GetFileNameWithoutExtension(objFile.filePath)
             let pkgName = if (objFile.isPartitionOutput) { StripPartitionPrefix(fileName) } else { fileName }
             var groupIndex: Int64 = -1
-            var idx: Int64 = 0
-            while (idx < packageNames.size) {
+            for (idx in 0..packageNames.size) {
                 if (packageNames[idx] == pkgName) {
                     groupIndex = idx
                     break
                 }
-                idx++
             }
             if (groupIndex < 0) {
                 packageNames.add(pkgName)
@@ -288,13 +286,11 @@ public open class MachO <: ToolChain {
 
         let processedObjFiles = ArrayList<TempFileInfo>()
         let packageRoots = ToolBatch()
-        var groupIdx: Int64 = 0
-        while (groupIdx < packageNames.size) {
+        for (groupIdx in 0..packageNames.size) {
             if (!PartialLinkOnePackage(packageNames[groupIdx], packageModules[groupIdx], processedObjFiles,
                 packageRoots)) {
                 return false
             }
-            groupIdx++
         }
         if (!packageRoots.isEmpty()) { backendCmds.add(packageRoots) }
         for (foreignInput in foreignInputs) {
@@ -509,7 +505,6 @@ public open class MachO <: ToolChain {
         GenerateLinkOptions(tool)
     }
 
-    // Upstream e392f089, MachO.cpp:141: native LTO archives only collect bitcode.
     protected func AppendLTOBcInputs(objFiles: ArrayList<TempFileInfo>, tool: Tool): Unit {
         SortInputlibraryFileAndAppend(tool, objFiles)
         let skipStd = driverOptions.freestanding || !driverOptions.IsStaticStdLink()

@@ -13,8 +13,7 @@ extend Parser {
         let params = paramList.params
         let ellipsis = TokenKindLiteral(TokenKind.ELLIPSIS)
         var varargIdx: Option<Int64> = None
-        var index = 0
-        while (index < params.size) {
+        for (index in 0..params.size) {
             if (params[index].identifier.Val() == ellipsis) {
                 decl.hasVariableLenArg = true
                 decl.variadicArgIndex = UInt64(index)
@@ -39,14 +38,12 @@ extend Parser {
                     varargIdx = Some(index)
                 }
             }
-            index++
         }
         if (let Some(idx) <- varargIdx) {
             params.remove(at: idx)
         }
     }
 
-    // C++: Parse/ParseDecl.cpp:2264-2284 ParserImpl::CheckVariableParams(AST::PrimaryCtorDecl&).
     func CheckVariableParams(decl: PrimaryCtorDecl): Unit {
         let body = decl.funcBody ?? return ()
         if (body.paramLists.size != 1) {
@@ -55,8 +52,7 @@ extend Parser {
         let paramList = body.paramLists[0]
         let params = paramList.params
         let ellipsis = TokenKindLiteral(TokenKind.ELLIPSIS)
-        var index = 0
-        while (index < params.size) {
+        for (index in 0..params.size) {
             if (params[index].identifier.Val() == ellipsis) {
                 decl.hasVariableLenArg = true
                 paramList.hasVariableLenArg = true
@@ -67,7 +63,6 @@ extend Parser {
                 decl.EnableAttr(Attribute.IS_BROKEN)
                 break
             }
-            index++
         }
     }
 
@@ -183,7 +178,6 @@ extend Parser {
     }
 
     func ParseFuncParam(): FuncParam {
-        // C++: Parse/ParseAtom.cpp:1459-1490 ParserImpl::ParseFuncParam.
         let consumeTarget = { =>
             SeeingAny([TokenKind.DOUBLE_ARROW, TokenKind.COLON, TokenKind.COMMA, TokenKind.NL, TokenKind.SEMI,
                 TokenKind.RCURL]) || SeeingCombinator(combinedDoubleArrow)

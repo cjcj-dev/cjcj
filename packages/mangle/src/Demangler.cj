@@ -1,11 +1,5 @@
 package cjcj::mangle
 
-// C++ source mapping:
-// - demangler/Demangler.h and demangler/Demangler.cpp define template Demangler<T> and DemangleInfo<T>.
-// - demangler/StdString.h adapts std::string to the CString-like API.
-// In selfhost packages/mangle the only string carrier is Cangjie String, so the C++ template-over-string-type is
-// collapsed once here: every C++ T/StdString/CString operation maps to String indexing, slicing, and concatenation.
-
 private let ARGS_DELIMITER: String = ", "
 private let ARGS_DELIMITER_TYPE: String = ","
 private let LEFT_BRACKET: String = "("
@@ -534,13 +528,11 @@ class Demangler {
     }
 
     private func SkipString(pattern: String): Unit {
-        var i: Int64 = 0
-        while (i < pattern.size) {
+        for (i in 0..pattern.size) {
             SkipChar(pattern[i])
             if (!isValid) {
                 return
             }
-            i++
         }
     }
 
@@ -706,11 +698,9 @@ class Demangler {
         }
         var value: Int64 = 0
         var power: Int64 = 1
-        var index: Int64 = 0
-        while (index < content.size) {
+        for (index in 0..content.size) {
             var matched = false
-            var i: Int64 = 0
-            while (i < BASE62_CHARS_SIZE) {
+            for (i in 0..BASE62_CHARS_SIZE) {
                 if (content[index] == BASE62_CHARS[i]) {
                     if (i > (Int64.Max - 1 - value) / power) {
                         Reject("mangling number overflow")
@@ -727,13 +717,11 @@ class Demangler {
                     matched = true
                     break
                 }
-                i++
             }
             if (!matched) {
                 Reject("mangling number has invalid character")
                 return 0
             }
-            index++
         }
         return value + 1
     }
@@ -822,10 +810,8 @@ class Demangler {
                 for (arg in argsArr) {
                     result += arg + delimiter
                 }
-                var resetIdx: Int64 = 0
-                while (resetIdx < argsArr.size) {
+                for (resetIdx in 0..argsArr.size) {
                     argsArr[resetIdx] = ""
-                    resetIdx++
                 }
                 hasTrailingDelimiter = true
             }

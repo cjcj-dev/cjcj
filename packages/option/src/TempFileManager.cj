@@ -41,7 +41,6 @@ private let DELETING: UInt8 = 1u8
 private let DELETED: UInt8 = 2u8
 private let MULTIPLE_OF_SECOND_TO_NANOSECOND: UInt64 = 1_000_000_000u64
 
-// C++: Driver/TempFileManager.cpp:49-73.
 private func TempDirLegalityCheck(path: String, fromEnvSetting: Bool): CoreOption<String> {
     let description = if (fromEnvSetting) {
         "Temporary directory path set by environment variable (" + TMP_DIR_ENVIRONMENT_KEY + ")"
@@ -223,7 +222,6 @@ public class TempFileManager {
         deleteState.store(DELETED)
     }
 
-    // C++ fc3fb2b4 src/Driver/TempFileManager.cpp:464-480.
     public func DeleteTempFilesSignalSafe(): Unit {
         if (!deleteState.compareAndSwap(NOT_DELETED, DELETING)) {
             return

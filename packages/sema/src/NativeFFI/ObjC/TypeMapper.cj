@@ -147,7 +147,7 @@ public class TypeMapper {
                 if (from.typeArgs[0].kind == TypeKind.TYPE_FUNC) { return Cj2ObjCForObjC(from.typeArgs[0]) }
                 let result = Cj2ObjCForObjC(from.typeArgs[0]); result.usage += "*"; return result
             case TypeKind.TYPE_FUNC =>
-                let actualFuncType = from as FuncTy; CJC_NULLPTR_CHECK(actualFuncType); let value = actualFuncType.getOrThrow()
+                let value = (from as FuncTy) ?? throw NoneValueException("Expected function type")
                 return BuildFunctionalCType(value, value.paramTys, value.retTy, false, { ty => Cj2ObjCForObjC(ty).usage })
             case TypeKind.TYPE_ENUM =>
                 if (!from.IsCoreOptionType()) { CJC_ABORT(); return MappedCType(UNSUPPORTED_TYPE) }

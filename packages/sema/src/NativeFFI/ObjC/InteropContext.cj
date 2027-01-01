@@ -8,7 +8,6 @@ import cjcj::modules.SemaImportManager
 import cjcj::option.{GlobalOptions, OSType}
 import cjcj::sema.TypeManager
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/Context.h:30-71.
 public class InteropContext {
     public let declarationCache = DeclarationCache()
     public let astInserter = ASTInserter()

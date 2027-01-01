@@ -39,9 +39,8 @@ private func CompTyByNames(left: Ty, right: Ty): Bool {
 private func stableTypeArgsString(values: ArrayList<Ty>, delimiter: String): String {
     let sorted = ArrayList<Ty>(0)
     for (value in values) {
-        var idx: Int64 = 0
         var inserted = false
-        while (idx < sorted.size) {
+        for (idx in 0..sorted.size) {
             if (!CompTyByNames(sorted[idx], value) && !CompTyByNames(value, sorted[idx])) {
                 inserted = true
                 break
@@ -51,7 +50,6 @@ private func stableTypeArgsString(values: ArrayList<Ty>, delimiter: String): Str
                 inserted = true
                 break
             }
-            idx++
         }
         if (!inserted) {
             sorted.add(value)

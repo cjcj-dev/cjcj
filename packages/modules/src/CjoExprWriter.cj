@@ -7,7 +7,6 @@ import cjcj::utils.{CJC_ASSERT, CJC_ABORT}
 import std.collection.*
 
 extend ASTWriter {
-    // Mirrors ASTWriter.cpp:307-310 GetCallee.
     func GetCallee(ce: CallExpr): Option<Decl> {
         if (let Some(resolved) <- ce.resolvedFunction) {
             return resolved
@@ -16,7 +15,6 @@ extend ASTWriter {
     }
 
     // Only get desugared expression. 'ParenExpr' is just a wrapper which can be ignored.
-    // Mirrors ASTWriter::ASTWriterImpl::GetRealExpr (ExprWriter.cpp:45-57).
     private func GetRealExpr(expr: Expr): Expr {
         var realExpr = expr
         while (let Some(desugar) <- realExpr.desugarExpr) {
@@ -35,7 +33,6 @@ extend ASTWriter {
         return found.getOrThrow()
     }
 
-    // ExprWriter.cpp:33-43 PackNodeInfo.
     private func PackNodeInfo(node: Node): NodeInfo {
         let ty = if (let Some(nodeTy) <- node.GetTy()) { SaveType(nodeTy) } else { 0u32 }
         let info = NodeInfo(PositionBytes(node.begin), PositionBytes(node.end), ty)
@@ -43,18 +40,14 @@ extend ASTWriter {
         return info
     }
 
-    // ExprWriter.cpp:23-31 SaveBasicNodeInfo, expressed through the generated CreateExpr binding.
     private func SaveBasicNodeInfo(kind: UInt16, operands: FlatBufferOffset, infoType: UInt8,
         exprInfo: FlatBufferOffset, info: NodeInfo): FlatBufferOffset {
         return CreateExpr(builder, kind, info.begin, info.end, info.mapExpr, operands, info.ty, info.ov,
             infoType, exprInfo, tyMode: info.mode)
     }
 
-    // Recursive EXPR-serialization dispatcher. Mirrors ASTWriter::ASTWriterImpl::SaveExpr
-    // (ExprWriter.cpp:59-85): (i) GetRealExpr unwrap, (ii) savedExprMap dedup/cycle-safety,
-    // (iii) INDEX-PREALLOCATE-THEN-FILL. Child expr offsets are computed first (recursively, with
-    // no parent table open); only after children are fully built/closed is the parent expr's table
-    // opened — honouring FlatBufferBuilder.StartTable's one-open-table constraint.
+    // Reserve the unwrapped expression's index before recursion to break cycles.
+    // Finish child tables first: FlatBufferBuilder can open only one table at a time.
     func SaveExpr(expr: Expr): UInt32 {
         let realExpr = GetRealExpr(expr)
         if (let Some(found) <- savedExprMap.get(realExpr)) {
@@ -188,7 +181,7 @@ extend ASTWriter {
         return SaveUnsupportExpr(realExpr, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:87-95 SaveUnsupportExpr: diagnose the unsupported expression and
+    // Diagnose the unsupported expression and
     // finish a PackageFormat::Expr with SaveBasicNodeInfo fields, leaving kind as the schema default.
     private func SaveUnsupportExpr(expr: Expr, nodeInfo: NodeInfo): FlatBufferOffset {
         DiagnoseRefactor(diag.AsBasicDiagnosticEngine(), DiagKindRefactor.package_unsupport_save,
@@ -196,12 +189,12 @@ extend ASTWriter {
         return SaveBasicNodeInfo(0u16, 0u32, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:97-103 SaveExpression(PrimitiveTypeExpr). It carries only basic Expr fields.
+    // It carries only basic Expr fields.
     private func SaveExpression(_: PrimitiveTypeExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         return SaveBasicNodeInfo(2u16, 0u32, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:320-332 SaveExpression(PointerExpr): optional operand 0 is
+    // Optional operand 0 is
     // a FuncArg, serialized via SaveFuncArg. PointerExpr has no ExprInfo union.
     // ExprKind_PointerExpr is index 15 of enum ExprKind (ModuleFormat.fbs:333-373).
     private func SaveExpression(pe: PointerExpr, nodeInfo: NodeInfo): FlatBufferOffset {
@@ -214,7 +207,6 @@ extend ASTWriter {
         return SaveBasicNodeInfo(15u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:520-549 SaveExpression(Block) + BlockInfo (fbs:483-485).
     // Child offsets (operands, isExpr bool vector, BlockInfo table) are all built and CLOSED
     // before the Block's Expr table is opened.
     private func SaveExpression(block: Block, nodeInfo: NodeInfo): FlatBufferOffset {
@@ -240,33 +232,31 @@ extend ASTWriter {
         return SaveBasicNodeInfo(28u16, operandsVec, 14u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:507-517 SaveExpression(LambdaExpr): LambdaInfo carries the
+    // LambdaInfo carries the
     // nested FuncBody and supportMock flag; ExprInfo_LambdaInfo's union tag value is 7.
     private func SaveExpression(le: LambdaExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- le.funcBody) {
+        let body = le.funcBody ??
             throw IllegalArgumentException("LambdaExpr without FuncBody is not supported in faithful .cjo writer")
-        }
-        let funcBody = SaveFuncBody(le.funcBody.getOrThrow())
+        let funcBody = SaveFuncBody(body)
         let info = CreateLambdaInfo(builder, funcBody, le.TestAttr(Attribute.MOCK_SUPPORTED))
 
         return SaveBasicNodeInfo(27u16, 0u32, 7u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:203-215 SaveExpression(UnaryExpr): operand 0 is expr and UnaryInfo
+    // Operand 0 is expr and UnaryInfo
     // carries only OP_KIND_MAP.at(ue.op). ExprInfo_UnaryInfo's union tag value is 2 (fbs:412-438).
     private func SaveExpression(ue: UnaryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- ue.expr) {
+        let expr = ue.expr ??
             throw IllegalArgumentException("UnaryExpr without operand is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(ue.expr.getOrThrow()))
+        operands.add(SaveExpr(expr))
         let operandsVec = builder.CreateVectorU32(operands)
         let info = CreateUnaryInfo(builder, OperatorKindToFlat(ue.op))
 
         return SaveBasicNodeInfo(8u16, operandsVec, 2u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:218-230 SaveExpression(IncOrDecExpr): operand 0 is expr and IncOrDecInfo
+    // Operand 0 is expr and IncOrDecInfo
     // carries only OP_KIND_MAP.at(ide.op). ExprInfo_IncOrDecInfo's union tag value is 4.
     private func SaveExpression(ide: IncOrDecExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let operands = ArrayList<UInt32>()
@@ -277,18 +267,16 @@ extend ASTWriter {
         return SaveBasicNodeInfo(9u16, operandsVec, 4u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:427-441 SaveExpression(IfExpr): operands are condExpr, thenBody, and
+    // Operands are condExpr, thenBody, and
     // elseBody-or-INVALID_FORMAT_INDEX. There is no IfExprInfo table in ModuleFormat.fbs.
     private func SaveExpression(ie: IfExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- ie.condExpr) {
+        let condExpr = ie.condExpr ??
             throw IllegalArgumentException("IfExpr without condition is not supported in faithful .cjo writer")
-        }
-        if (let None <- ie.thenBody) {
+        let thenBody = ie.thenBody ??
             throw IllegalArgumentException("IfExpr without then body is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(ie.condExpr.getOrThrow()))
-        operands.add(SaveExpr(ie.thenBody.getOrThrow()))
+        operands.add(SaveExpr(condExpr))
+        operands.add(SaveExpr(thenBody))
         let elseIdx = if (let Some(elseBody) <- ie.elseBody) { SaveExpr(elseBody) } else { 0u32 }
         operands.add(elseIdx)
         let operandsVec = builder.CreateVectorU32(operands)
@@ -296,20 +284,19 @@ extend ASTWriter {
         return SaveBasicNodeInfo(23u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:347-357 SaveExpression(ThrowExpr): operand 0 is the thrown expr.
+    // Operand 0 is the thrown expr.
     // ExprKind_ThrowExpr is index 17 of enum ExprKind (ModuleFormat.fbs:333-373).
     private func SaveExpression(te: ThrowExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- te.expr) {
+        let expr = te.expr ??
             throw IllegalArgumentException("ThrowExpr without expr is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(te.expr.getOrThrow()))
+        operands.add(SaveExpr(expr))
         let operandsVec = builder.CreateVectorU32(operands)
 
         return SaveBasicNodeInfo(17u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:360-370 SaveExpression(PerformExpr): operand 0 is the performed expr.
+    // Operand 0 is the performed expr.
     private func SaveExpression(pe: PerformExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(pe.expr.getOrThrow()))
@@ -318,7 +305,6 @@ extend ASTWriter {
         return SaveBasicNodeInfo(37u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprLoader.cpp:244-247 & ResumeExpr with/throwing payloads.
     // ExprKind_ResumeExpr is index 38 of enum ExprKind (MF_EXPR_KIND_RESUME_EXPR).
     private func SaveExpression(re: ResumeExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let operands = ArrayList<UInt32>()
@@ -332,20 +318,19 @@ extend ASTWriter {
         return SaveBasicNodeInfo(38u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:444-474 SaveExpression(TryExpr): operands are tryBlock, each catch block,
+    // Operands are tryBlock, each catch block,
     // then a mandatory finallyBlock-or-0 slot. TryInfo owns resource FullIds, catch patterns, and
     // optional algebraic-effect handlers (ExprInfo_TryInfo's union tag value is 15).
     private func SaveExpression(te: TryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- te.tryBlock) {
+        let tryBlock = te.tryBlock ??
             throw IllegalArgumentException("TryExpr without tryBlock is not supported in faithful .cjo writer")
-        }
         let resources = ArrayList<FlatBufferOffset>()
         for (resource in te.resourceSpec) {
             let declIndex = GetDeclIndex(resource)
             resources.add(SaveFullId(LOCAL_PACKAGE_INDEX, "", declIndex))
         }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(te.tryBlock.getOrThrow()))
+        operands.add(SaveExpr(tryBlock))
         for (catchBlock in te.catchBlocks) {
             operands.add(SaveExpr(catchBlock))
         }
@@ -385,12 +370,12 @@ extend ASTWriter {
         return SaveBasicNodeInfo(24u16, operandsVec, 15u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:105-111 SaveExpression(WildcardExpr). It carries only basic Expr fields.
+    // It carries only basic Expr fields.
     private func SaveExpression(_: WildcardExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         return SaveBasicNodeInfo(1u16, 0u32, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:125-134 SaveExpression(JumpExpr): no operands; JumpInfo carries isBreak.
+    // No operands; JumpInfo carries isBreak.
     // ExprKind_JumpExpr is index 4 and ExprInfo_JumpInfo is union tag 10 (ModuleFormat.fbs:333-373, 412-432).
     private func SaveExpression(je: JumpExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let info = CreateJumpInfo(builder, je.isBreak)
@@ -398,16 +383,15 @@ extend ASTWriter {
         return SaveBasicNodeInfo(4u16, 0u32, 10u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:551-577 SaveExpression(MatchExpr). MatchInfo carries matchMode
+    // MatchInfo carries matchMode
     // (ModuleFormat.fbs:480-482, union tag 13). With a selector, operands are selector followed by
     // MatchCase wrapper indexes; without a selector, operands are MatchCaseOther wrapper indexes.
     private func SaveExpression(me: MatchExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let operands = ArrayList<UInt32>()
         if (me.matchMode) {
-            if (let None <- me.selector) {
+            let selector = me.selector ??
                 throw IllegalArgumentException("MatchExpr selector mode without selector is not supported")
-            }
-            operands.add(SaveExpr(me.selector.getOrThrow()))
+            operands.add(SaveExpr(selector))
             for (matchCase in me.matchCases) {
                 operands.add(SaveMatchCase(matchCase))
             }
@@ -422,7 +406,7 @@ extend ASTWriter {
         return SaveBasicNodeInfo(21u16, operandsVec, 13u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:620-645 SaveMatchCase. MatchCase is stored in allExprs as an Expr table
+    // MatchCase is stored in allExprs as an Expr table
     // with kind MatchCase=29; operands are patternGuard-or-0 then body, and MatchCaseInfo owns patterns.
     private func SaveMatchCase(mc: MatchCase): UInt32 {
         let exprIndex = UInt32(allExprs.size + 1)
@@ -435,10 +419,9 @@ extend ASTWriter {
         for (pattern in mc.patterns) {
             patterns.add(SavePattern(pattern))
         }
-        if (let None <- mc.exprOrDecls) {
+        let body = mc.exprOrDecls ??
             throw IllegalArgumentException("MatchCase without body is not supported")
-        }
-        operands.add(SaveExpr(mc.exprOrDecls.getOrThrow()))
+        operands.add(SaveExpr(body))
         let operandsVec = builder.CreateVectorU32(operands)
         let patternsVec = builder.CreateVectorOffsets(patterns)
         let info = CreateMatchCaseInfo(builder, patternsVec)
@@ -447,39 +430,35 @@ extend ASTWriter {
         return exprIndex
     }
 
-    // Mirrors ExprWriter.cpp:647-664 SaveMatchCaseOther. MatchCaseOther is stored in allExprs as an
+    // MatchCaseOther is stored in allExprs as an
     // Expr table with kind MatchCaseOther=30 and operands matchExpr then body; no info table is used.
     private func SaveMatchCaseOther(mco: MatchCaseOther): UInt32 {
         let exprIndex = UInt32(allExprs.size + 1)
         allExprs.add(0u32)
         let nodeInfo = PackNodeInfo(mco)
-        if (let None <- mco.matchExpr) {
+        let matchExpr = mco.matchExpr ??
             throw IllegalArgumentException("MatchCaseOther without condition is not supported")
-        }
-        if (let None <- mco.exprOrDecls) {
+        let body = mco.exprOrDecls ??
             throw IllegalArgumentException("MatchCaseOther without body is not supported")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(mco.matchExpr.getOrThrow()))
-        operands.add(SaveExpr(mco.exprOrDecls.getOrThrow()))
+        operands.add(SaveExpr(matchExpr))
+        operands.add(SaveExpr(body))
         let operandsVec = builder.CreateVectorU32(operands)
 
         allExprs[Int64(exprIndex) - 1] = SaveBasicNodeInfo(30u16, operandsVec, 0u8, 0u32, nodeInfo)
         return exprIndex
     }
 
-    // Mirrors ExprWriter.cpp:579-595 SaveExpression(LetPatternDestructor): operand 0 is the
+    // Operand 0 is the
     // initializer, and LetPatternDestructorInfo owns the serialized pattern list (fbs:490-492).
     private func SaveExpression(lpd: LetPatternDestructor, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- lpd.initializer) {
-            throw IllegalArgumentException(
-                "LetPatternDestructor without initializer is not supported in faithful .cjo writer")
-        }
+        let value = lpd.initializer ??
+            throw IllegalArgumentException("LetPatternDestructor without initializer is not supported in faithful .cjo writer")
         let patterns = ArrayList<FlatBufferOffset>()
         for (pattern in lpd.patterns) {
             patterns.add(SavePattern(pattern))
         }
-        let initializer = SaveExpr(lpd.initializer.getOrThrow())
+        let initializer = SaveExpr(value)
         let patternsVec = builder.CreateVectorOffsets(patterns)
         let operands = ArrayList<UInt32>()
         operands.add(initializer)
@@ -490,26 +469,22 @@ extend ASTWriter {
         return SaveBasicNodeInfo(22u16, operandsVec, 16u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:598-617 SaveExpression(ForInExpr): operands are inExpression,
+    // Operands are inExpression,
     // patternGuard-or-0, then body. ForInInfo owns the loop pattern and ForInKind
-    // (ModuleFormat.fbs:493-496, union tag 17). C++ SaveExpr has already unwrapped desugarExpr
-    // (ExprWriter.cpp:45-56), so this is the original ForInExpr only when it has no desugarExpr.
+    // (ModuleFormat.fbs:493-496, union tag 17). SaveExpr has already unwrapped desugarExpr.
     private func SaveExpression(fie: ForInExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- fie.pattern) {
+        let loopPattern = fie.pattern ??
             throw IllegalArgumentException("ForInExpr without pattern is not supported in faithful .cjo writer")
-        }
-        if (let None <- fie.inExpression) {
+        let inExpression = fie.inExpression ??
             throw IllegalArgumentException("ForInExpr without inExpression is not supported in faithful .cjo writer")
-        }
-        if (let None <- fie.body) {
+        let body = fie.body ??
             throw IllegalArgumentException("ForInExpr without body is not supported in faithful .cjo writer")
-        }
-        let pattern = SavePattern(fie.pattern.getOrThrow())
+        let pattern = SavePattern(loopPattern)
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(fie.inExpression.getOrThrow()))
+        operands.add(SaveExpr(inExpression))
         let guardIndex = if (let Some(guard) <- fie.patternGuard) { SaveExpr(guard) } else { 0u32 }
         operands.add(guardIndex)
-        operands.add(SaveExpr(fie.body.getOrThrow()))
+        operands.add(SaveExpr(body))
         let operandsVec = builder.CreateVectorU32(operands)
 
         let info = CreateForInInfo(builder, pattern, ForInKindToFlat(fie.forInKind))
@@ -517,82 +492,74 @@ extend ASTWriter {
         return SaveBasicNodeInfo(35u16, operandsVec, 17u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:284-299 SaveExpression(AssignExpr): operands are leftValue and
+    // Operands are leftValue and
     // rightExpr; AssignInfo carries isCompound plus OP_KIND_MAP.at(ae.op).
     private func SaveExpression(ae: AssignExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- ae.leftValue) {
+        let leftValue = ae.leftValue ??
             throw IllegalArgumentException("AssignExpr without leftValue is not supported in faithful .cjo writer")
-        }
-        if (let None <- ae.rightExpr) {
+        let rightExpr = ae.rightExpr ??
             throw IllegalArgumentException("AssignExpr without rightExpr is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(ae.leftValue.getOrThrow()))
-        operands.add(SaveExpr(ae.rightExpr.getOrThrow()))
+        operands.add(SaveExpr(leftValue))
+        operands.add(SaveExpr(rightExpr))
         let operandsVec = builder.CreateVectorU32(operands)
         let info = CreateAssignInfo(builder, ae.isCompound, OperatorKindToFlat(ae.op))
 
         return SaveBasicNodeInfo(13u16, operandsVec, 8u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:334-345 SaveExpression(TypeConvExpr): operand 0 is the converted expr.
+    // Operand 0 is the converted expr.
     // ExprKind_TypeConvExpr is index 16 of enum ExprKind (ModuleFormat.fbs:333-373).
     private func SaveExpression(tce: TypeConvExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- tce.expr) {
+        let expr = tce.expr ??
             throw IllegalArgumentException("TypeConvExpr without expr is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(tce.expr.getOrThrow()))
+        operands.add(SaveExpr(expr))
         let operandsVec = builder.CreateVectorU32(operands)
 
         return SaveBasicNodeInfo(16u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:373-392 SaveExpression(SpawnExpr): optional operand 0 is the
+    // Optional operand 0 is the
     // thread-context arg. SpawnInfo owns futureObj as a local FullId after the VarDecl is serialized.
     private func SaveExpression(se: SpawnExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- se.futureObj) {
+        let futureObj = se.futureObj ??
             throw IllegalArgumentException("SpawnExpr without futureObj is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
         if (let Some(arg) <- se.arg) {
             operands.add(SaveExpr(arg))
         }
         let operandsVec = builder.CreateVectorU32(operands)
-        let futureIndex = GetDeclIndex(se.futureObj.getOrThrow())
+        let futureIndex = GetDeclIndex(futureObj)
         let future = SaveFullId(LOCAL_PACKAGE_INDEX, "", futureIndex)
         let info = CreateSpawnInfo(builder, future)
 
         return SaveBasicNodeInfo(18u16, operandsVec, 19u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:477-490 SaveExpression(WhileExpr): operands are condExpr and body.
+    // Operands are condExpr and body.
     private func SaveExpression(we: WhileExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- we.condExpr) {
+        let condExpr = we.condExpr ??
             throw IllegalArgumentException("WhileExpr without condition is not supported in faithful .cjo writer")
-        }
-        if (let None <- we.body) {
+        let body = we.body ??
             throw IllegalArgumentException("WhileExpr without body is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(we.condExpr.getOrThrow()))
-        operands.add(SaveExpr(we.body.getOrThrow()))
+        operands.add(SaveExpr(condExpr))
+        operands.add(SaveExpr(body))
         let operandsVec = builder.CreateVectorU32(operands)
 
         return SaveBasicNodeInfo(25u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:492-505 SaveExpression(DoWhileExpr): operands are body and condExpr.
+    // Operands are body and condExpr.
     private func SaveExpression(dwe: DoWhileExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- dwe.body) {
+        let body = dwe.body ??
             throw IllegalArgumentException("DoWhileExpr without body is not supported in faithful .cjo writer")
-        }
-        if (let None <- dwe.condExpr) {
+        let condExpr = dwe.condExpr ??
             throw IllegalArgumentException("DoWhileExpr without condition is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(dwe.body.getOrThrow()))
-        operands.add(SaveExpr(dwe.condExpr.getOrThrow()))
+        operands.add(SaveExpr(body))
+        operands.add(SaveExpr(condExpr))
         let operandsVec = builder.CreateVectorU32(operands)
 
         return SaveBasicNodeInfo(26u16, operandsVec, 0u8, 0u32, nodeInfo)
@@ -600,29 +567,26 @@ extend ASTWriter {
 
     // Lowered tuple comparisons rely on SIDE_EFFECT to evaluate mapped bases only once.
     private func SaveExpression(be: BinaryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- be.leftExpr) {
+        let leftExpr = be.leftExpr ??
             throw IllegalArgumentException("BinaryExpr without left operand is not supported in faithful .cjo writer")
-        }
-        if (let None <- be.rightExpr) {
+        let rightExpr = be.rightExpr ??
             throw IllegalArgumentException("BinaryExpr without right operand is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(be.leftExpr.getOrThrow()))
-        operands.add(SaveExpr(be.rightExpr.getOrThrow()))
+        operands.add(SaveExpr(leftExpr))
+        operands.add(SaveExpr(rightExpr))
         let operandsVec = builder.CreateVectorU32(operands)
         let info = CreateBinaryInfo(builder, OperatorKindToFlat(be.op), hasSideEffect: be.TestAttr(Attribute.SIDE_EFFECT))
 
         return SaveBasicNodeInfo(11u16, operandsVec, 3u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:264-281 SaveExpression(SubscriptExpr): operands are baseExpr followed by
+    // Operands are baseExpr followed by
     // indexExprs; SubscriptInfo carries isTupleAccess (ExprInfo union tag 12).
     private func SaveExpression(se: SubscriptExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- se.baseExpr) {
+        let baseExpr = se.baseExpr ??
             throw IllegalArgumentException("SubscriptExpr without baseExpr is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(se.baseExpr.getOrThrow()))
+        operands.add(SaveExpr(baseExpr))
         for (indexExpr in se.indexExprs) {
             operands.add(SaveExpr(indexExpr))
         }
@@ -632,7 +596,7 @@ extend ASTWriter {
         return SaveBasicNodeInfo(12u16, operandsVec, 12u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:302-317 SaveExpression(ArrayExpr): operands are FuncArg wrapper indexes,
+    // Operands are FuncArg wrapper indexes,
     // ArrayInfo carries initFunc and isValueArray.
     private func SaveExpression(ae: ArrayExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let operands = ArrayList<UInt32>()
@@ -646,7 +610,7 @@ extend ASTWriter {
         return SaveBasicNodeInfo(14u16, operandsVec, 9u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:395-410 SaveExpression(ArrayLit): operands are element expressions and
+    // Operands are element expressions and
     // ArrayInfo carries initFunc. isValueArray remains the schema default false for ArrayLit.
     private func SaveExpression(al: ArrayLit, nodeInfo: NodeInfo): FlatBufferOffset {
         let operands = ArrayList<UInt32>()
@@ -660,7 +624,7 @@ extend ASTWriter {
         return SaveBasicNodeInfo(19u16, operandsVec, 9u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:413-424 SaveExpression(TupleLit): operands are element expressions; no
+    // Operands are element expressions; no
     // ExprInfo table is used.
     private func SaveExpression(tl: TupleLit, nodeInfo: NodeInfo): FlatBufferOffset {
         let operands = ArrayList<UInt32>()
@@ -672,15 +636,14 @@ extend ASTWriter {
         return SaveBasicNodeInfo(20u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:179-200 SaveExpression(CallExpr): operand 0 is baseFunc, following
+    // Operand 0 is baseFunc, following
     // operands are FuncArg wrapper indices from desugarArgs if present, else args. CallInfo follows
     // ModuleFormat.fbs:433-436 and ExprInfo_CallInfo's union tag value is 1 (fbs:412-432).
     private func SaveExpression(ce: CallExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- ce.baseFunc) {
+        let baseFunc = ce.baseFunc ??
             throw IllegalArgumentException("CallExpr without baseFunc is not supported in faithful .cjo writer")
-        }
         let operands = ArrayList<UInt32>()
-        operands.add(SaveExpr(ce.baseFunc.getOrThrow()))
+        operands.add(SaveExpr(baseFunc))
         if (let Some(desugarArgs) <- ce.desugarArgs) {
             for (arg in desugarArgs) {
                 operands.add(SaveFuncArg(arg.getOrThrow()))
@@ -696,7 +659,7 @@ extend ASTWriter {
         return SaveBasicNodeInfo(7u16, operandsVec, 1u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:667-687 SaveFuncArg. FuncArg is stored in allExprs as an Expr table
+    // FuncArg is stored in allExprs as an Expr table
     // without Expr.kind; its info is FuncArgInfo (ModuleFormat.fbs:473-476), union tag 11.
     private func SaveFuncArg(arg: FuncArg): UInt32 {
         let exprIndex = UInt32(allExprs.size + 1)
@@ -705,10 +668,9 @@ extend ASTWriter {
         let isDefaultVal = arg.TestAttr(Attribute.HAS_INITIAL)
         let operands = ArrayList<UInt32>()
         if (!isDefaultVal) {
-            if (let None <- arg.expr) {
+            let value = arg.expr ??
                 throw IllegalArgumentException("FuncArg without expr is not supported in faithful .cjo writer")
-            }
-            operands.add(SaveExpr(arg.expr.getOrThrow()))
+            operands.add(SaveExpr(value))
         }
         let operandsVec = builder.CreateVectorU32(operands)
         let info = CreateFuncArgInfo(builder, arg.withInout, isDefaultVal)
@@ -717,8 +679,8 @@ extend ASTWriter {
         return exprIndex
     }
 
-    // Mirrors ExprWriter.cpp:689-718 SavePattern dispatch. VarOrEnumPattern is not represented in
-    // ModuleFormat.fbs, so the desugared pattern is serialized directly as in C++ lines 708-711.
+    // VarOrEnumPattern is not represented in
+    // ModuleFormat.fbs, so the desugared pattern is serialized directly.
     func SavePattern(pattern: Pattern): FlatBufferOffset {
         if (let Some(cp) <- (pattern as ConstPattern)) {
             return SaveConstPattern(cp)
@@ -753,14 +715,13 @@ extend ASTWriter {
         return 0u32
     }
 
-    // Mirrors ExprWriter.cpp:720-737 SaveConstPattern: exprs contains literal and optional
+    // Exprs contains literal and optional
     // operatorCallExpr; types contains the pattern ty at index 0 (fbs:527-536).
     private func SaveConstPattern(cp: ConstPattern): FlatBufferOffset {
-        if (let None <- cp.literal) {
+        let literal = cp.literal ??
             throw IllegalArgumentException("ConstPattern without literal is not supported in faithful .cjo writer")
-        }
         let exprs = ArrayList<UInt32>()
-        exprs.add(SaveExpr(cp.literal.getOrThrow()))
+        exprs.add(SaveExpr(literal))
         if (let Some(operatorCallExpr) <- cp.operatorCallExpr) {
             exprs.add(SaveExpr(operatorCallExpr))
         }
@@ -769,18 +730,15 @@ extend ASTWriter {
         return SavePatternTable(1u8, cp, patterns: 0u32, types: typesVec, exprs: exprsVec)
     }
 
-    // Mirrors ExprWriter.cpp:740-749 SaveWildcardPattern.
     private func SaveWildcardPattern(wp: WildcardPattern): FlatBufferOffset {
         return SavePatternTable(2u8, wp, types: SavePatternTypeVector(wp))
     }
 
-    // Mirrors ExprWriter.cpp:752-765 SaveVarPattern: exprs[0] is the VarDecl index, whose Decl.type
+    // Exprs[0] is the VarDecl index, whose Decl.type
     // serializes the bound variable ty through the regular declaration/type path.
     private func SaveVarPattern(vp: VarPattern): FlatBufferOffset {
-        if (let None <- vp.varDecl) {
+        let varDecl = vp.varDecl ??
             throw IllegalArgumentException("VarPattern without VarDecl is not supported in faithful .cjo writer")
-        }
-        let varDecl = vp.varDecl.getOrThrow()
         let declIndex = GetDeclIndex(varDecl)
         let exprs = ArrayList<UInt32>()
         exprs.add(declIndex)
@@ -788,7 +746,6 @@ extend ASTWriter {
         return SavePatternTable(3u8, vp, types: SavePatternTypeVector(vp), exprs: exprsVec)
     }
 
-    // Mirrors ExprWriter.cpp:768-783 SaveTuplePattern.
     private func SaveTuplePattern(tp: TuplePattern): FlatBufferOffset {
         let patterns = ArrayList<FlatBufferOffset>()
         for (pattern in tp.patterns) {
@@ -798,25 +755,21 @@ extend ASTWriter {
         return SavePatternTable(4u8, tp, patterns: patternsVec, types: SavePatternTypeVector(tp))
     }
 
-    // Mirrors ExprWriter.cpp:786-801 SaveTypePattern.
     private func SaveTypePattern(tp: TypePattern): FlatBufferOffset {
-        if (let None <- tp.pattern) {
+        let child = tp.pattern ??
             throw IllegalArgumentException("TypePattern without child pattern is not supported in faithful .cjo writer")
-        }
         let patterns = ArrayList<FlatBufferOffset>()
-        patterns.add(SavePattern(tp.pattern.getOrThrow()))
+        patterns.add(SavePattern(child))
         let patternsVec = builder.CreateVectorOffsets(patterns)
         return SavePatternTable(5u8, tp, patterns: patternsVec, types: SavePatternTypeVector(tp),
             matchBeforeRuntime: tp.matchBeforeRuntime, needRuntimeTypeCheck: tp.needRuntimeTypeCheck)
     }
 
-    // Mirrors ExprWriter.cpp:804-823 SaveEnumPattern.
     private func SaveEnumPattern(ep: EnumPattern): FlatBufferOffset {
-        if (let None <- ep.constructor) {
+        let ctor = ep.constructor ??
             throw IllegalArgumentException("EnumPattern without constructor is not supported in faithful .cjo writer")
-        }
         let exprs = ArrayList<UInt32>()
-        exprs.add(SaveExpr(ep.constructor.getOrThrow()))
+        exprs.add(SaveExpr(ctor))
         let exprsVec = builder.CreateVectorU32(exprs)
         let patterns = ArrayList<FlatBufferOffset>()
         for (pattern in ep.patterns) {
@@ -826,7 +779,6 @@ extend ASTWriter {
         return SavePatternTable(6u8, ep, patterns: patternsVec, types: SavePatternTypeVector(ep), exprs: exprsVec)
     }
 
-    // Mirrors ExprWriter.cpp:826-843 SaveExceptTypePattern.
     private func SaveExceptTypePattern(etp: ExceptTypePattern): FlatBufferOffset {
         let patterns = ArrayList<FlatBufferOffset>()
         patterns.add(SavePattern(etp.pattern.getOrThrow()))
@@ -840,7 +792,6 @@ extend ASTWriter {
         return SavePatternTable(7u8, etp, patterns: patternsVec, types: typesVec, additionalTypes: etp.types.toArray())
     }
 
-    // Mirrors ExprWriter.cpp:846-863 SaveCommandTypePattern.
     private func SaveCommandTypePattern(ctp: CommandTypePattern): FlatBufferOffset {
         let patterns = ArrayList<FlatBufferOffset>()
         patterns.add(SavePattern(ctp.pattern.getOrThrow()))
@@ -882,14 +833,12 @@ extend ASTWriter {
             matchBeforeRuntime, needRuntimeTypeCheck, tyModes: tyModes)
     }
 
-    // Mirrors ExprWriter.cpp:136-157 SaveExpression(MemberAccess), using ReferenceInfo from
-    // ModuleFormat.fbs:451-457. Base expr, target FullId, instTys vector, and info table are all
+    // Base expr, target FullId, instTys vector, and info table are all
     // built and closed before the parent Expr table opens.
     private func SaveExpression(ma: MemberAccess, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- ma.baseExpr) {
+        let baseExpr = ma.baseExpr ??
             throw IllegalArgumentException("MemberAccess without base expr is not supported in faithful .cjo writer")
-        }
-        let baseIdx = SaveExpr(ma.baseExpr.getOrThrow())
+        let baseIdx = SaveExpr(baseExpr)
         let operands = ArrayList<UInt32>()
         operands.add(baseIdx)
         let operandsVec = builder.CreateVectorU32(operands)
@@ -898,8 +847,7 @@ extend ASTWriter {
         return SaveBasicNodeInfo(5u16, operandsVec, 6u8, info, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:159-177 SaveExpression(RefExpr), including the genericDecl target
-    // normalization at ExprWriter.cpp:162 before writing ReferenceInfo (fbs:451-457).
+    // Normalize generic targets before writing ReferenceInfo (fbs:451-457).
     private func SaveExpression(re: RefExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let refTarget: Option<Decl> = if (let Some(target) <- re.ref.target) {
             if (let Some(genericDecl) <- target.genericDecl) {
@@ -932,13 +880,11 @@ extend ASTWriter {
         return CreateReferenceInfo(builder, referenceOffset, targetOffset, tyVec, parentTy, isRaw: reference.IsRaw())
     }
 
-    // Mirrors ExprWriter.cpp:113-123 SaveExpression(ReturnExpr).
     // The operand (return value) sub-expr is saved (and closed) before the Expr table is opened.
     private func SaveExpression(re: ReturnExpr, nodeInfo: NodeInfo): FlatBufferOffset {
-        if (let None <- re.expr) {
+        let expr = re.expr ??
             throw IllegalArgumentException("ReturnExpr without operand is not supported in this slice")
-        }
-        let subExprIdx = SaveExpr(re.expr.getOrThrow())
+        let subExprIdx = SaveExpr(expr)
         let operands = ArrayList<UInt32>()
         operands.add(subExprIdx)
         let operandsVec = builder.CreateVectorU32(operands)
@@ -946,7 +892,6 @@ extend ASTWriter {
         return SaveBasicNodeInfo(3u16, operandsVec, 0u8, 0u32, nodeInfo)
     }
 
-    // Mirrors ExprWriter.cpp:233-244 SaveExpression(LitConstExpr) + LitConstInfo (fbs:446-450).
     private func SaveExpression(lce: LitConstExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let strValue = builder.CreateString(lce.stringValue)
         let info = CreateLitConstInfo(builder, strValue, LitConstKindToFlat(lce.kind),

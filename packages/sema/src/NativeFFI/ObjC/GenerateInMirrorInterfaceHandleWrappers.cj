@@ -5,7 +5,6 @@ import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.MemberMap
 import std.collection.HashMap
 
-// Upstream a51ced71, NativeFFI/Utils.cpp:479-491.
 private func RebindClonedStubToSynthetic(stub: Decl, synthetic: ClassDecl): Unit {
     stub.outerDecl = Some(synthetic)
     let walker = Walker(stub, visitPre: {node: Node =>
@@ -19,9 +18,8 @@ private func RebindClonedStubToSynthetic(stub: Decl, synthetic: ClassDecl): Unit
     let _ = walker.Walk()
 }
 
-// Upstream a51ced71, AfterTypeCheck/Interop/GenerateInMirrorInterfaceHandleWrappers.cpp:36-47.
 private func GenerateHandleWrapperClassStub(handleWrapper: ClassDecl, member: Decl): Unit {
-    let stub = (ASTCloner.Clone(member) as Decl).getOrThrow()
+    let stub = (ASTCloner.Clone(member) as Decl) ?? throw NoneValueException("Expected Decl")
     if (let Some(annotations) <- stub.GetAnnotationsOrNone()) {
         annotations.removeIf {annotation => annotation.kind == AstAnnotationKind.FOREIGN_NAME}
     }
@@ -29,7 +27,6 @@ private func GenerateHandleWrapperClassStub(handleWrapper: ClassDecl, member: De
     handleWrapper.body.getOrThrow().decls.add(stub)
 }
 
-// Upstream a51ced71, AfterTypeCheck/Interop/GenerateInMirrorInterfaceHandleWrappers.cpp:49-70.
 public func GenerateMirrorInterfaceHandleWrapperAbstractMemberImplStubs(
     handleWrapper: ClassDecl, members: MemberMap): Unit {
     for (entry in members.OrderedEntries()) {

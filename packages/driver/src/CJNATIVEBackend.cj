@@ -171,7 +171,6 @@ public class CJNATIVEBackend <: Backend {
             for (fileInfo in processedFrontendFiles) {
                 preprocessedFiles.add(fileInfo)
             }
-            // C++: src/Driver/Backend/CJNATIVEBackend.cpp:164-168
             // Default LTO staticlib stops after opt, except iOS --lto-staticlib-format=native.
             if (driverOptions.outputMode == OutputMode.STATIC_LIB &&
                 !(driverOptions.ShouldEmitStaticLibInLTO() && driverOptions.target.os == OSType.IOS)) {
@@ -334,7 +333,6 @@ public class CJNATIVEBackend <: Backend {
             for (file in processedFrontendFiles) {
                 preprocessedFiles.add(file)
             }
-            // C++: src/Driver/Backend/CJNATIVEBackend.cpp:228-231
             if (driverOptions.outputMode == OutputMode.STATIC_LIB &&
                 !(driverOptions.ShouldEmitStaticLibInLTO() && driverOptions.target.os == OSType.IOS)) {
                 return true
@@ -356,8 +354,7 @@ public class CJNATIVEBackend <: Backend {
             PlanObjects(foreignBitCodeFiles)
         }
         var foreignIdx: Int64 = 0
-        var fileIdx: Int64 = 0
-        while (fileIdx < tempBitCodeFiles.size) {
+        for (fileIdx in 0..tempBitCodeFiles.size) {
             var file = tempBitCodeFiles[fileIdx]
             if (file.isForeignInput) {
                 tempBitCodeFiles[fileIdx] = foreignObjects[foreignIdx]
@@ -371,7 +368,6 @@ public class CJNATIVEBackend <: Backend {
                 file.filePath = objFile
                 tempBitCodeFiles[fileIdx] = file
             }
-            fileIdx++
         }
         if (let Some(toolChain) <- TC) {
             return toolChain.ProcessGeneration(tempBitCodeFiles)

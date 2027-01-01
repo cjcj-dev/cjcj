@@ -254,13 +254,16 @@ class CjoWave2FixesTest {
 
         let loader = RoundTripLoader(pkg.fullPackageName, services)
         @Assert(loader.LoadPackageDependencies(data), true)
-        let loaded = (loader.LoadFlatExpr(CjoFlatBuffer(data), exprIdx).getOrThrow() as TryExpr).getOrThrow()
+        let loaded = (loader.LoadFlatExpr(CjoFlatBuffer(data), exprIdx).getOrThrow() as TryExpr) ??
+            throw NoneValueException("Expected TryExpr for loaded")
         @Assert(loaded.handlers.size, 1)
         @Assert(loaded.handlers[0].commandPattern.isSome(), true)
         let loadedBlock = loaded.handlers[0].block.getOrThrow()
         @Assert(loadedBlock.body.size, 1)
-        let loadedResume = (loadedBlock.body[0] as ResumeExpr).getOrThrow()
-        let withLit = (loadedResume.withExpr.getOrThrow() as LitConstExpr).getOrThrow()
+        let loadedResume = (loadedBlock.body[0] as ResumeExpr) ??
+            throw NoneValueException("Expected ResumeExpr for loadedResume")
+        let withLit = (loadedResume.withExpr.getOrThrow() as LitConstExpr) ??
+            throw NoneValueException("Expected LitConstExpr for withLit")
         @Expect(withLit.stringValue, "42")
     }
 
@@ -345,11 +348,14 @@ class CjoWave2FixesTest {
         let byName = HashMap<String, Decl>()
         for ((_, d) in exportMaps["mode.prim"]) { byName[d.identifier.Val()] = d }
 
-        let loadedAnswer = (byName["answer"] as FuncDecl).getOrThrow()
-        let loadedPrim = (loadedAnswer.funcBody.getOrThrow().retType.getOrThrow() as PrimitiveType).getOrThrow()
+        let loadedAnswer = (byName["answer"] as FuncDecl) ??
+            throw NoneValueException("Expected FuncDecl for loadedAnswer")
+        let loadedPrim = (loadedAnswer.funcBody.getOrThrow().retType.getOrThrow() as PrimitiveType) ??
+            throw NoneValueException("Expected PrimitiveType for loadedPrim")
         @Expect(loadedPrim.kind == TypeKind.TYPE_INT64, true)
 
-        let loadedId = (byName["id"] as FuncDecl).getOrThrow()
+        let loadedId = (byName["id"] as FuncDecl) ??
+            throw NoneValueException("Expected FuncDecl for loadedId")
         let loadedIdBody = loadedId.funcBody.getOrThrow()
         @Expect(loadedIdBody.retType.getOrThrow().resolvedMode == ASTMode.HALF, true)
         let rebuiltCfg = FuncTyConfig()

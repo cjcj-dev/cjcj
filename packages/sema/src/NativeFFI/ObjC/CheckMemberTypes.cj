@@ -1,10 +1,10 @@
 package cjcj::sema.NativeFFI.ObjC
 
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.{BodyOf, TyOf}
+import cjcj::sema.NativeFFI.TyOf
 import cjcj::basic.DiagKindRefactor
+
 public class CheckMemberTypes <: Handler<TypeCheckContext> {
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:22-45.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
         let isImpl = IsObjCImpl(TyOf(ctx.target))
         for (decl in ctx.target.GetMemberDeclPtrs()) {
@@ -12,16 +12,15 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
                 continue
             }
 
-            match (decl.astKind) {
-                case ASTKind.FUNC_DECL => CheckFuncTypes((decl as FuncDecl).getOrThrow(), ctx)
-                case ASTKind.PROP_DECL => CheckPropTypes((decl as PropDecl).getOrThrow(), ctx)
-                case ASTKind.VAR_DECL => CheckVarTypes((decl as VarDecl).getOrThrow(), ctx)
+            match (decl) {
+                case fd: FuncDecl where fd.astKind == ASTKind.FUNC_DECL => CheckFuncTypes(fd, ctx)
+                case pd: PropDecl => CheckPropTypes(pd, ctx)
+                case vd: VarDecl where vd.astKind == ASTKind.VAR_DECL => CheckVarTypes(vd, ctx)
                 case _ => ()
             }
         }
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:47-57.
     private func CheckPropTypes(pd: PropDecl, ctx: TypeCheckContext): Unit {
         if (IsObjCCompatible(TyOf(pd))) {
             return
@@ -41,7 +40,6 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
         outerDecl.EnableAttr(Attribute.IS_BROKEN)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:59-69.
     private func CheckVarTypes(vd: VarDecl, ctx: TypeCheckContext): Unit {
         if (IsObjCCompatible(TyOf(vd))) {
             return
@@ -57,22 +55,18 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
         outerDecl.EnableAttr(Attribute.IS_BROKEN)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:71-82.
     private func CheckFuncTypes(fd: FuncDecl, ctx: TypeCheckContext): Unit {
-        if (fd.funcBody.isNone() || IsGeneratedMember(fd)) {
-            return
-        }
+        let body = fd.funcBody ?? return ()
+        if (IsGeneratedMember(fd)) { return }
 
         if (!fd.TestAttr(Attribute.CONSTRUCTOR)) {
-            CheckFuncRetType(fd, ctx)
+            CheckFuncRetType(fd, body, ctx)
         }
 
-        CheckFuncParamTypes(fd, ctx)
+        CheckFuncParamTypes(fd, body, ctx)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:84-93.
-    private func CheckFuncRetType(fd: FuncDecl, ctx: TypeCheckContext): Unit {
-        let funcBody = BodyOf(fd)
+    private func CheckFuncRetType(fd: FuncDecl, funcBody: FuncBody, ctx: TypeCheckContext): Unit {
         if (let Some(retType) <- funcBody.retType) {
             if (!IsObjCCompatible(TyOf(retType), TypePosition.OUT)) {
                 let builder = DiagnoseRefactor(ctx.diag,
@@ -89,15 +83,14 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
         }
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:95-113.
-    private func CheckFuncParamTypes(fd: FuncDecl, ctx: TypeCheckContext): Unit {
+    private func CheckFuncParamTypes(fd: FuncDecl, body: FuncBody, ctx: TypeCheckContext): Unit {
         let errKind = if (fd.TestAttr(Attribute.CONSTRUCTOR)) {
             DiagKindRefactor.sema_objc_interop_ctor_param_must_be_objc_compatible
         } else {
             DiagKindRefactor.sema_objc_interop_method_param_must_be_objc_compatible
         }
 
-        for (paramList in BodyOf(fd).paramLists) {
+        for (paramList in body.paramLists) {
             for (param in paramList.params) {
                 if (IsObjCCompatible(TyOf(param), TypePosition.IN)) {
                     continue
@@ -115,7 +108,6 @@ public class CheckMemberTypes <: Handler<TypeCheckContext> {
         }
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckMemberTypes.cpp:115-126.
     private func GetDeclInteropName(ctx: TypeCheckContext): String {
         return if (IsObjCImpl(TyOf(ctx.target))) { "exported '@ObjC'" } else { "'@ObjC' foreign" }
     }

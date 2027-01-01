@@ -165,7 +165,7 @@ extend ASTWriter {
         }
         let rawMangle = builder.CreateString(rawMangleName)
         // Generic parameters and annotation arguments can share the owner's file ID
-        // without having a curFile of their own (ASTWriter.cpp:1683-1713).
+        // without having a curFile of their own.
         if (decl.begin.fileID != 0u64 && !fileIdToIndex.contains(decl.begin.fileID)) {
             fileIdToIndex[decl.begin.fileID] = DeclFileIndex(decl)
         }
@@ -393,7 +393,7 @@ extend ASTWriter {
         if (let Some(builtInDecl) <- (decl as BuiltInDecl)) {
             return SaveBuiltInInfo(builtInDecl)
         }
-        if ((decl as GenericParamDecl).isSome()) {
+        if ((decl is GenericParamDecl)) {
             return 0u32
         }
         throw IllegalArgumentException("not yet serialized in faithful .cjo writer: " + ASTKindName(decl.astKind))
@@ -570,10 +570,8 @@ extend ASTWriter {
     }
 
     func SaveFuncBody(funcDecl: FuncDecl): FlatBufferOffset {
-        if (let None <- funcDecl.funcBody) {
+        let body = funcDecl.funcBody ??
             throw IllegalArgumentException("not yet serialized in faithful .cjo writer: function without body signature")
-        }
-        let body = funcDecl.funcBody.getOrThrow()
         return SaveFuncBody(body, Some(funcDecl))
     }
 
@@ -596,7 +594,7 @@ extend ASTWriter {
         }
         let paramListsVec = builder.CreateVectorOffsets(paramLists)
         let retType = SaveFuncReturnType(body)
-        // Mirror ASTWriter.cpp:1383-1389 SaveFuncBody body gating. The whole body-expr
+        // The whole body-expr
         // subtree is serialized before the FuncBody table is opened below.
         var bodyIdx = 0u32
         var captureKind = 0u8
@@ -799,7 +797,7 @@ extend ASTWriter {
     }
 
     private func SaveVarInfo(varDecl: VarDecl): FlatBufferOffset {
-        // Mirror ASTWriter.cpp:1319-1322 / ModuleFormat.fbs VarInfo:
+        // ModuleFormat.fbs VarInfo:
         //   field 0 isVar, 1 isConst, 2 isMemberParam, 3 initializer (expr index).
         let initializer = SaveVarInitializer(varDecl)
         builder.StartTable(7)
@@ -812,7 +810,7 @@ extend ASTWriter {
     }
 
     // Returns the 1-based expr index of the serialized initializer, or 0 (INVALID_FORMAT_INDEX)
-    // when no faithful expr record is emitted. Mirrors ASTWriter.cpp:1319-1320.
+    // when no faithful expr record is emitted.
     private func SaveVarInitializer(varDecl: VarDecl): UInt32 {
         if (!ShouldExportSource(varDecl)) {
             return 0u32
@@ -823,19 +821,15 @@ extend ASTWriter {
         return 0u32
     }
 
-    // Mirrors ASTWriter.cpp:1331-1341 SaveVarWithPatternDecl. This decl is only stored as a local
+    // This decl is only stored as a local
     // child under expression exporting; its initializer and irrefutable pattern are always emitted.
     private func SaveVarWithPatternInfo(vpd: VarWithPatternDecl): FlatBufferOffset {
-        if (let None <- vpd.initializer) {
-            throw IllegalArgumentException(
-                "VarWithPatternDecl without initializer is not supported in faithful .cjo writer")
-        }
-        if (let None <- vpd.irrefutablePattern) {
-            throw IllegalArgumentException(
-                "VarWithPatternDecl without irrefutablePattern is not supported in faithful .cjo writer")
-        }
-        let initializer = SaveExpr(vpd.initializer.getOrThrow())
-        let pattern = SavePattern(vpd.irrefutablePattern.getOrThrow())
+        let value = vpd.initializer ??
+            throw IllegalArgumentException("VarWithPatternDecl without initializer is not supported in faithful .cjo writer")
+        let irrefutablePattern = vpd.irrefutablePattern ??
+            throw IllegalArgumentException("VarWithPatternDecl without irrefutablePattern is not supported in faithful .cjo writer")
+        let initializer = SaveExpr(value)
+        let pattern = SavePattern(irrefutablePattern)
         builder.StartTable(4)
         builder.AddU32(3, initializer)
         builder.AddOffset(2, pattern)
@@ -844,8 +838,7 @@ extend ASTWriter {
         return builder.EndTable()
     }
 
-    // Mirrors ASTWriter.cpp:312-348 ShouldExportSource(VarDecl) for the cases handled by this writer:
-    // local non-global variables without outerDecl, plus public global/member const variables.
+    // Export local non-global variables without outerDecl, plus public global/member const variables.
     func ShouldExportSource(varDecl: VarDecl): Bool {
         if (!Ty.IsTyCorrect(varDecl.GetTy()) || varDecl.initializer.isNone() ||
             varDecl.TestAttr(Attribute.IMPORTED)) {
@@ -885,11 +878,8 @@ extend ASTWriter {
     }
 
     // Serialize a decl's annotations into the Decl.annotations vector (Decl field 10).
-    // Mirrors ASTWriter::ASTWriterImpl::SaveAnnotations (ASTWriter.cpp:1751-1861) and the
     // Anno/AnnoArg records (schema/ModuleFormat.fbs:305-331). Bounded faithful slice:
-    // built-in annotation kinds plus literal (LitConstExpr) args. The custom-annotation
-    // target FullId (ASTWriter.cpp:1835-1842) is NOT emitted (left null), matching what C++
-    // does for every built-in kind; only AnnoKind_Custom carries a target there.
+    // built-in annotation kinds plus literal (LitConstExpr) args. Only custom annotations have a target FullId.
     private func SaveAnnotations(decl: Decl): FlatBufferOffset {
         let annotations = ArrayList<FlatBufferOffset>()
         var hasArkTSOptions = false
@@ -917,7 +907,7 @@ extend ASTWriter {
                         annotations.add(SaveAnno(annotation, MF_ANNO_KIND_C, true))
                     }
                 case AstAnnotationKind.ATTRIBUTE =>
-                    // ASTWriter.cpp:1765-1781: only @Attribute[TEST_REGISTER] is serialized,
+                    // Only @Attribute[TEST_REGISTER] is serialized,
                     // as AnnoKind_TestRegistration with no args.
                     if (HasTestRegisterAttr(annotation)) {
                         annotations.add(SaveAnno(annotation, 1u16, false))
@@ -941,14 +931,14 @@ extend ASTWriter {
                 case AstAnnotationKind.FOREIGN_NAME =>
                     annotations.add(SaveAnno(annotation, 8u16, true))
                 case AstAnnotationKind.CUSTOM =>
-                    // ASTWriter.cpp:1830-1844: save compile-time-visible (@!) or common/specific
+                    // Save compile-time-visible (@!) or common/specific
                     // custom annotations. Target FullId is omitted in this bounded slice.
                     if (annotation.isCompileTimeVisible ||
                         decl.TestAnyAttr(Attribute.COMMON, Attribute.SPECIFIC)) {
                         annotations.add(SaveAnno(annotation, 3u16, true))
                     }
                 case AstAnnotationKind.ANNOTATION =>
-                    // ASTWriter.cpp:1846-1855: @Annotation with no args enables all targets locally
+                    // @Annotation with no args enables all targets locally
                     // and is not serialized; only @Annotation carrying args is emitted.
                     if (annotation.args.isEmpty()) {
                         annotation.EnableAllTargets()
@@ -978,7 +968,7 @@ extend ASTWriter {
 
     // Builds one Anno record (schema/ModuleFormat.fbs:321-326): field 0 kind, 1 identifier,
     // 2 args, 3 target. All child offsets are computed before StartTable (only one table may be
-    // open at a time). Mirrors PackageFormat::CreateAnno calls in ASTWriter.cpp:1751-1855.
+    // open at a time).
     private func SaveAnno(annotation: Annotation, annoKind: UInt16, withArgs: Bool): FlatBufferOffset {
         let argsVec = if (withArgs) {
             SaveAnnotationArgs(annotation)
@@ -1003,13 +993,12 @@ extend ASTWriter {
     }
 
     // Builds the AnnoArg vector (schema/ModuleFormat.fbs:328-331): AnnoArg field 0 name,
-    // 1 expr (Expr index). Mirrors ASTWriter::ASTWriterImpl::SaveAnnotationArgs
-    // (ASTWriter.cpp:1837-1852).
+    // 1 expr (Expr index).
     private func SaveAnnotationArgs(annotation: Annotation): FlatBufferOffset {
         let args = ArrayList<FlatBufferOffset>()
         for (arg in annotation.args) {
             var expr = arg.expr ?? continue
-            if (annotation.kind == AstAnnotationKind.ARKTS_HAS_THIS && (expr as LitConstExpr).isNone()) {
+            if (annotation.kind == AstAnnotationKind.ARKTS_HAS_THIS && !(expr is LitConstExpr)) {
                 let spelling = CreateLitConstExpr(LitConstKind.STRING, expr.ToString())
                 spelling.begin = expr.begin
                 spelling.end = expr.end
@@ -1041,7 +1030,7 @@ extend ASTWriter {
         var defaultVal = 0u32
         if (let Some(assignment) <- param.assignment) {
             if (param.TestAttr(Attribute.TOOL_ADD) || assignment.isConst ||
-                (assignment as LitConstExpr).isSome()) {
+                (assignment is LitConstExpr)) {
                 defaultVal = SaveExpr(assignment)
             }
         }
@@ -1125,7 +1114,6 @@ extend ASTWriter {
         return builder.EndTable()
     }
 
-    // Mirrors ASTWriter.cpp:1562-1574 SaveBuiltInDecl and Mapping.h:20-24 BUILTIN_TYPE.
     private func SaveBuiltInInfo(builtInDecl: BuiltInDecl): FlatBufferOffset {
         builder.StartTable(1)
         builder.AddU8(0, BuiltInTypeToFlat(builtInDecl.builtinType))
@@ -1201,10 +1189,7 @@ extend ASTWriter {
         if (ShouldIgnoreGeneric(decl)) {
             return 0u32
         }
-        if (let None <- decl.GetGeneric()) {
-            return 0u32
-        }
-        let generic = decl.GetGeneric().getOrThrow()
+        let generic = decl.GetGeneric() ?? return 0u32
         let typeParameters = ArrayList<UInt32>()
         for (param in generic.typeParameters) {
             if (param.fullPackageName.isEmpty()) {
@@ -1269,8 +1254,8 @@ extend ASTWriter {
     }
 
     private func ShouldEmitGenericDecl(decl: Decl): Bool {
-        return (decl as FuncDecl).isSome() || (decl as ClassDecl).isSome() || (decl as InterfaceDecl).isSome() ||
-            (decl as StructDecl).isSome() || (decl as EnumDecl).isSome() || (decl as ExtendDecl).isSome()
+        return (decl is FuncDecl) || (decl is ClassDecl) || (decl is InterfaceDecl) ||
+            (decl is StructDecl) || (decl is EnumDecl) || (decl is ExtendDecl)
     }
 
     private func SaveGenericDeclIndex(decl: Decl): FlatBufferOffset {

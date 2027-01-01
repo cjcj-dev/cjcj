@@ -209,17 +209,13 @@ public class MinGW_CJNATIVE <: Gnu {
         if (excluded.isEmpty()) { return }
         sort(excluded)
         let chunkSize = 64
-        var idx = 0
-        while (idx < excluded.size) {
-            let base = idx
+        for (base in 0..excluded.size : chunkSize) {
             let end = if (base + chunkSize < excluded.size) { base + chunkSize } else { excluded.size }
             let slice = Array<String>(end - base, { i => excluded[base + i] })
             tool.AppendArg("--exclude-symbols=" + String.join(slice, delimiter: ","))
-            idx = end
         }
     }
 
-    // C++: Driver/Toolchains/CJNATIVE/MinGW_CJNATIVE.cpp:214-222.
     protected func FindCangjieMinGWToolPath(toolName: String): String {
         let paths = ArrayList<String>()
         paths.add(FileUtil.JoinPath(driver.cangjieHome, "third_party/mingw/bin/"))

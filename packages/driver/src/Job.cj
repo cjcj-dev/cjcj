@@ -4,9 +4,7 @@ import std.collection.*
 import cjcj::basic.Errorln
 import cjcj::utils.{ConcurrencyBudget, ConcurrencyLease, ProfileRecorder, Semaphore}
 
-// Mirrors Driver/Job.cpp:30-69, using blocking OS waits instead of 200us polling.
-// Failures are reported through Errorln with the failed tool's command string, as the C++ driver does
-// with Errorf; the numeric task id only keys the checklist.
+// Report the command string on failure. The numeric task ID only keys the checklist.
 private func RecordFinishedTool(command: Int64, state: ToolFutureState, future: ToolFuture,
     tools: HashMap<Int64, Tool>, finishedCommands: ArrayList<Int64>, succeeded: ArrayList<Int64>): Bool {
     if (state == ToolFutureState.FAILED) {

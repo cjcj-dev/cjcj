@@ -93,7 +93,8 @@ class CjoRoundTripTest {
         outer.leftExpr = inner
         outer.rightExpr = CreateLitConstExpr(LitConstKind.BOOL, "true")
         outer.EnableAttr(AstAttribute.SIDE_EFFECT)
-        let loaded = (RoundTripExpr(outer) as BinaryExpr).getOrThrow()
+        let loaded = (RoundTripExpr(outer) as BinaryExpr) ??
+            throw NoneValueException("Expected BinaryExpr for loaded")
         @Expect(loaded.op == TokenKind.AND, true)
         @Expect(loaded.TestAttr(AstAttribute.SIDE_EFFECT), true)
         @Expect(loaded.leftExpr.getOrThrow().TestAttr(AstAttribute.SIDE_EFFECT), false)
@@ -107,8 +108,10 @@ class CjoRoundTripTest {
                 let member = MemberAccess()
                 member.field = id
                 member.baseExpr = RefExpr(id)
-                let loaded = (RoundTripExpr(member) as MemberAccess).getOrThrow()
-                let base = (loaded.baseExpr.getOrThrow() as RefExpr).getOrThrow()
+                let loaded = (RoundTripExpr(member) as MemberAccess) ??
+                    throw NoneValueException("Expected MemberAccess for loaded")
+                let base = (loaded.baseExpr.getOrThrow() as RefExpr) ??
+                    throw NoneValueException("Expected RefExpr for base")
                 @Expect(loaded.field.GetRawText(), id.GetRawText())
                 @Expect(base.ref.identifier.GetRawText(), id.GetRawText())
                 @Expect(base.isThis, !raw && name == "this")
@@ -279,19 +282,25 @@ class CjoRoundTripTest {
         outerHandler.block = Some(outerHandlerBlock)
         outerTry.handlers.add(outerHandler)
 
-        let loadedOuter = (RoundTripExpr(outerTry) as TryExpr).getOrThrow()
+        let loadedOuter = (RoundTripExpr(outerTry) as TryExpr) ??
+            throw NoneValueException("Expected TryExpr for loadedOuter")
         @Assert(loadedOuter.handlers.size, 1)
         let loadedOuterHandler = loadedOuter.handlers[0]
         let loadedOuterBlock = loadedOuterHandler.block.getOrThrow()
         @Assert(loadedOuterBlock.body.size, 2)
 
-        let loadedNested = (loadedOuterBlock.body[0] as TryExpr).getOrThrow()
-        let tryResume = (loadedNested.tryBlock.getOrThrow().body[0] as ResumeExpr).getOrThrow()
-        let catchResume = (loadedNested.catchBlocks[0].body[0] as ResumeExpr).getOrThrow()
-        let finallyResume = (loadedNested.finallyBlock.getOrThrow().body[0] as ResumeExpr).getOrThrow()
+        let loadedNested = (loadedOuterBlock.body[0] as TryExpr) ??
+            throw NoneValueException("Expected TryExpr for loadedNested")
+        let tryResume = (loadedNested.tryBlock.getOrThrow().body[0] as ResumeExpr) ??
+            throw NoneValueException("Expected ResumeExpr for tryResume")
+        let catchResume = (loadedNested.catchBlocks[0].body[0] as ResumeExpr) ??
+            throw NoneValueException("Expected ResumeExpr for catchResume")
+        let finallyResume = (loadedNested.finallyBlock.getOrThrow().body[0] as ResumeExpr) ??
+            throw NoneValueException("Expected ResumeExpr for finallyResume")
         @Assert(loadedNested.handlers.size, 1)
         let loadedInnerHandler = loadedNested.handlers[0]
-        let innerLoadedResume = (loadedInnerHandler.block.getOrThrow().body[0] as ResumeExpr).getOrThrow()
+        let innerLoadedResume = (loadedInnerHandler.block.getOrThrow().body[0] as ResumeExpr) ??
+            throw NoneValueException("Expected ResumeExpr for innerLoadedResume")
 
         // Resumes in nested try/catch/finally must bind to the outer handler.
         @Expect(tryResume.enclosing.map({ h => refEq(h, loadedOuterHandler) }) ?? false, true)
@@ -301,8 +310,10 @@ class CjoRoundTripTest {
         @Expect(innerLoadedResume.enclosing.map({ h => refEq(h, loadedInnerHandler) }) ?? false, true)
 
         // Resume inside nested lambda FuncBody must NOT bind to outerHandler.
-        let loadedLam = (loadedOuterBlock.body[1] as LambdaExpr).getOrThrow()
-        let lamResume = (loadedLam.funcBody.getOrThrow().body.getOrThrow().body[0] as ResumeExpr).getOrThrow()
+        let loadedLam = (loadedOuterBlock.body[1] as LambdaExpr) ??
+            throw NoneValueException("Expected LambdaExpr for loadedLam")
+        let lamResume = (loadedLam.funcBody.getOrThrow().body.getOrThrow().body[0] as ResumeExpr) ??
+            throw NoneValueException("Expected ResumeExpr for lamResume")
         @Expect(lamResume.enclosing.isNone(), true)
     }
 }

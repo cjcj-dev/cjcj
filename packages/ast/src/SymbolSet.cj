@@ -215,14 +215,8 @@ public class SymbolSet <: Iterable<Ptr<Symbol>> {
                 j = jEnd
             }
         }
-        while (i < a.size) {
-            res.add(a[i])
-            i++
-        }
-        while (j < b.size) {
-            res.add(b[j])
-            j++
-        }
+        for (idx in i..a.size) { res.add(a[idx]) }
+        for (idx in j..b.size) { res.add(b[idx]) }
         return out
     }
 

@@ -95,16 +95,13 @@ extend ImportManager {
         if (targetPackageName.isEmpty()) {
             return
         }
-        let packageDeclOpt = GetPackageDecl(targetPackageName)
-        if (let None <- packageDeclOpt) {
-            return
-        }
+        let packageDecl = GetPackageDecl(targetPackageName) ?? return ()
         let relation = GetPackageRelation(srcFullPackageName, targetPackageName)
         let importLevel = GetAccessLevel(importSpec)
         if (!declsImportedByNodeMap.contains(srcFullPackageName)) {
             declsImportedByNodeMap[srcFullPackageName] = HashMap<Decl, ArrayList<ImportSpec>>()
         }
-        let declImports = declsImportedByNodeMap.get(srcFullPackageName).getOrThrow()
+        let declImports = declsImportedByNodeMap[srcFullPackageName]
         if (importSpec.IsImportAll()) {
             if (let Some(info) <- GetPackageInfo(targetPackageName)) {
                 for ((name, decls) in info.declMap.VisibleFrom(relation)) {
@@ -154,7 +151,6 @@ extend ImportManager {
                 let names = SplitQualifiedName(targetPackageName, splitDc: true)
                 names[names.size - 1]
             }
-            let packageDecl = packageDeclOpt.getOrThrow()
             PutImportedDecl(targetMap, importedName, packageDecl)
             if (let Some(specs) <- declImports.get(packageDecl)) {
                 specs.add(importSpec)
@@ -300,7 +296,7 @@ extend ImportManager {
         if (!fileImportedDeclsMap.contains(fileHash)) {
             fileImportedDeclsMap[fileHash] = TreeMap<String, ArrayList<Decl>>()
         }
-        return fileImportedDeclsMap.get(fileHash).getOrThrow()
+        return fileImportedDeclsMap[fileHash]
     }
 
     func ReplaceTypeAliasInNode(node: Node): Bool {

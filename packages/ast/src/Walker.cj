@@ -131,9 +131,7 @@ public class Walker {
 
     // Returns true when curNode should be visited (and marks it visited); false if already visited.
     private func tryMarkVisited(curNode: Node): Bool {
-        // Mirrors C++ Walker.cpp:44 `curNode->astKind != ASTKind::MODIFIER` using the stored
-        // primitive UInt8 ordinal (`ASTKindIndex(ASTKind.MODIFIER) == 1`) without loading the
-        // boxed enum reference on every node visit.
+        // Check the modifier ordinal without loading the boxed enum on every visit.
         let isModifier = curNode.astKindIndex == 1u8
         if (!useLocalVisited && !hasActiveBodyResults) {
             if (!isModifier && curNode.visitedByWalkerID == id) { return false }
@@ -265,9 +263,7 @@ public class Walker {
     }
 
     private func walkChildrenStopped(curNode: Node): Bool {
-        // Base-class child walks mirror the leading Is<Expr>/Is<Decl> handling in C++ Walker.cpp:60-75,
-        // gated on the stored primitive `nodeFamily` byte (1 = Expr, 2 = Decl) so non-Expr/non-Decl
-        // nodes skip both runtime subtype checks and Decl nodes skip the Expr check.
+        // Use nodeFamily (1 = Expr, 2 = Decl) to avoid unrelated subtype checks.
         var hasWalkedDesugar = false
         let family = curNode.nodeFamily
         if (family == 1u8) {
@@ -284,9 +280,7 @@ public class Walker {
             }
         }
 
-        // Per-kind child walks. Dispatch on the stored UInt8 `astKindIndex` (an O(1) jump without
-        // loading the boxed ASTKind enum reference), faithfully mirroring C++ `switch (curNode->astKind)`
-        // in Walker.cpp:76-1204.
+        // Dispatch on astKindIndex without loading the boxed ASTKind.
         return WalkChildrenByKind(curNode, hasWalkedDesugar)
     }
 

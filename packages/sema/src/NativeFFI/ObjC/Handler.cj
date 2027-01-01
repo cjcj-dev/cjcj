@@ -2,9 +2,6 @@ package cjcj::sema.NativeFFI.ObjC
 
 import std.collection.ArrayList
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Handler.h:33-48.
-// C++ uses CRTP to dispatch Handle to DerivedT::HandleImpl. Cangjie has no generic parameter packs;
-// CPP_TO_CJ_TRANSLATION.md requires the protocol default below and the ordered handler table beneath it.
 public interface Handler<ContextT> {
     func Handle(ctx: ContextT): Unit {
         HandleImpl(ctx)
@@ -13,7 +10,6 @@ public interface Handler<ContextT> {
     func HandleImpl(ctx: ContextT): Unit
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Handler.h:50-80.
 public class ChainedHandlers<ContextT> {
     private let handlers: ArrayList<(ContextT) -> Unit>
 
@@ -27,8 +23,7 @@ public class ChainedHandlers<ContextT> {
         this.handlers = handlers
     }
 
-    // C++ Handler.h:60-65 moves the existing tuple and appends NextHandlerT. Copying the ordered
-    // closure table preserves that value-returning Use contract without mutating the source chain.
+    // Preserve handler order without mutating the source chain.
     public func Use(nextHandler: Handler<ContextT>): ChainedHandlers<ContextT> {
         let nextHandlers = ArrayList<(ContextT) -> Unit>()
         for (handler in handlers) {
@@ -39,7 +34,6 @@ public class ChainedHandlers<ContextT> {
     }
 
     // Registration callers must append handlers in the exact order anchored at
-    // src/Sema/NativeFFI/ObjC/AfterTypeCheck/Desugar.cpp:44-75.
     public func Handle(ctx: ContextT): Unit {
         for (handler in handlers) {
             handler(ctx)
@@ -47,7 +41,6 @@ public class ChainedHandlers<ContextT> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/Handler.h:84-92.
 // ContextT is a method parameter because Cangjie forbids a static member from depending on its
 // enclosing class's type parameter; the resulting Start call still infers the same context type.
 public class HandlerFactory {

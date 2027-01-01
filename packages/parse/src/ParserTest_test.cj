@@ -506,7 +506,6 @@ class ParseTypePortTest {
         @Expect(countErrors(parsed[1]) > 0, true)
     }
 
-    // Upstream 5fd26cc0 unittests/Parse/ParseTypeTest.cpp ParseOptionTypeWithNewlines.
     @TestCase
     func parseOptionTypeWithNewlines(): Unit {
         let sources = [
@@ -549,7 +548,6 @@ class ParseTypePortTest {
         }
     }
 
-    // Upstream 5fd26cc0 unittests/Parse/ParseTypeTest.cpp RejectNewlineAfterOptionPrefix.
     @TestCase
     func rejectNewlineAfterOptionPrefix(): Unit {
         let sources = ["?\nInt64", "?\n?Int64"]
@@ -566,7 +564,6 @@ class ParseTypePortTest {
         }
     }
 
-    // Upstream a496a600 unittests/Parse/ParseTypeTest.cpp UnclosedOptionalTypeArgumentPosition.
     @TestCase
     func unclosedOptionalTypeArgumentPosition(): Unit {
         let types = ["A<O", "?A<O", "? ?A<O", "?A<OtherType"]

@@ -163,7 +163,7 @@ extend ImportManager {
                                 enumerate.add(pkgName)
                             } else {
                                 if (!names.contains(pkgName)) { names[pkgName] = HashSet<String>() }
-                                names.get(pkgName).getOrThrow().add(importSpec.content.identifier.Val())
+                                names[pkgName].add(importSpec.content.identifier.Val())
                             }
                         }
                     }
@@ -183,10 +183,7 @@ extend ImportManager {
         while (head < queue.size) {
             let cur = queue[head]
             head++
-            if (let None <- cur.loader) {
-                continue
-            }
-            let loader = cur.loader.getOrThrow()
+            let loader = cur.loader ?? continue
             let pkgName = loader.GetImportedPackageName()
             if (!AddLoadedPackages(pkgName)) {
                 continue
@@ -220,8 +217,8 @@ extend ImportManager {
             for (i in commonCount..loaders.size) {
                 let loader = loaders[i]
                 let name = loader.GetImportedPackageName()
-                if (!enumerate.contains(name) && names.contains(name)) {
-                    loader.ReserveNamedImports(names.get(name).getOrThrow())
+                if (!enumerate.contains(name) && let Some(imports) <- names.get(name)) {
+                    loader.ReserveNamedImports(imports)
                 } else {
                     loader.LoadPackageDecls()
                 }
@@ -266,12 +263,10 @@ extend ImportManager {
         let filesByIndex = HashMap<UInt32, File>()
         let idToFileMap = HashMap<UInt64, File>()
         if (sourcePackage.isSome()) {
-            var fileIndex: Int64 = 0
-            while (fileIndex < pkg.files.size) {
+            for (fileIndex in 0..pkg.files.size) {
                 let file = pkg.files[fileIndex]
                 filesByIndex.add(UInt32(fileIndex + 1), file)
                 idToFileMap.add(file.begin.fileID, file)
-                fileIndex++
             }
         }
         let materializer = CjoSignatureMaterializer(fullPackageName, pkg, filesByIndex, idToFileMap, importedPackages,
@@ -284,21 +279,17 @@ extend ImportManager {
         return Some(materializer)
     }
 
-    // CjoManager.cpp:487-500 CjoManager::LoadCachedPackage.
     public func LoadCachedPackage(pkg: Package, cjoPath: String,
         mangledName2DeclMap: HashMap<String, Decl>): HashSet<String> {
-        let loader = ReadCjo(pkg.fullPackageName, cjoPath, printErr: false, sourcePackage: Some(pkg))
-        if (loader.isNone()) {
+        let loader = ReadCjo(pkg.fullPackageName, cjoPath, printErr: false, sourcePackage: Some(pkg)) ??
             return HashSet<String>()
-        }
-        let result = loader.getOrThrow().LoadCachedTypeForPackage(pkg, mangledName2DeclMap)
+        let result = loader.LoadCachedTypeForPackage(pkg, mangledName2DeclMap)
         for (file in pkg.files) {
             let _ = ReplaceTypeAliasInNode(file)
         }
         return result
     }
 
-    // ImportManager.cpp:365-370 ImportManager::LoadCachedTypeForPackage.
     public func LoadCachedTypeForPackage(pkg: Package,
         mangledName2DeclMap: HashMap<String, Decl>): HashSet<String> {
         let cachedCjo = globalOptions.GenerateCachedPathName(
@@ -306,7 +297,6 @@ extend ImportManager {
         return LoadCachedPackage(pkg, cachedCjo, mangledName2DeclMap)
     }
 
-    // ImportManager.cpp:322-341 ImportManager::ExportASTSignature.
     public func ExportASTSignature(pkg: Package): Array<UInt8> {
         return SerializePackageToCjoFlatBuffer(pkg, "", GetCjoManager(),
             globalOptions.enableCompileDebug, globalOptions.optimizationLevel, diag: diag,
@@ -338,15 +328,10 @@ extend ImportManager {
     private func ResolveImportedPackageForFile(file: File, window: ImportedCjoPrefetchWindow,
         headers: HeaderResolution, isRecursive!: Bool = false): Bool {
         var success = true
-        if (let None <- file.curPackage) {
+        let curPkg = file.curPackage ??
             throw IllegalStateException("ResolveImportedPackageForFile requires file.curPackage")
-        }
-        let curPkg = file.curPackage.getOrThrow()
         let isMacroRelated = curPkg.isMacroPackage || IsMacroRelatedPackageName(curPkg.fullPackageName)
-        if (let None <- curPackage) {
-            throw IllegalStateException("ResolveImportedPackageForFile requires curPackage")
-        }
-        let rootPkg = curPackage.getOrThrow()
+        let rootPkg = curPackage ?? throw IllegalStateException("ResolveImportedPackageForFile requires curPackage")
         let relation = GetPackageRelation(rootPkg.fullPackageName, curPkg.fullPackageName)
         for (importSpec in file.imports) {
             if (importSpec.IsImportMulti() || !importSpec.withImplicitExport) {
@@ -429,13 +414,11 @@ extend ImportManager {
         indexedLoaders.remove(fullPkgName)
         packageNameMap.remove(fullPkgName)
         packageDecls.remove(fullPkgName)
-        var idx: Int64 = 0
-        while (idx < importedPackages.size) {
+        for (idx in 0..importedPackages.size) {
             if (importedPackages[idx].fullPackageName == pkg.fullPackageName) {
                 importedPackages.remove(at: idx)
                 return
             }
-            idx++
         }
     }
 

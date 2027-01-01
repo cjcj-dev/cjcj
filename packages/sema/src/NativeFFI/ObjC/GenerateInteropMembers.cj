@@ -2,10 +2,9 @@ package cjcj::sema.NativeFFI.ObjC
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.{BodyOf, TyOf}
+import cjcj::sema.NativeFFI.BodyOf
 import cjcj::utils.CJC_ASSERT
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertStringConversions.cpp:29-70.
 public class InsertStringConversions <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {
@@ -30,7 +29,6 @@ public class InsertStringConversions <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/GenerateDeleteCJObjectMethod.cpp:20-67.
 public class GenerateDeleteCJObjectMethod <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (impl in ctx.impls where !impl.TestAttr(Attribute.IS_BROKEN)) {
@@ -42,7 +40,6 @@ public class GenerateDeleteCJObjectMethod <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/InsertGetObjCClass.cpp:20-52.
 public class InsertGetObjCClass <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (mirror in ctx.mirrors where !mirror.TestAttr(Attribute.IS_BROKEN)) {
@@ -65,7 +62,6 @@ public class InsertGetObjCClass <: Handler<InteropContext> {
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/GenerateObjCImplMembers.cpp:19-49.
 public class GenerateObjCImplMembers <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (impl in ctx.impls where !impl.TestAttr(Attribute.IS_BROKEN)) {
@@ -79,18 +75,17 @@ public class GenerateObjCImplMembers <: Handler<InteropContext> {
                 }
             }
             for (origin in userCtors) {
-                let regDataCtor = (ASTCloner.Clone(origin) as FuncDecl).getOrThrow()
+                let regDataCtor = (ASTCloner.Clone(origin) as FuncDecl) ?? throw NoneValueException("Expected FuncDecl")
                 ctx.astTransformer.TransformToObjCImplRegDataCtorDecl(regDataCtor, impl, regComp)
                 ctx.astInserter.InsertInto(impl, regDataCtor)
                 ctx.astTransformer.TransformToObjCImplUserCtorBody(BodyOf(origin), regDataCtor,
                     impl, regComp, ctx.factory.CreateGetCachedClassAccess(
-                        (TyOf(impl) as ClassLikeTy).getOrThrow(), impl.curFile))
+                        ClassLikeTypeOf(impl), impl.curFile))
             }
         }
     }
 }
 
-// C++ src/Sema/NativeFFI/ObjC/AfterTypeCheck/Interop/GenerateInitCJObjectMethods.cpp:19-132.
 public class GenerateInitCJObjectMethods <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         for (impl in ctx.impls where !impl.TestAttr(Attribute.IS_BROKEN)) {

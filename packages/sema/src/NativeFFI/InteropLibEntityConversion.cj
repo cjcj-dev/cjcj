@@ -8,28 +8,20 @@ import cjcj::sema.CreateThrowException
 import cjcj::sema.GenerateTypeMapping
 import cjcj::utils.*
 
-private func IsWrappingConstructorOfJavaImpl(refWrapperMember: Decl): Bool {
-    if (!refWrapperMember.TestAttr(Attribute.CONSTRUCTOR) ||
-        !refWrapperMember.TestAttr(Attribute.COMPILER_ADD)) {
-        return false
-    }
-    if (let Some(ctor) <- (refWrapperMember as FuncDecl)) {
-        if (let Some(body) <- ctor.funcBody) {
-            if (!body.paramLists.isEmpty() && body.paramLists[0].params.size == 2) {
-                let params = body.paramLists[0].params
-                return InteropLibBridge.IsJavaEntityTy(TyOf(params[0])) &&
-                    TyOf(params[1]).kind == TypeKind.TYPE_INT64
-            }
-        }
-    }
-    return false
+private func IsWrappingConstructorOfJavaImpl(ctor: FuncDecl): Bool {
+    if (!ctor.TestAttr(Attribute.CONSTRUCTOR) || !ctor.TestAttr(Attribute.COMPILER_ADD)) { return false }
+    let body = ctor.funcBody ?? return false
+    if (body.paramLists.isEmpty()) { return false }
+    let params = body.paramLists[0].params
+    return params.size == 2 && InteropLibBridge.IsJavaEntityTy(TyOf(params[0])) &&
+        TyOf(params[1]).kind == TypeKind.TYPE_INT64
 }
 
 private func GetJavaImplWrappingConstructor(refWrapper: ClassDecl): FuncDecl {
     CJC_ASSERT(IsImplReferenceWrapper(refWrapper))
     for (member in refWrapper.GetMemberDeclPtrs()) {
-        if (IsWrappingConstructorOfJavaImpl(member)) {
-            return (member as FuncDecl).getOrThrow()
+        if (let Some(ctor) <- (member as FuncDecl) && IsWrappingConstructorOfJavaImpl(ctor)) {
+            return ctor
         }
     }
     CJC_ABORT()
@@ -84,9 +76,8 @@ extend InteropLibBridge {
         let mirrorTy = optionTy.typeArgs[0]
         let vp = CreateVarPattern(V_COMPILER, Some(mirrorTy))
         vp.curFile = Some(curFile)
-        vp.varDecl.getOrThrow().curFile = Some(curFile)
-        let javarefAccess = CreateJavaRefCall(
-            WithinFile<RefExpr>(CreateRefExpr(vp.varDecl.getOrThrow()), curFile), mirror)
+        let value = WithinFile<VarDecl>(vp.varDecl.getOrThrow(), curFile)
+        let javarefAccess = CreateJavaRefCall(WithinFile<RefExpr>(CreateRefExpr(value), curFile), mirror)
 
         let somePattern = EnumPattern()
         somePattern.SetTy(utils.GetOptionTy(mirrorTy))
@@ -96,8 +87,9 @@ extend InteropLibBridge {
         let caseSome = CreateMatchCase(somePattern, javarefAccess)
 
         let nonePattern = EnumPattern()
-        nonePattern.constructor = Some(utils.CreateOptionNoneRef(mirrorTy))
-        nonePattern.SetTy(TyOf(nonePattern.constructor.getOrThrow()))
+        let noneRef = utils.CreateOptionNoneRef(mirrorTy)
+        nonePattern.constructor = Some(noneRef)
+        nonePattern.SetTy(TyOf(noneRef))
         nonePattern.curFile = Some(curFile)
         let caseNone = CreateMatchCase(nonePattern, CreateJavaEntityNullCall(Some(curFile)).getOrThrow())
         let cases = ArrayList<MatchCase>([caseSome, caseNone])
@@ -106,22 +98,14 @@ extend InteropLibBridge {
     }
 
     public func CreateMatchWithTypeCast(exprToCast: Expr, castTy: Ty): Option<MatchExpr> {
-        let exceptionDecl: Option<ClassDecl> = if (let Some(decl) <- importManager.GetCoreDecl(CLASS_EXCEPTION)) {
-            decl as ClassDecl
-        } else {
-            None
-        }
-        if (let None <- exceptionDecl) {
-            return None
-        }
+        let exceptionDecl = importManager.GetCoreDecl<ClassDecl>(CLASS_EXCEPTION) ?? return None
         let castType = Type()
         castType.SetTy(castTy)
         let varPattern = CreateVarPattern(V_COMPILER, castType.GetTy())
         let curFile = exprToCast.curFile.getOrThrow()
         varPattern.curFile = Some(curFile)
-        varPattern.varDecl.getOrThrow().curFile = Some(curFile)
-        let varPatternRef = WithinFile<RefExpr>(
-            CreateRefExpr(varPattern.varDecl.getOrThrow()), curFile)
+        let value = WithinFile<VarDecl>(varPattern.varDecl.getOrThrow(), curFile)
+        let varPatternRef = WithinFile<RefExpr>(CreateRefExpr(value), curFile)
 
         let typePattern = CreateTypePattern(varPattern, castType, exprToCast)
         typePattern.matchBeforeRuntime = false
@@ -137,7 +121,7 @@ extend InteropLibBridge {
         castCase.curFile = Some(curFile)
         cases.add(castCase)
         let throwCase = CreateMatchCase(WildcardPattern(),
-            CreateThrowException(exceptionDecl.getOrThrow(), exceptionCallArgs, curFile, typeManager))
+            CreateThrowException(exceptionDecl, exceptionCallArgs, curFile, typeManager))
         throwCase.curFile = Some(curFile)
         cases.add(throwCase)
         return Some(WithinFile<MatchExpr>(CreateMatchExpr(exprToCast, cases, castTy), curFile))
@@ -355,7 +339,7 @@ extend InteropLibBridge {
     public func CreateJObjectExpr(cjExpr: Expr): Option<Expr> {
         let entityExpr = WrapJavaEntity(cjExpr) ?? return None
         if (let Some(call) <- CreateAsJniJobjectCall(entityExpr)) {
-            return Some((call as Expr).getOrThrow())
+            return Some(call)
         }
         return None
     }
@@ -425,9 +409,11 @@ extend InteropLibBridge {
         CJC_ASSERT_WITH_MSG(!ty.typeArgs.isEmpty(), "Option type must be generic")
         let curFile = entity.curFile.getOrThrow()
         let declTy = ty.typeArgs[0]
-        let decl = Ty.GetDeclOfTy(declTy)
-        CJC_ASSERT((decl.isSome() && IsMirror(decl.getOrThrow())) || declTy.IsString() ||
-            (toRaw && decl.isSome() && IsImpl(decl.getOrThrow())))
+        let supported = match (Ty.GetDeclOfTy(declTy)) {
+            case Some(decl) => IsMirror(decl) || declTy.IsString() || (toRaw && IsImpl(decl))
+            case None => declTy.IsString()
+        }
+        CJC_ASSERT(supported)
         let actualTy = if (toRaw) { GetJniJobjectTy() } else { ty }
         return utils.CreateOptionMatch(CreateGetJavaEntityOrNullCall(entity).getOrThrow(),
             { value: VarDecl =>
@@ -459,7 +445,7 @@ extend InteropLibBridge {
     }
 
     public func UnwrapJavaImpl(env: Expr, entity: Expr, ty: Ty): Expr {
-        let classTy = (ty as ClassTy).getOrThrow()
+        let classTy = (ty as ClassTy) ?? throw NoneValueException("Expected Java implementation class")
         let classDecl = classTy.decl.getOrThrow()
         CJC_ASSERT(IsImplReferenceWrapper(classDecl))
         let ctor = GetJavaImplWrappingConstructor(classDecl)
@@ -479,9 +465,9 @@ extend InteropLibBridge {
         if (ty == TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)) {
             return CreateUnitExpr()
         }
-        CJC_ASSERT_WITH_MSG(mirror.generic.isSome() &&
-            !mirror.generic.getOrThrow().typeParameters.isEmpty(), "JArray type must be generic")
-        let genericParam = mirror.generic.getOrThrow().typeParameters[0]
+        let generic = mirror.generic ?? throw NoneValueException("JArray type must be generic")
+        CJC_ASSERT_WITH_MSG(!generic.typeParameters.isEmpty(), "JArray type must be generic")
+        let genericParam = generic.typeParameters[0]
         let mapping = GenerateTypeMappingWithSelector(
             { kind: TypeKind, selectedTy: Ty =>
                 SelectEntityUnwrapperByTypeKind(kind, selectedTy, entity, mirror)
@@ -491,21 +477,17 @@ extend InteropLibBridge {
     }
 
     public func UnwrapJavaPrimitiveEntity(entity: Expr, ty: Ty): Option<Expr> {
-        let funcDecl = GetUnwrapJavaEntityDecl()
-        if (let None <- funcDecl) {
-            return None
-        }
+        let funcDecl = GetUnwrapJavaEntityDecl() ?? return None
         let actualEntityTy = if (ty.IsPrimitive()) {
             ty
         } else {
             typeManager.GetPointerTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
         }
         let args = ArrayList<FuncArg>([CreateFuncArg(entity)])
-        let fdRef = WithinFile<RefExpr>(CreateRefExpr(funcDecl.getOrThrow()), entity.curFile)
+        let fdRef = WithinFile<RefExpr>(CreateRefExpr(funcDecl), entity.curFile)
         fdRef.instTys.add(actualEntityTy)
-        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(funcDecl.getOrThrow()),
-            GenerateTypeMapping(funcDecl.getOrThrow(), fdRef.instTys)))
-        let callExpr = CreateCallExpr(fdRef, args, funcDecl, actualEntityTy, CallKind.CALL_DECLARED_FUNCTION)
+        fdRef.SetTy(typeManager.GetInstantiatedTy(TyOf(funcDecl), GenerateTypeMapping(funcDecl, fdRef.instTys)))
+        let callExpr = CreateCallExpr(fdRef, args, Some(funcDecl), actualEntityTy, CallKind.CALL_DECLARED_FUNCTION)
         callExpr.curFile = entity.curFile
         return Some(callExpr)
     }
@@ -517,7 +499,8 @@ extend InteropLibBridge {
             return UnwrapJavaPrimitiveEntity(entity, ty)
         }
         if (IsJArray(outerDecl) && ty.IsGeneric()) {
-            return Some(UnwrapJavaArrayEntity(entity, ty, (outerDecl as ClassLikeDecl).getOrThrow()))
+            let array = (outerDecl as ClassLikeDecl) ?? throw NoneValueException("Expected JArray declaration")
+            return Some(UnwrapJavaArrayEntity(entity, ty, array))
         } else if (let Some(javaEntityTy) <- GetJavaEntityTy()) {
             if (ty == javaEntityTy) {
                 return Some(entity)
@@ -532,11 +515,11 @@ extend InteropLibBridge {
             return None
         }
         if (ty.IsCoreOptionType()) {
-            let classLikeDecl = (outerDecl as ClassLikeDecl).getOrThrow()
+            let classLikeDecl = (outerDecl as ClassLikeDecl) ?? throw NoneValueException("Expected option owner")
             CJC_ASSERT_WITH_MSG(!ty.typeArgs.isEmpty(), "Option type must be generic")
             let actualTy = ty.typeArgs[0]
-            let actualDecl = Ty.GetDeclOfTy(actualTy)
-            if ((actualDecl.isSome() && IsMirror(actualDecl.getOrThrow())) || actualTy.IsString()) {
+            let isMirror = Ty.GetDeclOfTy(actualTy).map({ decl => IsMirror(decl) }) ?? false
+            if (isMirror || actualTy.IsString()) {
                 return Some(UnwrapJavaMirrorOption(entity, ty, classLikeDecl, toRaw: toRaw))
             }
             return Some(UnwrapJavaImplOption(CreateGetJniEnvCall(curFile).getOrThrow(),
@@ -549,21 +532,15 @@ extend InteropLibBridge {
             }
             return None
         }
-        if (let None <- (ty as ClassLikeTy)) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_java_interop_not_supported,
-                DEFAULT_POSITION, "type " + ty.name).Emit()
-            return None
+        let classTy = ty as ClassLikeTy
+        if (let Some(owner) <- classTy && let Some(decl) <- owner.commonDecl) {
+            if (IsMirror(decl)) { return CreateMirrorConstructorCall(importManager, entity, ty) }
+            CJC_ASSERT(IsImpl(decl))
+            return Some(UnwrapJavaImpl(CreateGetJniEnvCall(curFile).getOrThrow(), entity, ty))
         }
-        let decl = (ty as ClassLikeTy).getOrThrow().commonDecl
-        if (let None <- decl) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_java_interop_not_supported,
-                DEFAULT_POSITION, "unknown decl " + ty.name).Emit()
-            return None
-        }
-        if (IsMirror(decl.getOrThrow())) {
-            return CreateMirrorConstructorCall(importManager, entity, ty)
-        }
-        CJC_ASSERT(IsImpl(decl.getOrThrow()))
-        return Some(UnwrapJavaImpl(CreateGetJniEnvCall(curFile).getOrThrow(), entity, ty))
+        let detail = if (let Some(_) <- classTy) { "unknown decl " } else { "type " }
+        diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_java_interop_not_supported,
+            DEFAULT_POSITION, detail + ty.name).Emit()
+        return None
     }
 }

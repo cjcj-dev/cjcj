@@ -5,7 +5,6 @@ import std.unittest.testmacro.*
 import cjcj::ast.INVALID_IDENTIFIER
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
 
-// Upstream 99807f7c, unittests/Parse/ParserTest.cpp InvalidNamesDoNotCauseDuplicateDiagnostics.
 class ConstraintDupCase {
     public let code: String
     public let invalidNameCount: Int64

@@ -20,13 +20,10 @@ func ReadBitcodeInputInfo(bcPath: String): (Bool, String, DiagKindRefactor, Stri
 }
 
 internal func ParseBitcodePackageName(sourceName: String): Option<String> {
-    let bytes = sourceName.toArray()
-    var idx: Int64 = 0
-    while (idx < bytes.size && bytes[idx] >= b'0' && bytes[idx] <= b'9') {
-        idx++
-    }
-    if (idx == 0 || idx >= bytes.size || bytes[idx] != b'-') {
-        return None
+    let idx = sourceName.indexOf("-") ?? return None
+    if (idx == 0) { return None }
+    for (i in 0..idx) {
+        if (sourceName[i] < b'0' || sourceName[i] > b'9') { return None }
     }
     let ordinal = sourceName[0..idx]
     try {
@@ -234,19 +231,16 @@ internal func CollectElfLinkBitcodeCandidates(
             candidates.add(ElfLinkBitcodeCandidate(obj.filePath, true))
         }
     }
-    let args = tool.GetArgs()
-    var idx: Int64 = 0
-    while (idx < args.size) {
-        let arg = args[idx]
+    let args = tool.GetArgs().iterator()
+    while (let Some(arg) <- args.next()) {
         if (arg == "-o" || arg == "-m" || arg == "-z" || arg == "-T" || arg == "-u" ||
             arg == "-L" || arg == "-dynamic-linker" || arg == "-rpath" || arg == "-rpath-link") {
-            idx += 2
+            let _ = args.next()
             continue
         }
         if (!arg.startsWith("-") && arg.endsWith(".bc") && seen.add(arg)) {
             candidates.add(ElfLinkBitcodeCandidate(arg, true))
         }
-        idx++
     }
     for (inputObj in driverOptions.inputObjs) {
         if (!inputObj.isEmpty() && seen.add(inputObj)) {

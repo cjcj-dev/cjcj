@@ -258,7 +258,7 @@ extend GlobalOptions {
                 emitOptionDiag(BasicDiagKindRefactor.driver_invalid_visible_pkgs_conflict)
                 return false
             }
-            // Option.cpp:644-649. Any iOS output mode, or Linux dylib. Other configs warn only.
+            // Any iOS output mode, or Linux dylib. Other configs warn only.
             let isValid = target.os == OSType.IOS ||
                 (target.os == OSType.LINUX && outputMode == OutputMode.SHARED_LIB)
             if (!isValid) {

@@ -6,20 +6,17 @@ import cjcj::utils.{CJC_ASSERT, IncrementalCompilationLogger}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.*
 
-// IncrementalLoader.cpp:29-34 IsChangedDeclMayOmitType.
 private func IsChangedDeclMayOmitType(decl: Decl): Bool {
     return decl.toBeCompiled && !decl.TestAttr(Attribute.CONSTRUCTOR) &&
         (decl.astKind == ASTKind.FUNC_DECL || decl.astKind == ASTKind.VAR_DECL ||
         decl.TestAttr(Attribute.GENERIC))
 }
 
-// IncrementalLoader.cpp:36-39 DoNotLoadCache.
 private func DoNotLoadCache(decl: Decl): Bool {
     return decl.astKind == ASTKind.PRIMARY_CTOR_DECL || decl.astKind == ASTKind.TYPE_ALIAS_DECL ||
         decl.astKind == ASTKind.FUNC_PARAM
 }
 
-// IncrementalLoader.cpp:139-145 CollectRemovedDecl.
 private func CollectRemovedDecl(mangledName: String, needRemoved: HashSet<String>): Unit {
     needRemoved.add(mangledName)
     if (IncrementalCompilationLogger.GetInstance().IsEnable()) {
@@ -29,7 +26,6 @@ private func CollectRemovedDecl(mangledName: String, needRemoved: HashSet<String
 }
 
 extend CjoSignatureMaterializer {
-    // IncrementalLoader.cpp:49-98 LoadCachedTypeForDecl.
     private func LoadCachedTypeForDecl(decl: PackageFormat_Decl, astDecl: Decl): Unit {
         astDecl.exportId = decl.GetExportId().getOrThrow().str()
         astDecl.mangledName = decl.GetMangledName().getOrThrow().str()
@@ -99,7 +95,6 @@ extend CjoSignatureMaterializer {
         }
     }
 
-    // IncrementalLoader.cpp:100-114 PrepareForLoadTypeCache.
     private func PrepareForLoadTypeCache(sourcePackage: Package, reader: CjoFlatBuffer): Unit {
         var fileCount = sourcePackage.files.size
         let cachedFileCount = reader.VectorLength(reader.VectorField(reader.RootTable(), 14))
@@ -107,14 +102,11 @@ extend CjoSignatureMaterializer {
             fileCount = cachedFileCount
         }
         allFileIds = Array<UInt64>(fileCount, repeat: 0u64)
-        var fileIndex: Int64 = 0
-        while (fileIndex < sourcePackage.files.size) {
+        for (fileIndex in 0..sourcePackage.files.size) {
             allFileIds[fileIndex] = sourcePackage.files[fileIndex].begin.fileID
-            fileIndex++
         }
     }
 
-    // IncrementalLoader.cpp:116-136 CollectRemovedDefaultImpl.
     private func CollectRemovedDefaultImpl(astDecl: Decl, decl: PackageFormat_Decl,
         needRemoved: HashSet<String>): Unit {
         let body: Option<Vector<UInt32>> = if (astDecl.astKind == ASTKind.CLASS_DECL) {
@@ -130,58 +122,45 @@ extend CjoSignatureMaterializer {
         } else {
             None
         }
-        if (!astDecl.toBeCompiled || body.isNone()) {
-            return
-        }
-        let members = body.getOrThrow()
-        var offset: UInt32 = 0u32
-        while (offset < members.size()) {
+        if (!astDecl.toBeCompiled) { return }
+        let members = body ?? return ()
+        for (offset in 0u32..members.size()) {
             let member = GetFormatDeclByIndex(members.GetUInt32(offset))
             if (member.GetMangledBeforeSema().getOrThrow().str().isEmpty() &&
                 GetAttributes(member).TestAttr(Attribute.DEFAULT)) {
                 CollectRemovedDecls(member, needRemoved)
             }
-            offset++
         }
     }
 
-    // IncrementalLoader.cpp:148-205 CollectRemovedDecls.
     private func CollectRemovedDecls(decl: PackageFormat_Decl, needRemoved: HashSet<String>): Unit {
         if (decl.GetKind() == MF_DECL_KIND_FUNC_DECL) {
             CollectRemovedDecl(decl.GetMangledName().getOrThrow().str(), needRemoved)
             let info = decl.GetInfoAsFuncInfo().getOrThrow()
             let paramLists = info.GetFuncBody().getOrThrow().GetParamLists().getOrThrow()
-            var paramListIndex: UInt32 = 0u32
-            while (paramListIndex < paramLists.size()) {
+            for (paramListIndex in 0u32..paramLists.size()) {
                 let paramList = PackageFormat_FuncParamList(data.getOrThrow(),
                     paramLists.GetOffset(paramListIndex))
                 let desugars = paramList.GetDesugars().getOrThrow()
-                var desugarOffset: UInt32 = 0u32
-                while (desugarOffset < desugars.size()) {
+                for (desugarOffset in 0u32..desugars.size()) {
                     let desugarIndex = desugars.GetUInt32(desugarOffset)
                     if (desugarIndex != 0u32) {
                         let member = GetFormatDeclByIndex(desugarIndex)
                         CollectRemovedDecl(member.GetMangledName().getOrThrow().str(), needRemoved)
                     }
-                    desugarOffset++
                 }
-                paramListIndex++
             }
         } else if (decl.GetKind() == MF_DECL_KIND_PROP_DECL) {
             let info = decl.GetInfoAsPropInfo().getOrThrow()
             let setters = info.GetSetters().getOrThrow()
-            var setterIndex: UInt32 = 0u32
-            while (setterIndex < setters.size()) {
+            for (setterIndex in 0u32..setters.size()) {
                 let setter = GetFormatDeclByIndex(setters.GetUInt32(setterIndex))
                 CollectRemovedDecl(setter.GetMangledName().getOrThrow().str(), needRemoved)
-                setterIndex++
             }
             let getters = info.GetGetters().getOrThrow()
-            var getterIndex: UInt32 = 0u32
-            while (getterIndex < getters.size()) {
+            for (getterIndex in 0u32..getters.size()) {
                 let getter = GetFormatDeclByIndex(getters.GetUInt32(getterIndex))
                 CollectRemovedDecl(getter.GetMangledName().getOrThrow().str(), needRemoved)
-                getterIndex++
             }
         } else if (decl.GetKind() == MF_DECL_KIND_VAR_DECL) {
             let attrs = GetAttributes(decl)
@@ -202,35 +181,28 @@ extend CjoSignatureMaterializer {
             } else {
                 None
             }
-            if (body.isNone()) {
-                return
-            }
+            let members = body ?? return ()
             if (decl.GetKind() != MF_DECL_KIND_EXTEND_DECL) {
                 CollectRemovedDecl(decl.GetMangledName().getOrThrow().str(), needRemoved)
             }
-            let members = body.getOrThrow()
-            var memberIndex: UInt32 = 0u32
-            while (memberIndex < members.size()) {
+            for (memberIndex in 0u32..members.size()) {
                 CollectRemovedDecls(
                     GetFormatDeclByIndex(members.GetUInt32(memberIndex)), needRemoved)
-                memberIndex++
             }
         }
     }
 
-    // IncrementalLoader.cpp:207-221 ClearInstantiatedCache.
     private func ClearInstantiatedCache(instantiatedDeclIndexes: ArrayList<UInt32>,
         needRemoved: HashSet<String>): Unit {
         for (index in instantiatedDeclIndexes) {
             let declInfo = GetFormatDeclByIndex(index)
             let genericDecl = GetDeclFromIndex(declInfo.GetGenericDecl())
-            if (genericDecl.isNone() || genericDecl.getOrThrow().toBeCompiled) {
+            if (genericDecl?.toBeCompiled ?? true) {
                 CollectRemovedDecls(declInfo, needRemoved)
             }
         }
     }
 
-    // IncrementalLoader.cpp:223-233 LoadDesugarDecl<MainDecl>.
     private func LoadDesugarDecl(decl: MainDecl, index: UInt32): Unit {
         if (decl.toBeCompiled) {
             return
@@ -241,7 +213,6 @@ extend CjoSignatureMaterializer {
         desugarDecl.DisableAttr(Attribute.IMPORTED)
     }
 
-    // IncrementalLoader.cpp:223-233 LoadDesugarDecl<MacroDecl>.
     private func LoadDesugarDecl(decl: MacroDecl, index: UInt32): Unit {
         if (decl.toBeCompiled) {
             return
@@ -252,40 +223,33 @@ extend CjoSignatureMaterializer {
         desugarDecl.DisableAttr(Attribute.IMPORTED)
     }
 
-    // IncrementalLoader.cpp:235-263 HasInlineDefaultParamFunc.
     private func HasInlineDefaultParamFunc(decl: PackageFormat_Decl): Bool {
         let ret = ArrayList<String>()
         if (decl.GetKind() == MF_DECL_KIND_FUNC_DECL) {
             ret.add(decl.GetMangledName().getOrThrow().str())
             let info = decl.GetInfoAsFuncInfo().getOrThrow()
             let paramLists = info.GetFuncBody().getOrThrow().GetParamLists().getOrThrow()
-            var paramListIndex: UInt32 = 0u32
-            while (paramListIndex < paramLists.size()) {
+            for (paramListIndex in 0u32..paramLists.size()) {
                 let paramList = PackageFormat_FuncParamList(data.getOrThrow(),
                     paramLists.GetOffset(paramListIndex))
                 let desugars = paramList.GetDesugars().getOrThrow()
-                var desugarOffset: UInt32 = 0u32
-                while (desugarOffset < desugars.size()) {
+                for (desugarOffset in 0u32..desugars.size()) {
                     let desugarIndex = desugars.GetUInt32(desugarOffset)
                     if (desugarIndex != 0u32) {
                         let desugarDecl = GetFormatDeclByIndex(desugarIndex)
                         let attrs = GetAttributes(desugarDecl)
                         let desugarInfo = desugarDecl.GetInfoAsFuncInfo()
                         if (attrs.TestAttr(Attribute.HAS_INITIAL) &&
-                            attrs.TestAttr(Attribute.IMPLICIT_ADD) && desugarInfo.isSome() &&
-                            desugarInfo.getOrThrow().GetIsInline() && canInline) {
+                            attrs.TestAttr(Attribute.IMPLICIT_ADD) && (desugarInfo?.GetIsInline() ?? false) && canInline) {
                             return true
                         }
                     }
-                    desugarOffset++
                 }
-                paramListIndex++
             }
         }
         return false
     }
 
-    // IncrementalLoader.cpp:266-344 LoadCachedTypeForPackage.
     public func LoadCachedTypeForPackage(sourcePackage: Package,
         mangledName2DeclMap: HashMap<String, Decl>): HashSet<String> {
         let reader = CjoFlatBuffer(data ?? [])
@@ -311,14 +275,12 @@ extend CjoSignatureMaterializer {
                     continue
                 }
                 let mangle = decl.GetMangledBeforeSema().getOrThrow().str()
-                let found = mangledName2DeclMap.get(mangle)
-                if (found.isNone()) {
-                    if (!mangle.isEmpty()) {
-                        CollectRemovedDecls(decl, unfounded)
-                    }
-                    continue
+                let astDecl = match (mangledName2DeclMap.get(mangle)) {
+                    case Some(found) => found
+                    case None =>
+                        if (!mangle.isEmpty()) { CollectRemovedDecls(decl, unfounded) }
+                        continue
                 }
-                let astDecl = found.getOrThrow()
                 if (IsChangedDeclMayOmitType(astDecl) || DoNotLoadCache(astDecl)) {
                     if (astDecl.TestAttr(Attribute.GENERIC)) {
                         if (!allLoadedDecls.contains(realIndex)) {
@@ -351,7 +313,7 @@ extend CjoSignatureMaterializer {
                         0u32
                     }
                     if (bodyIndex != 0u32 ||
-                        (info.isSome() && info.getOrThrow().GetIsInline() && canInline) ||
+                        ((info?.GetIsInline() ?? false) && canInline) ||
                         HasInlineDefaultParamFunc(decl)) {
                         astDecl.toBeCompiled = true
                     }

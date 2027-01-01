@@ -284,9 +284,10 @@ private func DiffLineStart(text: Array<UInt8>, index: Int64): Int64 {
 }
 
 private func DiffLineEnd(text: Array<UInt8>, index: Int64): Int64 {
-    var end = index
-    while (end < text.size && text[end] != b'\n') { end++ }
-    return end
+    for (pos in index..text.size) {
+        if (text[pos] == b'\n') { return pos }
+    }
+    return text.size
 }
 
 private func DisplayDiffLine(bytes: Array<UInt8>): String {

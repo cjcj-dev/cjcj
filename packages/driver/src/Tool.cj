@@ -178,15 +178,13 @@ internal func WriteNativeStringArray(
     target: CPointer<CString>,
     allocatedStrings: ArrayList<CString>
 ): Bool {
-    var idx: Int64 = 0
-    while (idx < values.size) {
+    for (idx in 0..values.size) {
         let nativeString = unsafe { LibC.mallocCString(values[idx]) }
         if (nativeString.isNull()) {
             return false
         }
         allocatedStrings.add(nativeString)
         unsafe { (target + idx).write(nativeString) }
-        idx++
     }
     unsafe { (target + values.size).write(CString(CPointer<UInt8>())) }
     return true
@@ -202,7 +200,6 @@ private func GetSystemErrorMessage(error: Int32): String {
     return if (text.isEmpty()) { "Unknown system error code: ${error}" } else { text }
 }
 
-// Mirrors Driver/Tool.cpp:39-70.
 @When[os == "Windows"]
 private func GetSystemErrorMessage(error: UInt32): String {
     if (error == 0u32) {
@@ -345,10 +342,8 @@ public class Tool {
             return args.toArray()
         }
         let expandedArgs = ArrayList<String>()
-        var pos: Int64 = 0
-        while (pos < args.size) {
+        for (pos in 0..args.size) {
             if (let Some(condition) <- deferredConditions.get(pos) && !condition()) {
-                pos++
                 continue
             }
             if (match (argKinds[pos]) {
@@ -356,7 +351,6 @@ public class Tool {
                 case ArgKind.DeferredDir => false
             }) {
                 expandedArgs.add(args[pos])
-                pos++
                 continue
             }
             let deferredArg = deferredDirArgs[deferredArgMap[pos]]
@@ -366,7 +360,6 @@ public class Tool {
             for (file in files) {
                 expandedArgs.add(FileUtil.JoinPath(deferredArg.dir, file))
             }
-            pos++
         }
         return expandedArgs.toArray()
     }

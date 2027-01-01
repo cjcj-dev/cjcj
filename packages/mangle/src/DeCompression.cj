@@ -10,14 +10,12 @@ private let PRIMITIVE_PREFIX_SET: String = "nucbfdasilqhtjmrDv"
 
 func ForwardFileNameNumber(mangled: String, idx: Int64): Int64 {
     var alphanumeric = true
-    var curIdx = idx
-    while (curIdx < mangled.size) {
-        let ch = mangled[curIdx]
-        curIdx++
-        if (ch == b'$') { return curIdx }
+    for (pos in idx..mangled.size) {
+        let ch = mangled[pos]
+        if (ch == b'$') { return pos + 1 }
         alphanumeric = alphanumeric && IsAlnum(ch)
-        if (curIdx - idx == FILE_HASH_LEN) {
-            return if (alphanumeric) { curIdx } else { idx }
+        if (pos + 1 - idx == FILE_HASH_LEN) {
+            return if (alphanumeric) { pos + 1 } else { idx }
         }
     }
     return idx
@@ -53,13 +51,11 @@ private func GetNumber(base62: String): Int64 {
     var power: Int64 = 1
     var i = newBase62.size - 1
     while (i != NPOS) {
-        var baseIndex: Int64 = 0
-        while (baseIndex < base62Chars.size) {
+        for (baseIndex in 0..base62Chars.size) {
             if (base62Chars[baseIndex] == newBase62[i]) {
                 decimal += baseIndex * power
                 break
             }
-            baseIndex++
         }
         power *= n
         i--
@@ -110,12 +106,10 @@ private func IsOperatorName(mangled: String, idx: Int64): Bool {
 }
 
 private func IsPrimitiveType(ch: Byte): Bool {
-    var i: Int64 = 0
-    while (i < PRIMITIVE_PREFIX_SET.size) {
+    for (i in 0..PRIMITIVE_PREFIX_SET.size) {
         if (ch == PRIMITIVE_PREFIX_SET[i]) {
             return true
         }
-        i++
     }
     return false
 }
@@ -379,14 +373,7 @@ class DeCompression {
     }
 
     func ForwardNumber(mangled: StringRef, idx: Int64): Int64 {
-        var curIdx = idx
-        while (curIdx < mangled.value.size && IsAlnum(mangled.value[curIdx])) {
-            curIdx++
-        }
-        if (curIdx < mangled.value.size && mangled.value[curIdx] == b'_') {
-            return curIdx + MANGLE_CHAR_LEN
-        }
-        return idx
+        return ForwardNumber(mangled.value, idx: idx)
     }
 
     func ForwardName(mangled: StringRef, idx!: Int64 = 0): Int64 {

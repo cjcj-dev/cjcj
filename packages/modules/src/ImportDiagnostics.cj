@@ -187,11 +187,12 @@ extend ImportManager {
         hasAnno: Bool
     ): Unit {
         for (file in pkg.files) {
-            if ((let None <- file.feature) || (hasAnno && file.feature.getOrThrow().annotations.isEmpty())) {
-                invalidFeatures.add(file)
-                continue
+            let featureDirective = match (file.feature) {
+                case Some(feature) where !hasAnno || !feature.annotations.isEmpty() => feature
+                case _ =>
+                    invalidFeatures.add(file)
+                    continue
             }
-            let featureDirective = file.feature.getOrThrow()
             var hasInvalidName = false
             let featuresSet = featureDirective.featuresSet.getOrThrow()
             for (feature in featuresSet.content) {
@@ -206,7 +207,7 @@ extend ImportManager {
             }
             if (!hasInvalidName) {
                 for (featureName in refMap.keys()) {
-                    if (!refMap.get(featureName).getOrThrow()) {
+                    if (!refMap[featureName]) {
                         invalidFeatures.add(file)
                         break
                     }
@@ -230,15 +231,10 @@ extend ImportManager {
                 if (counter > 1) {
                     return
                 }
-                if (let None <- file.feature) {
-                    DiagForNullPackageFeature(diag, MakeRange(file.begin, file.end), refFeature)
+                if (let Some(feature) <- file.feature) {
+                    DiagForDifferentPackageFeatureConsistency(diag, feature, refFeature, hasAnno)
                 } else {
-                    DiagForDifferentPackageFeatureConsistency(
-                        diag,
-                        file.feature.getOrThrow(),
-                        refFeature,
-                        hasAnno
-                    )
+                    DiagForNullPackageFeature(diag, MakeRange(file.begin, file.end), refFeature)
                 }
                 counter++
             }
@@ -324,11 +320,7 @@ extend ImportManager {
                     if (fullPackageName.isEmpty()) {
                         continue
                     }
-                    let packageOpt = GetPackageForImportCheck(fullPackageName, sourcePackages)
-                    if (let None <- packageOpt) {
-                        continue
-                    }
-                    let packageValue = packageOpt.getOrThrow()
+                    let packageValue = GetPackageForImportCheck(fullPackageName, sourcePackages) ?? continue
                     let packageRange = GetPackageNameRange(importSpec)
                     if (fullPackageName != packageValue.fullPackageName) {
                         diag.AsBasicDiagnosticEngine().DiagnoseRefactor(
@@ -413,21 +405,19 @@ extend ImportManager {
                     if (!fileImportNamePos.contains(file)) {
                         fileImportNamePos[file] = HashMap<String, BasicRange>()
                     }
-                    fileImportNamePos.get(file).getOrThrow()
+                    fileImportNamePos[file]
                 }
-                var success = !posMap.contains(name)
                 var previous = posMap.get(name)
-                if (success) {
+                if (let None <- previous) {
                     posMap[name] = range
                 }
-                if (importSpec.IsReExport() && success) {
+                if (importSpec.IsReExport() && let None <- previous) {
                     if (!fileImportNamePos.contains(file)) {
                         fileImportNamePos[file] = HashMap<String, BasicRange>()
                     }
-                    let filePosMap = fileImportNamePos.get(file).getOrThrow()
-                    success = !filePosMap.contains(name)
+                    let filePosMap = fileImportNamePos[file]
                     previous = filePosMap.get(name)
-                    if (success) {
+                    if (let None <- previous) {
                         filePosMap[name] = range
                     }
                 }
@@ -443,8 +433,8 @@ extend ImportManager {
                 }
                 if (!IsAllFuncDecl(sourceDecls)) {
                     WarnUselessImport(diag, range, sourceDecls[0])
-                } else if (!success) {
-                    WarnConflictImport(diag, name, range, previous.getOrThrow())
+                } else if (let Some(prior) <- previous) {
+                    WarnConflictImport(diag, name, range, prior)
                 }
             }
         }

@@ -4,19 +4,16 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.Linkage
 import cjcj::sema.{CreateThrowException, GenerateTypeMapping, TypeManager}
-import cjcj::sema.NativeFFI.{BodyOf, CreateCall, CreateThisRef, CreateType, CreateUnitType, GetStringDecl, INIT_IDENT,
-    TyOf, WithinFile}
+import cjcj::sema.NativeFFI.{BodyOf, CloneExpr, CreateCall, CreateThisRef, CreateType, CreateUnitType, GetStringDecl,
+    INIT_IDENT, TyOf, WithinFile}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, GET_OBJ_C_CLASS_IDENT, NATIVE_HANDLE_GETTER_IDENT,
     NATIVE_HANDLE_IDENT, NATIVE_HANDLE_MARKER, REGISTRY_ID_IDENT}
 
-// C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:38.
 private let FINALIZER_IDENT: String = "~init"
 
-// Upstream 0d3c5230, ASTFactory.cpp:39: pointer + ObjC-incompatible marker.
 private let INTERNAL_CTOR_PARAMS: Int64 = 2
 
 extend ASTFactory {
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1449-1470.
     public func IsGeneratedBaseCtor(decl: Decl): Bool {
         let ctor = (decl as FuncDecl) ?? return false
         if (!ctor.TestAttr(Attribute.CONSTRUCTOR)) { return false }
@@ -30,14 +27,14 @@ extend ASTFactory {
         }
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1500-1520.
     public func GetGeneratedBaseCtor(decl: Decl): Option<FuncDecl> {
         CJC_ASSERT(decl.astKind == ASTKind.CLASS_DECL)
         let declTy = TyOf(decl)
         CJC_ASSERT(IsObjCMirror(declTy) || IsObjCImpl(declTy) ||
             IsObjCMirrorInterfaceHandleWrapper(declTy))
         if (IsObjCImpl(decl)) {
-            let superClass = (decl as ClassDecl).getOrThrow().GetSuperClassDecl()
+            let impl = (decl as ClassDecl) ?? throw NoneValueException("Expected implementation class")
+            let superClass = impl.GetSuperClassDecl()
             CJC_NULLPTR_CHECK(superClass)
             return GetGeneratedBaseCtor(superClass.getOrThrow())
         }
@@ -50,25 +47,16 @@ extend ASTFactory {
         return None
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1343-1370.
-    // C++ std::set<Ptr<FuncDecl>> uses an unstable pointer-address order. Cangjie keeps identity uniqueness
-    // through HashSet<Decl> and exposes the deterministic inheritance discovery order; consumers must not rely on it.
+    // Deduplicate by identity while preserving inheritance discovery order.
     public func GetAllParentCtors(target: ClassDecl): ArrayList<FuncDecl> {
         let result = ArrayList<FuncDecl>()
         let seen = HashSet<Decl>()
         for (superDecl in target.GetAllSuperDecls()) {
             for (decl in superDecl.GetMemberDecls()) {
                 if (IsGeneratedMember(decl) || !decl.TestAttr(Attribute.CONSTRUCTOR)) { continue }
-                if (decl.astKind != ASTKind.FUNC_DECL) {
-                    // C++ skips the primary constructor, which is already desugared to init.
-                    continue
-                }
-                let funcDecl = (decl as FuncDecl).getOrThrow()
-                if (let None <- funcDecl.funcBody) {
-                    continue
-                }
-                if (!seen.contains(funcDecl)) {
-                    seen.add(funcDecl)
+                // The primary constructor has already been lowered to init.
+                if (decl.astKind != ASTKind.FUNC_DECL) { continue }
+                if (let Some(funcDecl) <- (decl as FuncDecl) && let Some(_) <- funcDecl.funcBody && seen.add(funcDecl)) {
                     result.add(funcDecl)
                 }
             }
@@ -76,25 +64,22 @@ extend ASTFactory {
         return result
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1322-1327.
     public func CreateThrowOptionalMethodUnimplemented(file: File): ThrowExpr {
         let exceptionDecl = bridge.GetObjCOptionalMethodUnimplementedExceptionDecl()
         CJC_NULLPTR_CHECK(exceptionDecl)
         return CreateThrowException(exceptionDecl.getOrThrow(), ArrayList<Expr>(), file, typeManager)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1329-1334.
     public func CreateThrowUnreachableCodeExpr(file: File): ThrowExpr {
         let exceptionDecl = bridge.GetObjCUnreachableCodeExceptionDecl()
         CJC_NULLPTR_CHECK(exceptionDecl)
         return CreateThrowException(exceptionDecl.getOrThrow(), ArrayList<Expr>(), file, typeManager)
     }
 
-    // Upstream 39ad854f, ASTFactory.cpp:998-1012.
     public func CreateObjCInitException(file: File, cls: ClassLikeDecl): ThrowExpr {
         let exceptionDecl = bridge.GetObjCInitException()
         CJC_NULLPTR_CHECK(exceptionDecl)
-        let argTy = GetStringDecl(importManager).GetTy().getOrThrow()
+        let argTy = TyOf(GetStringDecl(importManager))
         let className = NameGenerator.GetObjCDeclName(cls)
         let message = "Initialization error: expected " + className + ", got nil."
         let arg = CreateLitConstExpr(LitConstKind.STRING, message, argTy)
@@ -102,14 +87,12 @@ extend ASTFactory {
         return CreateThrowException(exceptionDecl.getOrThrow(), args, file, typeManager)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1336-1341.
     public func CreateThrowStaticMethodCallOnInterfaceExpr(file: File): ThrowExpr {
         let exceptionDecl = bridge.GetObjCStaticMethodCallOnIntefaceExceptionDecl()
         CJC_NULLPTR_CHECK(exceptionDecl)
         return CreateThrowException(exceptionDecl.getOrThrow(), ArrayList<Expr>(), file, typeManager)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1372-1402.
     public func CreateBaseCtorDecl(target: ClassDecl): FuncDecl {
         return CreateBaseCtorDecl(target, false)
     }
@@ -129,7 +112,7 @@ extend ASTFactory {
         let paramTys = ArrayList<Ty>()
         for (p in ctorParams) { paramTys.add(TyOf(p)) }
         let ctorFuncTy = typeManager.GetFunctionTy(paramTys.toArray(), TyOf(target))
-        // C++ ASTFactory.cpp:1096 moves ctor params; cloning would split later body refs.
+        // Reuse constructor parameters to preserve references from the body.
         let paramList = CreateFuncParamList(ctorParams, None)
         let ctorNodes = ArrayList<Node>()
         let paramLists = ArrayList<FuncParamList>([paramList])
@@ -145,8 +128,6 @@ extend ASTFactory {
         return ctor
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1404-1425.
-    // Upstream 0d3c5230, ASTFactory.cpp:1352-1355,1528-1540.
     public func CreateNativeHandleMarker(): RefExpr {
         return CreateRefExpr(bridge.GetNativeObjCIdMarkerInstance().getOrThrow())
     }
@@ -159,17 +140,14 @@ extend ASTFactory {
         }
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1434-1437.
     public func IsGeneratedNativeHandleField(decl: Decl): Bool {
         return decl.identifier.Val() == NATIVE_HANDLE_IDENT
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1439-1442.
     public func IsGeneratedGetObjCClassFunction(decl: Decl): Bool {
         return decl.identifier.Val() == GET_OBJ_C_CLASS_IDENT
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1500-1503.
     public func IsGeneratedNativeHandleGetter(decl: Decl): Bool {
         return decl.identifier.Val() == NATIVE_HANDLE_GETTER_IDENT
     }
@@ -195,7 +173,6 @@ extend ASTFactory {
             CallKind.CALL_DECLARED_FUNCTION)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1760-1771.
     public func CreateRemoveFromRegistryCall(registryId: Expr): CallExpr {
         let removeFromRegistryDecl = bridge.GetRemoveFromRegistryDecl().getOrThrow()
         let args = ArrayList<FuncArg>([CreateFuncArg(registryId)])
@@ -204,7 +181,6 @@ extend ASTFactory {
             CallKind.CALL_DECLARED_FUNCTION)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2178-2193.
     public func CreateFinalizer(target: ClassDecl): FuncDecl {
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
         let funcBody = CreateFuncBody(ArrayList<FuncParamList>(), None,
@@ -223,7 +199,6 @@ extend ASTFactory {
         return funcDecl
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2207-2222.
     public func CreateNativeHandleGetterDecl(target: ClassLikeDecl): FuncDecl {
         let nativeObjCIdTy = bridge.GetNativeObjCIdTy().getOrThrow()
         let getterParamList = CreateFuncParamList(ArrayList<FuncParam>())
@@ -242,14 +217,12 @@ extend ASTFactory {
         return getterDecl
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:2224-2229.
     public func CreateNativeHandleFieldExpr(target: ClassDecl): Expr {
         let nativeHandleDecl = GetNativeHandleField(target).getOrThrow()
         let thisRef = CreateThisRef(target, TyOf(target), target.curFile.getOrThrow())
         return CreateMemberAccess(thisRef, nativeHandleDecl)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1741-1759.
     public func CreateGetFromRegistryByIdCall(registryId: Expr, typeArg: Type): CallExpr {
         let registryDecl = bridge.GetGetFromRegistryByIdDecl().getOrThrow()
         let registryRef = CreateRefExpr(registryDecl)
@@ -263,7 +236,6 @@ extend ASTFactory {
         return CreateCallExpr(registryRef, args, Some(registryDecl), Some(ty), CallKind.CALL_DECLARED_FUNCTION)
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:543-557.
     public func CreateNativeHandleField(target: ClassDecl): VarDecl {
         let nativeHandleTy = bridge.GetNativeObjCIdTy().getOrThrow()
         let nativeHandleField = CreateVarDecl(NATIVE_HANDLE_IDENT, None, CreateType(nativeHandleTy))
@@ -275,11 +247,10 @@ extend ASTFactory {
         return nativeHandleField
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:559-581.
     public func CreateGetObjCClassDecl(target: ClassLikeDecl): FuncDecl {
         let nativeObjCClassTy = bridge.GetNativeObjCClassTy().getOrThrow()
         let paramLists = ArrayList<FuncParamList>([FuncParamList()])
-        let _ = CreateGetCachedClassAccess((TyOf(target) as ClassLikeTy).getOrThrow(), target.curFile)
+        let _ = CreateGetCachedClassAccess(ClassLikeTypeOf(target), target.curFile)
         let wrapperBody = CreateFuncBody(paramLists, CreateType(nativeObjCClassTy),
             CreateBlock(ArrayList<Node>(), nativeObjCClassTy), nativeObjCClassTy)
         let classDecl = CreateFuncDecl(GET_OBJ_C_CLASS_IDENT, wrapperBody,
@@ -297,9 +268,8 @@ extend ASTFactory {
         return classDecl
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:583-590.
     public func CreateGetObjCClass(target: ClassLikeDecl): FuncDecl {
-        let targetTy = (TyOf(target) as ClassTy).getOrThrow()
+        let targetTy = (TyOf(target) as ClassTy) ?? throw NoneValueException("Expected ClassTy")
         let getClassCall = CreateGetCachedClassAccess(targetTy, target.curFile)
         let classDecl = CreateGetObjCClassDecl(target)
         let nodes = ArrayList<Node>([getClassCall])
@@ -307,7 +277,6 @@ extend ASTFactory {
         return classDecl
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:699-748.
     public func CreateInitCjObjectReturningObjCSelf(target: ClassDecl, regComp: ClassDecl, ctor: FuncDecl): FuncDecl {
         let curFile = ctor.curFile
         let nativeObjCIdTy = bridge.GetNativeObjCIdTy().getOrThrow()
@@ -333,9 +302,9 @@ extend ASTFactory {
 
         let ctorCallArgs = ArrayList<FuncArg>()
         let regCtor = GetObjCImplRegCompanionBaseCtor(regComp).getOrThrow()
-        let regInstance = CreateCall(regCtor, curFile.getOrThrow(), (ASTCloner.Clone(selfRef) as Expr).getOrThrow())
+        let regInstance = CreateCall(regCtor, curFile.getOrThrow(), CloneExpr(selfRef))
         let tupleTy = typeManager.GetTupleTy([nativeObjCIdTy, TyOf(regComp)])
-        let elements = ArrayList<Expr>([(ASTCloner.Clone(selfRef) as Expr).getOrThrow(), regInstance])
+        let elements = ArrayList<Expr>([CloneExpr(selfRef), regInstance])
         ctorCallArgs.add(CreateFuncArg(CreateTupleLit(elements, tupleTy)))
         for (i in 1..ctorParams.size) {
             let paramRef = WithinFile<RefExpr>(CreateRefExpr(wrapperParams[i]), curFile)
@@ -361,7 +330,6 @@ extend ASTFactory {
         return wrapper
     }
 
-    // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:781-832.
     public func CreateDeleteCjObject(target: Decl): FuncDecl {
         let registryIdTy = bridge.GetRegistryIdTy().getOrThrow()
         let param = CreateFuncParam(REGISTRY_ID_IDENT, CreateType(registryIdTy), None, registryIdTy)
@@ -374,7 +342,7 @@ extend ASTFactory {
         let funcNodes = ArrayList<Node>([removeFromRegistryCall])
         let funcParams = ArrayList<FuncParam>([param])
         let paramLists = ArrayList<FuncParamList>()
-        // Body RefExprs already target `param`. C++ moves it into the list; do not clone.
+        // Body references already target this parameter; do not clone it.
         paramLists.add(CreateFuncParamList(funcParams, None))
         let funcBody = CreateFuncBody(paramLists, CreateUnitType(target.curFile),
             CreateBlock(funcNodes, unitTy), funcTy)

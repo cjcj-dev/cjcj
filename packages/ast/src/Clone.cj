@@ -58,8 +58,7 @@ public func CopyBasicInfo(source: Node, target: Node): Unit {
 }
 
 // This function should be called in each node which inherit Node directly (the AST clone path).
-// Unlike CopyBasicInfo it also carries the sema type and attributes, mirroring C++ AST/Clone.cpp:86-95
-// CopyNodeField (private to the cloner).
+// Unlike CopyBasicInfo it also carries the sema type and attributes.
 func CopyNodeField(source: Node, target: Node): Unit {
     target.begin = source.begin
     target.end = source.end

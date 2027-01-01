@@ -5,11 +5,8 @@ import cjcj::ast.*
 import cjcj::sema.NativeFFI.TyOf
 import cjcj::utils.InternalError
 
-// C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/ObjCParamMapper.h:27.
 public type ArgsList = ArrayList<(String, String)>
 
-// C++ src/Sema/NativeFFI/ObjC/ObjCCodeTranspiler/ObjCParamMapper.h:34-90 and
-// ObjCParamMapper.cpp:32,98-257.
 public class ObjCParamMapper {
     public static let ID_TYPE: String = "id"
     private static let CAST_TO_VOID_PTR: String = "(__bridge void*)"
@@ -30,7 +27,7 @@ public class ObjCParamMapper {
 
     public init() {}
 
-    // C++ ObjCParamMapper.cpp:39-96. UB-006: the official STATIC_REF arm emits only right
+    // UB-006: the official STATIC_REF arm emits only right
     // parentheses and has no caller; fail loudly until a live ABI contract exists.
     public static func GenerateFuncParamLists(typedefs: HashSet<String>,
         paramLists: ArrayList<FuncParamList>, selectorComponents: ArrayList<String>,
@@ -156,18 +153,13 @@ public class ObjCParamMapper {
     }
 
     public static func MapCJTypeToObjCType(typedefs: HashSet<String>, `type`: Option<Type>): String {
-        if (let None <- `type`) {
-            return UNSUPPORTED_TYPE
-        }
-        return MapCJTypeToObjCType(typedefs, `type`.getOrThrow().GetTy().getOrThrow())
+        let node = `type` ?? return UNSUPPORTED_TYPE
+        return MapCJTypeToObjCType(typedefs, TyOf(node))
     }
 
     public static func MapCJTypeToObjCType(typedefs: HashSet<String>, param: Option<FuncParam>): String {
-        if (let None <- param) {
-            return UNSUPPORTED_TYPE
-        }
-        return MapCJTypeToObjCType(typedefs,
-            TyOf(param.getOrThrow().typeNode.getOrThrow()))
+        let value = param ?? return UNSUPPORTED_TYPE
+        return MapCJTypeToObjCType(typedefs, TyOf(value.typeNode.getOrThrow()))
     }
 
     public static func GenerateArgumentCast(retTy: Ty, value: String): String {

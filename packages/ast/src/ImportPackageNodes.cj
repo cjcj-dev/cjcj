@@ -93,8 +93,7 @@ public class ImportContent <: Node {
 
     public func GetPrefixPath(): String {
         let builder = StringBuilder()
-        var idx: Int64 = 0
-        while (idx < prefixPaths.size) {
+        for (idx in 0..prefixPaths.size) {
             builder.append(prefixPaths[idx])
             if (idx == prefixPaths.size - 1) {
                 break
@@ -104,18 +103,15 @@ public class ImportContent <: Node {
             } else {
                 builder.append(".")
             }
-            idx++
         }
         return builder.toString()
     }
 
     public func GetImportedPackageName(): String {
         let builder = StringBuilder()
-        var idx: Int64 = 0
-        while (idx < prefixPaths.size) {
+        for (idx in 0..prefixPaths.size) {
             builder.append(prefixPaths[idx])
             if (kind == ImportKind.IMPORT_ALL && idx + 1 == prefixPaths.size) {
-                idx++
                 continue
             }
             if (idx == 0 && hasDoubleColon) {
@@ -123,7 +119,6 @@ public class ImportContent <: Node {
             } else {
                 builder.append(".")
             }
-            idx++
         }
         if (kind != ImportKind.IMPORT_ALL) {
             builder.append(identifier.Val())
@@ -133,11 +128,9 @@ public class ImportContent <: Node {
 
     public func GetImportedPackageNameWithIsDecl(): String {
         let builder = StringBuilder()
-        var idx: Int64 = 0
-        while (idx < prefixPaths.size) {
+        for (idx in 0..prefixPaths.size) {
             builder.append(prefixPaths[idx])
             if (kind == ImportKind.IMPORT_ALL && idx + 1 == prefixPaths.size) {
-                idx++
                 continue
             }
             if (idx == 0 && hasDoubleColon) {
@@ -145,7 +138,6 @@ public class ImportContent <: Node {
             } else if (idx + 1 != prefixPaths.size) {
                 builder.append(".")
             }
-            idx++
         }
         if (kind != ImportKind.IMPORT_ALL && !isDecl) {
             builder.append(".")
@@ -162,8 +154,7 @@ public class ImportContent <: Node {
             return out
         }
         let builder = StringBuilder()
-        var idx: Int64 = 0
-        while (idx < prefixPaths.size) {
+        for (idx in 0..prefixPaths.size) {
             builder.append(prefixPaths[idx])
             if (idx + 1 == prefixPaths.size) {
                 break
@@ -173,7 +164,6 @@ public class ImportContent <: Node {
             } else {
                 builder.append(".")
             }
-            idx++
         }
         let prefix = builder.toString()
         if (kind == ImportKind.IMPORT_ALL) {
@@ -211,15 +201,13 @@ public class ImportContent <: Node {
 }
 
 private func appendImportContentString(builder: StringBuilder, content: ImportContent): Unit {
-    var idx: Int64 = 0
-    while (idx < content.prefixPaths.size) {
+    for (idx in 0..content.prefixPaths.size) {
         builder.append(content.prefixPaths[idx])
         if (idx == 0 && content.hasDoubleColon) {
             builder.append("::")
         } else {
             builder.append(".")
         }
-        idx++
     }
     if (content.kind != ImportKind.IMPORT_MULTI) {
         builder.append(content.identifier.Val())
@@ -386,8 +374,7 @@ extend File <: Equatable<File> {
 }
 
 private func insertFeatureName(values: ArrayList<String>, value: String): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
+    for (idx in 0..values.size) {
         if (values[idx] == value) {
             return
         }
@@ -395,7 +382,6 @@ private func insertFeatureName(values: ArrayList<String>, value: String): Unit {
             values.add(value, at: idx)
             return
         }
-        idx++
     }
     values.add(value)
 }

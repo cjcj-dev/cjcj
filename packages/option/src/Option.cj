@@ -393,8 +393,7 @@ public open class GlobalOptions <: Option {
         symbolsNeedLocalizedPerPkg = HashMap<String, ArrayList<String>>()
     }
 
-    // C++: Driver.cpp:211 copies the GlobalOptions base subobject by value. The implicitly generated
-    // copy operation covers every field declared by Option.h:285-1245.
+    // Keep this copy constructor in sync with all GlobalOptions fields.
     public init(other: GlobalOptions) {
         super(other.argList)
         frontendMode = other.frontendMode

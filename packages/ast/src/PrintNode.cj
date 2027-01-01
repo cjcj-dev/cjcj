@@ -210,8 +210,7 @@ extend PrintState {
         if ((let Some(ty) <- node.GetTy()) && ty.kind != TypeKind.TYPE_INITIAL) {
             printLine(indent, "ty: " + ty.String())
         }
-        // GAP_COSMETIC: C++ PrintNode.cpp:123 prints an unstable process address; objectId preserves
-        // the only useful property here (identity within one dump), and dump tests do not assert its value.
+        // Use objectId for stable identity within this dump.
         printLine(indent, "ptr: " + nodePtrText(node))
         let fullPackageName = node.GetFullPackageName()
         if (!fullPackageName.isEmpty() && fullPackageName != "default") {
@@ -251,8 +250,7 @@ extend PrintState {
 
     internal func printTarget(indent: UInt64, target: Decl, addition: String): Unit {
         if (target.mangledName.isEmpty()) {
-            // GAP_COSMETIC: C++ PrintNode.cpp:87 prints an unstable process address; objectId preserves
-            // the only useful property here (identity within one dump), and dump tests do not assert its value.
+            // Use objectId for stable identity within this dump.
             printLine(indent, addition + " ptr: " + nodePtrText(target))
         } else {
             printLine(indent, addition + " mangledName: " + quoteText(target.mangledName))

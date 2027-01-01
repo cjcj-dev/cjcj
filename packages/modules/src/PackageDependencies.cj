@@ -237,10 +237,7 @@ class DependencyGraph {
 
     private func AddDependenciesForImport(importManager: ImportManager, pkg: Package, importSpec: ImportSpec): Unit {
         let fullPackageName = importManager.GetPackageNameByImport(importSpec)
-        if (let None <- importManager.GetPackage(fullPackageName)) {
-            return
-        }
-        let packageValue = importManager.GetPackage(fullPackageName).getOrThrow()
+        let packageValue = importManager.GetPackage(fullPackageName) ?? return ()
         if (packageValue.fullPackageName == pkg.fullPackageName) {
             return
         }
@@ -277,7 +274,7 @@ public func EscapeJson(text: String): String {
 }
 
 // One entry of the "dependencies" array in the package dependency descriptor (see
-// GeneratePkgDepInfo). Mirrors C++ DependencyInfoItem (src/Modules/ImportManager.cpp:85-90).
+// GeneratePkgDepInfo).
 private class DependencyInfoItem {
     public var packageName: String = ""
     public var orPackage: String = ""
@@ -296,8 +293,7 @@ extend ImportManager {
         return out
     }
 
-    // Faithful port of C++ ImportManager::GeneratePkgDepInfo (src/Modules/ImportManager.cpp:691-747):
-    // emit the full package dependency descriptor JSON (package / isMacro / accessLevel / structured
+    // Emit the full package dependency descriptor JSON (package / isMacro / accessLevel / structured
     // dependencies with import positions / transitive std-dependencies / feature set / product flag),
     // as consumed by --scan-dependency. exportCJO=true (the .cjo-write default) records import file
     // names rather than absolute paths and derives std-dependencies from the package's collected
@@ -519,9 +515,8 @@ extend ImportManager {
 
     public func GeneratePkgDepInfoByCjo(path: String): ArrayList<String> {
         let out = ArrayList<String>()
-        let loader = ReadCjo("", path)
-        if (loader.isNone()) { return out }
-        let depInfo = loader.getOrThrow().LoadPackageDepInfo()
+        let loader = ReadCjo("", path) ?? return out
+        let depInfo = loader.LoadPackageDepInfo()
         if (!depInfo.isEmpty()) {
             out.add(depInfo)
         }

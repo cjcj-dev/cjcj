@@ -374,10 +374,8 @@ public class CompoundQuery <: Query {
         }
         let op = if (kind == QueryKind.AND) { "&&" } else if (kind == QueryKind.OR) { "||" } else { "!" }
         var out = "(" + children[0].PrettyPrint()
-        var idx: Int64 = 1
-        while (idx < children.size) {
+        for (idx in 1..children.size) {
             out += op + children[idx].PrettyPrint()
-            idx++
         }
         return out + ")"
     }

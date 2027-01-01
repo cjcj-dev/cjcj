@@ -41,12 +41,10 @@ public class ArrayTy <: Ty {
             if (dims != rightArray.dims || typeArgs.size != rightArray.typeArgs.size) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightArray.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             return true
         }
@@ -85,12 +83,10 @@ public class VArrayTy <: Ty {
             if (size != rightVArray.size || typeArgs.size != rightVArray.typeArgs.size) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightVArray.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             return true
         }
@@ -125,12 +121,10 @@ public class PointerTy <: Ty {
             if (typeArgs.size != rightPointer.typeArgs.size) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightPointer.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             return true
         }
@@ -176,12 +170,10 @@ public class TupleTy <: Ty {
             if (isClosureTy != rightTuple.isClosureTy || typeArgs.size != rightTuple.typeArgs.size) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < typeArgs.size) {
+            for (idx in 0..typeArgs.size) {
                 if (!refEq(typeArgs[idx], rightTuple.typeArgs[idx])) {
                     return false
                 }
-                idx++
             }
             return true
         }
@@ -358,12 +350,10 @@ public class FuncTy <: Ty {
                 !refEq(retTy, rightFunc.retTy) || paramTys.size != rightFunc.paramTys.size) {
                 return false
             }
-            var idx: Int64 = 0
-            while (idx < paramTys.size) {
+            for (idx in 0..paramTys.size) {
                 if (!refEq(paramTys[idx], rightFunc.paramTys[idx])) {
                     return false
                 }
-                idx++
             }
             return true
         }

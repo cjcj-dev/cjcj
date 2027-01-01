@@ -19,12 +19,8 @@ public open class Backend {
         if (!GenerateToolChain()) {
             return false
         }
-        if (let None <- TC) {
-            return false
-        }
-        if (let Some(toolChain) <- TC) {
-            toolChain.InitializeLibraryPaths()
-        }
+        let toolChain = TC ?? return false
+        toolChain.InitializeLibraryPaths()
         if (!PrepareDependencyPath()) {
             return false
         }

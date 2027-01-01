@@ -11,7 +11,6 @@ import cjcj::utils.CJC_ABORT
 import cjcj::sema.NativeFFI.{BodyOf, TyOf}
 import cjcj::utils.CJC_ASSERT
 
-// Mirrors Sema/NativeFFI/ObjC/Utils/NameGenerator.cpp:24-32.
 private let WRAPPER_PREFIX: String = "CJImpl_ObjC_"
 private let DELETE_CJ_OBJECT_SUFFIX: String = "_deleteCJObject"
 private let LOCK_CJ_OBJECT_SUFFIX: String = "_lockCJObject"
@@ -20,7 +19,6 @@ private let UNLOCK_CJ_OBJECT_SUFFIX: String = "_unlockCJObject"
     private let WRAPPER_SETTER_SUFFIX: String = "_set"
 
 public class NameGenerator {
-    // Upstream a51ced71, Utils/NameGenerator.cpp:298-306.
     public static func GenerateHandleWrapperName(mirror: ClassLikeDecl): String {
         return mirror.identifier.Val() + "$wrap"
     }
@@ -37,14 +35,12 @@ public class NameGenerator {
         this.typeManager = typeManager
     }
 
-    // Mirrors NameGenerator::GenerateInitCjObjectName(VarDecl), NameGenerator.cpp:39-44.
     public func GenerateInitCjObjectName(target: VarDecl): String {
         let outerDeclName = target.outerDecl.getOrThrow().identifier.Val()
         let name = outerDeclName + "_" + target.identifier.Val()
         return WRAPPER_PREFIX + name
     }
 
-    // Mirrors NameGenerator::GenerateInitCjObjectName(FuncDecl), NameGenerator.cpp:46-56.
     public func GenerateInitCjObjectName(target: FuncDecl): String {
         let params = BodyOf(target).paramLists[0].params
         let ctorName = GetObjCDeclName(target)
@@ -54,7 +50,6 @@ public class NameGenerator {
         return WRAPPER_PREFIX + name
     }
 
-    // Mirrors NameGenerator::GenerateInitCjObjectName(Decl), NameGenerator.cpp:58-67.
     public func GenerateInitCjObjectName(target: Decl): String {
         if (let Some(funcDecl) <- (target as FuncDecl)) {
             return GenerateInitCjObjectName(funcDecl)
@@ -65,26 +60,22 @@ public class NameGenerator {
         return ""
     }
 
-    // Mirrors NameGenerator::GenerateDeleteCjObjectName, NameGenerator.cpp:69-76.
     public func GenerateDeleteCjObjectName(target: Decl): String {
         let name = GetObjCFullDeclName(target).
             replace(".", "_").replace(":", "_")
         return WRAPPER_PREFIX + name + DELETE_CJ_OBJECT_SUFFIX
     }
 
-    // Mirrors NameGenerator::GenerateLockCjObjectName, NameGenerator.cpp:78-85.
     public func GenerateLockCjObjectName(target: Decl): String {
         let name = GetObjCFullDeclName(target).replace(".", "_").replace(":", "_")
         return WRAPPER_PREFIX + name + LOCK_CJ_OBJECT_SUFFIX
     }
 
-    // Mirrors NameGenerator::GenerateUnlockCjObjectName, NameGenerator.cpp:87-94.
     public func GenerateUnlockCjObjectName(target: Decl): String {
         let name = GetObjCFullDeclName(target).replace(".", "_").replace(":", "_")
         return WRAPPER_PREFIX + name + UNLOCK_CJ_OBJECT_SUFFIX
     }
 
-    // Mirrors NameGenerator::GenerateMethodWrapperName, NameGenerator.cpp:96-129.
     public func GenerateMethodWrapperName(target: FuncDecl): String {
         let params = BodyOf(target).paramLists[0].params
         let methodName = GetObjCDeclName(target)
@@ -95,21 +86,18 @@ public class NameGenerator {
         return WRAPPER_PREFIX + name
     }
 
-    // Mirrors NameGenerator::GeneratePropGetterWrapperName, NameGenerator.cpp:131-140.
     public func GeneratePropGetterWrapperName(target: PropDecl): String {
         let outerDeclName = GetObjCFullDeclName(target.outerDecl.getOrThrow())
         let name = (outerDeclName + "." + GetObjCDeclName(target)).replace(".", "_").replace(":", "_")
         return WRAPPER_PREFIX + name + WRAPPER_GETTER_SUFFIX
     }
 
-    // Mirrors NameGenerator::GetFieldGetterWrapperName, NameGenerator.cpp:154-168.
     public func GetFieldGetterWrapperName(target: VarDecl): String {
         let outerDeclName = GetObjCFullDeclName(target.outerDecl.getOrThrow())
         let name = (outerDeclName + "." + GetObjCDeclName(target)).replace(".", "_").replace(":", "_")
         return WRAPPER_PREFIX + name + WRAPPER_GETTER_SUFFIX
     }
 
-    // Mirrors NameGenerator::GetFieldSetterWrapperName, NameGenerator.cpp:170-180.
     public func GetFieldSetterWrapperName(target: VarDecl): String {
         let outerDeclName = GetObjCFullDeclName(target.outerDecl.getOrThrow())
         let name = (outerDeclName + "." + GetObjCDeclName(target)).replace(".", "_").replace(":", "_")
@@ -133,7 +121,7 @@ public class NameGenerator {
 
                 let expr = annotation.args[0].expr.getOrThrow()
                 CJC_ASSERT(expr.astKind == ASTKind.LIT_CONST_EXPR)
-                let literal = (expr as LitConstExpr).getOrThrow()
+                let literal = (expr as LitConstExpr) ?? throw NoneValueException("Expected LitConstExpr")
                 return Some(literal.stringValue)
             }
         }
@@ -147,18 +135,12 @@ public class NameGenerator {
         }
 
         if (let Some(funcDecl) <- (target as FuncDecl)) {
-            if (let None <- funcDecl.funcBody) {
-                if (TyOf(target).HasGeneric() && !target.identifierForLsp.isEmpty()) {
-                    var actualEnumName = target.identifier.Val().replace("$", "")
-                    if (let Some(pos) <- actualEnumName.indexOf(target.identifierForLsp)) {
-                        actualEnumName = actualEnumName[0..pos] + "_" + actualEnumName[pos..]
-                    }
-                    return actualEnumName
-                }
-                return target.identifier.Val()
+            let paramSize = if (let Some(body) <- funcDecl.funcBody && !body.paramLists.isEmpty()) {
+                body.paramLists[0].params.size
+            } else {
+                0
             }
-            let funcBody = BodyOf(funcDecl)
-            if (funcBody.paramLists.isEmpty() || funcBody.paramLists[0].params.isEmpty()) {
+            if (paramSize == 0) {
                 if (TyOf(target).HasGeneric() && !target.identifierForLsp.isEmpty()) {
                     var actualEnumName = target.identifier.Val().replace("$", "")
                     if (let Some(pos) <- actualEnumName.indexOf(target.identifierForLsp)) {
@@ -169,7 +151,6 @@ public class NameGenerator {
                 return target.identifier.Val()
             }
 
-            let paramSize = funcBody.paramLists[0].params.size
             if (paramSize == 1) {
                 return target.identifier.Val() + ":"
             }
@@ -238,8 +219,8 @@ public class NameGenerator {
         if ((actualArgumentSize == 0 && result.size == 1) || actualArgumentSize == result.size) {
             return result
         }
-        while (actualArgumentSize < result.size) {
-            result.remove(at: result.size - 1)
+        for (index in (result.size - 1)..=actualArgumentSize : -1) {
+            result.remove(at: index)
         }
         if (actualArgumentSize > result.size) {
             let namedTail = ArrayList<String>()

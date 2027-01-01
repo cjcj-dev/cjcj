@@ -555,14 +555,12 @@ public class LitConstExpr <: Expr {
         }
         if (kind == LitConstKind.INTEGER) {
             var suffixStart = stringValue.size
-            var idx: Int64 = 0
-            while (idx < stringValue.size) {
+            for (idx in 0..stringValue.size) {
                 let c = stringValue[idx]
                 if (c == b'i' || c == b'u') {
                     suffixStart = idx
                     break
                 }
-                idx++
             }
             let suffix = stringValue[suffixStart..]
             if (suffix.isEmpty()) {
@@ -611,13 +609,11 @@ public class LitConstExpr <: Expr {
                 return TypeKind.TYPE_IDEAL_FLOAT
             }
             var suffixStart = stringValue.size
-            var idx: Int64 = 0
-            while (idx < stringValue.size) {
+            for (idx in 0..stringValue.size) {
                 if (stringValue[idx] == b'f') {
                     suffixStart = idx
                     break
                 }
-                idx++
             }
             let suffix = stringValue[suffixStart..]
             if (suffix.isEmpty()) {

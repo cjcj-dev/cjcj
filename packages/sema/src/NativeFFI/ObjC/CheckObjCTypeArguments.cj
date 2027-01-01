@@ -5,7 +5,6 @@ import cjcj::basic.DiagKindRefactor
 import cjcj::sema.NativeFFI.TyOf
 import cjcj::sema.GetSyntaxTypeArguments
 
-// Upstream 1e741869, CheckObjCPointerTypeArguments.cpp.
 private func ReportObjCPointerIncompatibleTypeUsage(ctx: InteropContext, typeUsage: Type): Unit {
     var errorRef: Node = typeUsage
     if ((let Some(typeArgs) <- GetSyntaxTypeArguments(typeUsage)) && !typeArgs.isEmpty()) {
@@ -83,7 +82,6 @@ public class CheckObjCPointerTypeArguments <: Handler<InteropContext> {
     }
 }
 
-// Upstream 1e741869, CheckObjCFuncTypeArguments.cpp:24.
 private func FindIncompatibleTypeNode(_: InteropContext, tyArg: Type): Type {
     var errorRef: Type = tyArg
     if (let Some(fTy) <- (tyArg as FuncType)) {
@@ -100,7 +98,6 @@ private func FindIncompatibleTypeNode(_: InteropContext, tyArg: Type): Type {
     return errorRef
 }
 
-// Upstream 1e741869, CheckObjCFuncTypeArguments.cpp.
 private func ReportObjCFuncIncompatibleTypeUsage(ctx: InteropContext, typeUsage: Type): Unit {
     var errorRef: Node = typeUsage
     if ((let Some(typeArgs) <- GetSyntaxTypeArguments(typeUsage)) && !typeArgs.isEmpty()) {

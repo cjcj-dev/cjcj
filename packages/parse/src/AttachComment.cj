@@ -91,7 +91,6 @@ private class CNodeWalker {
     }
 
     private func VisitEnumCtors(e: EnumDecl): Unit {
-        var ctorIdx: Int64 = 0
         var bitOrIdx: Int64 = 0
         if (e.hasEllipsis) {
             if (e.bitOrPosVector.size > e.constructors.size) {
@@ -104,13 +103,12 @@ private class CNodeWalker {
                 bitOrIdx++
             }
         }
-        while (ctorIdx < e.constructors.size) {
-            VisitChild(e.constructors[ctorIdx])
+        for (ctor in e.constructors) {
+            VisitChild(ctor)
             if (bitOrIdx < e.bitOrPosVector.size) {
                 VisitToken(e.bitOrPosVector[bitOrIdx])
                 bitOrIdx++
             }
-            ctorIdx++
         }
         if (e.hasEllipsis) {
             VisitToken(e.ellipsisPos)
@@ -342,26 +340,22 @@ private class CNodeWalker {
                 }
             case ASTKind.LET_PATTERN_DESTRUCTOR =>
                 if (let Some(e) <- (node as LetPatternDestructor)) {
-                    var idx: Int64 = 0
-                    while (idx < e.patterns.size) {
+                    for (idx in 0..e.patterns.size) {
                         VisitChild(e.patterns[idx])
                         if (idx < e.orPos.size) {
                             VisitToken(e.orPos[idx])
                         }
-                        idx++
                     }
                     VisitToken(e.backarrowPos)
                     VisitChild(e.initializer)
                 }
             case ASTKind.MATCH_CASE =>
                 if (let Some(mc) <- (node as MatchCase)) {
-                    var idx: Int64 = 0
-                    while (idx < mc.patterns.size) {
+                    for (idx in 0..mc.patterns.size) {
                         VisitChild(mc.patterns[idx])
                         if (idx < mc.bitOrPosVector.size) {
                             VisitToken(mc.bitOrPosVector[idx])
                         }
-                        idx++
                     }
                     VisitToken(mc.wherePos)
                     VisitChild(mc.patternGuard)
@@ -392,18 +386,15 @@ private class CNodeWalker {
                 if (let Some(te) <- (node as TryExpr)) {
                     VisitToken(te.tryPos)
                     VisitToken(te.lParen)
-                    var idx: Int64 = 0
-                    while (idx < te.resourceSpec.size) {
+                    for (idx in 0..te.resourceSpec.size) {
                         VisitChild(te.resourceSpec[idx])
                         if (idx < te.resourceSpecCommaPos.size) {
                             VisitToken(te.resourceSpecCommaPos[idx])
                         }
-                        idx++
                     }
                     VisitToken(te.rParen)
                     VisitChild(te.tryBlock)
-                    idx = 0
-                    while (idx < te.catchPosVector.size) {
+                    for (idx in 0..te.catchPosVector.size) {
                         VisitToken(te.catchPosVector[idx])
                         if (idx < te.catchLParenPosVector.size) {
                             VisitToken(te.catchLParenPosVector[idx])
@@ -417,7 +408,6 @@ private class CNodeWalker {
                         if (idx < te.catchBlocks.size) {
                             VisitChild(te.catchBlocks[idx])
                         }
-                        idx++
                     }
                     VisitToken(te.finallyPos)
                     VisitChild(te.finallyBlock)
@@ -524,13 +514,11 @@ private class CNodeWalker {
                 if (let Some(e) <- (node as SubscriptExpr)) {
                     VisitChild(e.baseExpr)
                     VisitToken(e.leftParenPos)
-                    var idx: Int64 = 0
-                    while (idx < e.indexExprs.size) {
+                    for (idx in 0..e.indexExprs.size) {
                         VisitChild(e.indexExprs[idx])
                         if (idx < e.commaPos.size) {
                             VisitToken(e.commaPos[idx])
                         }
-                        idx++
                     }
                     VisitToken(e.rightParenPos)
                 }
@@ -607,13 +595,11 @@ private class CNodeWalker {
             case ASTKind.ARRAY_LIT =>
                 if (let Some(e) <- (node as ArrayLit)) {
                     VisitToken(e.leftSquarePos)
-                    var idx: Int64 = 0
-                    while (idx < e.children.size) {
+                    for (idx in 0..e.children.size) {
                         VisitChild(e.children[idx])
                         if (idx < e.commaPosVector.size) {
                             VisitToken(e.commaPosVector[idx])
                         }
-                        idx++
                     }
                     VisitToken(e.rightSquarePos)
                 }
@@ -621,13 +607,11 @@ private class CNodeWalker {
                 if (let Some(e) <- (node as ArrayExpr)) {
                     VisitChild(e.typeNode)
                     VisitToken(e.leftParenPos)
-                    var idx: Int64 = 0
-                    while (idx < e.args.size) {
+                    for (idx in 0..e.args.size) {
                         VisitChild(e.args[idx])
                         if (idx < e.commaPosVector.size) {
                             VisitToken(e.commaPosVector[idx])
                         }
-                        idx++
                     }
                     VisitToken(e.rightParenPos)
                 }
@@ -639,13 +623,11 @@ private class CNodeWalker {
             case ASTKind.TUPLE_LIT =>
                 if (let Some(e) <- (node as TupleLit)) {
                     VisitToken(e.leftParenPos)
-                    var idx: Int64 = 0
-                    while (idx < e.children.size) {
+                    for (idx in 0..e.children.size) {
                         VisitChild(e.children[idx])
                         if (idx < e.commaPosVector.size) {
                             VisitToken(e.commaPosVector[idx])
                         }
-                        idx++
                     }
                     VisitToken(e.rightParenPos)
                 }
@@ -719,13 +701,11 @@ private class CNodeWalker {
             case ASTKind.TUPLE_PATTERN =>
                 if (let Some(p) <- (node as TuplePattern)) {
                     VisitToken(p.leftBracePos)
-                    var idx: Int64 = 0
-                    while (idx < p.patterns.size) {
+                    for (idx in 0..p.patterns.size) {
                         VisitChild(p.patterns[idx])
                         if (idx < p.commaPosVector.size) {
                             VisitToken(p.commaPosVector[idx])
                         }
-                        idx++
                     }
                     VisitToken(p.rightBracePos)
                 }
@@ -739,13 +719,11 @@ private class CNodeWalker {
                 if (let Some(p) <- (node as EnumPattern)) {
                     VisitChild(p.constructor)
                     VisitToken(p.leftParenPos)
-                    var idx: Int64 = 0
-                    while (idx < p.patterns.size) {
+                    for (idx in 0..p.patterns.size) {
                         VisitChild(p.patterns[idx])
                         if (idx < p.commaPosVector.size) {
                             VisitToken(p.commaPosVector[idx])
                         }
-                        idx++
                     }
                     VisitToken(p.rightParenPos)
                 }
@@ -757,13 +735,11 @@ private class CNodeWalker {
                 if (let Some(p) <- (node as ExceptTypePattern)) {
                     VisitChild(p.pattern)
                     VisitToken(p.colonPos)
-                    var idx: Int64 = 0
-                    while (idx < p.types.size) {
+                    for (idx in 0..p.types.size) {
                         VisitChild(p.types[idx])
                         if (idx < p.bitOrPosVector.size) {
                             VisitToken(p.bitOrPosVector[idx])
                         }
-                        idx++
                     }
                 }
             case ASTKind.COMMAND_TYPE_PATTERN =>
@@ -771,13 +747,11 @@ private class CNodeWalker {
                     VisitChild(p.pattern)
                     VisitToken(p.patternPos)
                     VisitToken(p.colonPos)
-                    var idx: Int64 = 0
-                    while (idx < p.types.size) {
+                    for (idx in 0..p.types.size) {
                         VisitChild(p.types[idx])
                         if (idx < p.bitOrPosVector.size) {
                             VisitToken(p.bitOrPosVector[idx])
                         }
-                        idx++
                     }
                 }
             case ASTKind.REF_TYPE =>
@@ -841,13 +815,11 @@ private class CNodeWalker {
             case ASTKind.TUPLE_TYPE =>
                 if (let Some(t) <- (node as TupleType)) {
                     VisitToken(t.leftParenPos)
-                    var idx: Int64 = 0
-                    while (idx < t.fieldTypes.size) {
+                    for (idx in 0..t.fieldTypes.size) {
                         VisitChild(t.fieldTypes[idx])
                         if (idx < t.commaPosVector.size) {
                             VisitToken(t.commaPosVector[idx])
                         }
-                        idx++
                     }
                     VisitToken(t.rightParenPos)
                 }
@@ -882,13 +854,11 @@ private class CNodeWalker {
                     VisitToken(ic.asPos)
                     VisitToken(ic.aliasName.Begin())
                     VisitToken(ic.leftCurlPos)
-                    var idx: Int64 = 0
-                    while (idx < ic.items.size) {
+                    for (idx in 0..ic.items.size) {
                         VisitToken(ic.items[idx].begin)
                         if (idx < ic.commaPoses.size) {
                             VisitToken(ic.commaPoses[idx])
                         }
-                        idx++
                     }
                     VisitToken(ic.rightCurlPos)
                 }
@@ -904,37 +874,31 @@ private class CNodeWalker {
                     VisitChild(ps.modifier)
                     VisitToken(ps.macroPos)
                     VisitToken(ps.packagePos)
-                    var idx: Int64 = 0
-                    while (idx < ps.prefixPoses.size) {
+                    for (idx in 0..ps.prefixPoses.size) {
                         VisitToken(ps.prefixPoses[idx])
                         if (idx < ps.prefixDotPoses.size) {
                             VisitToken(ps.prefixDotPoses[idx])
                         }
-                        idx++
                     }
                     VisitToken(ps.packageName.Begin())
                 }
             case ASTKind.FEATURE_ID =>
                 if (let Some(fid) <- (node as FeatureId)) {
-                    var idx: Int64 = 0
-                    while (idx < fid.identifiers.size) {
+                    for (idx in 0..fid.identifiers.size) {
                         VisitToken(fid.identifiers[idx].Begin())
                         if (idx < fid.dotPoses.size) {
                             VisitToken(fid.dotPoses[idx])
                         }
-                        idx++
                     }
                 }
             case ASTKind.FEATURES_SET =>
                 if (let Some(fSet) <- (node as FeaturesSet)) {
                     VisitToken(fSet.lCurlPos)
-                    var idx: Int64 = 0
-                    while (idx < fSet.content.size) {
+                    for (idx in 0..fSet.content.size) {
                         VisitChild(fSet.content[idx])
                         if (idx < fSet.commaPoses.size) {
                             VisitToken(fSet.commaPoses[idx])
                         }
-                        idx++
                     }
                     VisitToken(fSet.rCurlPos)
                 }
@@ -949,13 +913,11 @@ private class CNodeWalker {
                     VisitToken(gc.wherePos)
                     VisitChild(gc.refType)
                     VisitToken(gc.operatorPos)
-                    var idx: Int64 = 0
-                    while (idx < gc.upperBounds.size) {
+                    for (idx in 0..gc.upperBounds.size) {
                         VisitChild(gc.upperBounds[idx])
                         if (idx < gc.bitAndPos.size) {
                             VisitToken(gc.bitAndPos[idx])
                         }
-                        idx++
                     }
                 }
             case ASTKind.FUNC_PARAM =>
@@ -1022,13 +984,11 @@ private class CNodeWalker {
                     VisitToken(a.begin)
                     VisitIdentifier(a.identifier)
                     VisitToken(a.lsquarePos)
-                    var idx: Int64 = 0
-                    while (idx < a.attrs.size) {
+                    for (idx in 0..a.attrs.size) {
                         VisitToken(a.attrs[idx].Begin())
                         if (idx < a.attrCommas.size) {
                             VisitToken(a.attrCommas[idx])
                         }
-                        idx++
                     }
                     VisitChild(a.condExpr)
                     VisitToken(a.rsquarePos)
@@ -1237,8 +1197,7 @@ private func WhetherExistNextNodeBeforeOuterNodeEnd(
     if (!nodeStack.isEmpty()) {
         searchEnd = End(nodes[nodeStack[nodeStack.size - 1]])
     }
-    var nodeIdx = offsetIdx + 1
-    while (nodeIdx < nodes.size) {
+    for (nodeIdx in (offsetIdx + 1)..nodes.size) {
         if (Begin(nodes[nodeIdx]) > searchEnd) {
             break
         }
@@ -1246,7 +1205,6 @@ private func WhetherExistNextNodeBeforeOuterNodeEnd(
             findFlag = true
             break
         }
-        nodeIdx++
     }
     return (findFlag, searchEnd)
 }
@@ -1306,25 +1264,19 @@ private func AttachCommentToOuterNode(
         outerNode = nodes[nodeStack[nodeStack.size - 1]].node.getOrThrow()
         nodeStack.remove(at: nodeStack.size - 1)
     }
-    var curCgIdx = cgIdx
-    while (curCgIdx < cgInfo.cgs.size) {
+    for (curCgIdx in cgIdx..cgInfo.cgs.size) {
         CJC_ASSERT(cgInfo.cgPreInfo.contains(curCgIdx))
         let preInfoIdx = cgInfo.cgPreInfo.get(curCgIdx).getOrThrow()
         if (End(CNode(outerNode)) <= cgInfo.tkStream[preInfoIdx].Begin()) {
             return curCgIdx
         }
-        CJC_ASSERT(curCgIdx < cgInfo.cgs.size)
         if (!IsTrailCommentsInRuleOne(
             cgInfo.cgs[curCgIdx], curCgIdx, outerNode, cgInfo.cgFollowInfo, cgInfo.tkStream)) {
-            break
+            return curCgIdx
         }
         AddTrailingComment(outerNode, cgInfo.cgs[curCgIdx])
-        curCgIdx++
     }
-    if (curCgIdx >= cgInfo.cgs.size) {
-        return curCgIdx
-    }
-    return curCgIdx
+    return cgInfo.cgs.size
 }
 
 private func AttachCommentToNode(
@@ -1408,11 +1360,9 @@ private func CollectCommentGroups(tokens: TokenWindow): CommentGroupsLocInfo {
     var previousLine: Int64 = 1
     var needUpdateFollowInfo = false
     var preTkIdxIgnTrivialStuff: Option<Int64> = None
-    var idx: Int64 = 0
-    while (idx < cgInfo.tkStream.size) {
+    for (idx in 0..cgInfo.tkStream.size) {
         let tk = cgInfo.tkStream[idx]
         if (tk.kind == TokenKind.NL || tk.commentForMacroDebug) {
-            idx++
             continue
         }
         if (tk.kind != TokenKind.COMMENT) {
@@ -1426,7 +1376,6 @@ private func CollectCommentGroups(tokens: TokenWindow): CommentGroupsLocInfo {
                 cgInfo.cgFollowInfo[cgInfo.cgs.size - 1] = idx
                 needUpdateFollowInfo = false
             }
-            idx++
             continue
         }
         if (UpdateCommentGroups(tk.materialize(), previousKind, previousLine, preTkIdxIgnTrivialStuff, cgInfo.cgs, cgInfo.cgPreInfo)) {
@@ -1434,7 +1383,6 @@ private func CollectCommentGroups(tokens: TokenWindow): CommentGroupsLocInfo {
         }
         previousKind = tk.kind
         previousLine = tk.Begin().line
-        idx++
     }
     return cgInfo
 }
@@ -1445,23 +1393,18 @@ private func AttachCommentToSortedNodes(nodes: ArrayList<CNode>, cgInfo: Comment
     }
     let nodeStack = ArrayList<Int64>()
     var currentCgIdx = cgIdx
-    var idx: Int64 = 0
-    while (idx < nodes.size && currentCgIdx < cgInfo.cgs.size) {
+    for (idx in 0..nodes.size) {
+        if (currentCgIdx >= cgInfo.cgs.size) { break }
         currentCgIdx = AttachCommentToNode(nodes, idx, cgInfo, currentCgIdx, nodeStack)
-        idx++
     }
 }
 
 private func CollectFileCG(nodes: ArrayList<CNode>, cgInfo: CommentGroupsLocInfo, node: File): Int64 {
     var begin: Int64 = 0
-    while (begin < cgInfo.cgs.size) {
-        if (nodes.isEmpty() || cgInfo.cgs[begin].cms[cgInfo.cgs[begin].cms.size - 1].info.End().line + 1 <
-            Begin(nodes[0]).line) {
-            AddLeadingComment(node, cgInfo.cgs[begin])
-            begin++
-        } else {
-            break
-        }
+    for (group in cgInfo.cgs) {
+        if (!nodes.isEmpty() && group.cms[group.cms.size - 1].info.End().line + 1 >= Begin(nodes[0]).line) { break }
+        AddLeadingComment(node, group)
+        begin++
     }
     if (cgInfo.cgs.isEmpty()) {
         return 0

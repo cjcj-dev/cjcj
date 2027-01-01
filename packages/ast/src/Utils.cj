@@ -74,14 +74,12 @@ public func SortModifierByPos(modifiers: ArrayList<Modifier>): ArrayList<Modifie
     let out = ArrayList<Modifier>()
     for (modifier in modifiers) {
         var inserted = false
-        var idx: Int64 = 0
-        while (idx < out.size) {
+        for (idx in 0..out.size) {
             if (modifier.begin < out[idx].begin) {
                 out.add(modifier, at: idx)
                 inserted = true
                 break
             }
-            idx++
         }
         if (!inserted) {
             out.add(modifier)
@@ -806,22 +804,19 @@ public func GetVarsInitializationOrderWithPositions(parentDecl: Decl): ArrayList
             CJC_ASSERT(specificIdx < specificDecls.size)
             let candidate = specificDecls[specificIdx]
             let candidateDecl = candidate.decl.getOrThrow()
-            var depIdx: Int64 = 0
-            while (depIdx < specificDeps.size) {
+            for (depIdx in 0..specificDeps.size) {
                 if (specificDeps[depIdx] == candidateDecl) {
                     specificDeps.remove(at: depIdx)
                     break
                 }
-                depIdx++
             }
             resultDecls.add(candidate)
             specificIdx++
         }
         resultDecls.add(common)
     }
-    while (specificIdx < specificDecls.size) {
-        resultDecls.add(specificDecls[specificIdx])
-        specificIdx++
+    for (idx in specificIdx..specificDecls.size) {
+        resultDecls.add(specificDecls[idx])
     }
     return resultDecls
 }

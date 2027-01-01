@@ -339,7 +339,6 @@ extend Parser {
         let body = FuncBody()
         body.begin = lastView.Begin()
         try (cs = ChainScope(this, body)) {
-            // C++: Parse/ParseDecl.cpp:2304-2307 ParserImpl::ParseFuncBody.
             if (!ScopeKindEquals(scopeKind, ScopeKind.MAIN_BODY) && Skip(TokenKind.LT)) {
                 body.generic = ParseGeneric()
             }
@@ -352,7 +351,6 @@ extend Parser {
             }
             if (Skip(TokenKind.COLON)) {
                 body.colonPos = lastView.Begin()
-                // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:2327-2341
                 if (ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) && Seeing(TokenKind.THISTYPE)) {
                     enableThis = true
                 }
@@ -382,7 +380,6 @@ extend Parser {
         return body
     }
 
-    // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:2368-2379
     func ParseFuncGenericConstraints(fb: FuncBody): Unit {
         if (Skip(TokenKind.WHERE)) {
             if (let Some(generic) <- fb.generic) {

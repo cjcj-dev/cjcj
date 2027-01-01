@@ -168,7 +168,6 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.TRIMPATH) {
         let normalized = NormalizeRawPath(arg.value)
         if (!normalized.isEmpty()) {
-            // C++: src/Option/OptionAction.cpp:711-720
             // Windows keeps a trailing backslash; other hosts keep a trailing slash.
             opts.removedPathPrefix.add(appendTrimPathSeparator(normalized))
         }
@@ -635,8 +634,7 @@ private func isSupportedRuntimeConfig(name: String): Bool {
 }
 
 private func isValidRuntimeConfigValue(name: String, value: String): Bool {
-    // HotSpot arguments.cpp:1669 / jvmFlagConstraintsGC.cpp:292: the VM
-    // owns memory parsing and the soft <= max constraint. Preserve this text
+    // The VM owns memory parsing and the soft <= max constraint. Preserve this text
     // through codegen and let runtime reject invalid values at initialization.
     if (name == "cjSoftMaxHeapSize") { return true }
     if (name == "cjHeapSize" || name == "cjRegionSize" || name == "cjGCThreshold" ||
@@ -767,15 +765,13 @@ private func isEscaped(input: String, index: Int64): Bool {
 
 private func findTomlComment(line: String): Int64 {
     var insideString = false
-    var idx: Int64 = 0
-    while (idx < line.size) {
+    for (idx in 0..line.size) {
         if (!insideString && line[idx] == b'#') {
             return idx
         }
         if (line[idx] == b'"' && (idx == 0 || !isEscaped(line, idx - 1))) {
             insideString = !insideString
         }
-        idx++
     }
     return -1
 }

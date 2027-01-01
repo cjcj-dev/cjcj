@@ -20,7 +20,7 @@ public enum CjoVersionCompat {
     | MINOR_TOO_NEW
 }
 
-// ASTLoader.cpp:57-66: major must match; only older/equal minor is accepted.
+// Major must match; only older/equal minor is accepted.
 // Patch deliberately does not participate in the compatibility decision.
 public func CheckCjoVersionCompat(cjoMajor: UInt8, cjoMinor: UInt8): CjoVersionCompat {
     if (cjoMajor != CJO_MAJOR_VERSION) {
@@ -52,7 +52,6 @@ public enum CjoVersionOrder <: Equatable<CjoVersionOrder> {
     public operator func !=(other: CjoVersionOrder): Bool { !(this == other) }
 }
 
-// ASTLoader.cpp:76-115, same major/minor ordering and predicate decomposition.
 public func CompareCjoVersion(lhsMajor: UInt8, lhsMinor: UInt8,
     rhsMajor: UInt8, rhsMinor: UInt8): CjoVersionOrder {
     if (lhsMajor != rhsMajor) { return CjoVersionOrder.DIFFERENT_MAJOR }

@@ -15,7 +15,6 @@ foreign {
 }
 
 // These handlers share the manager's package to avoid utils -> option -> utils.
-// C++ fc3fb2b4 src/Utils/SignalUnix.cpp:76-92; SignalWin.cpp:19-29,62-75.
 // On Windows, the unhandled-exception filter is installed in pure C
 // (runtime_shim/cjc_runtime_config.c) so fatal faults never allocate on the
 // managed heap or return a negative NTSTATUS to SEH.

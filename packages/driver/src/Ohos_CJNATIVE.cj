@@ -111,8 +111,7 @@ public class Ohos_CJNATIVE <: Linux_CJNATIVE {
         tool.AppendArg("-lclang_rt.builtins")
         tool.AppendArg("-lunwind")
         // The OHOS toolchain ships only the static libunwind.a, so -lunwind always pulls the unwinder into the
-        // output; hide those symbols so they do not interpose on other libraries' _Unwind_* calls
-        // (upstream Ohos_CJNATIVE.cpp, cangjie_compiler !2354).
+        // output; hide those symbols so they do not interpose on other libraries' _Unwind_* calls.
         tool.AppendArg("--exclude-libs=libunwind.a")
     }
 

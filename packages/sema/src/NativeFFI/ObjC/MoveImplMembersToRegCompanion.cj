@@ -6,7 +6,6 @@ import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{CreateZeroValue, TyOf, WithinFile}
 import cjcj::utils.CJC_ASSERT_WITH_MSG
 
-// Upstream a51ced71, AfterTypeCheck/Interop/MoveImplMembersToRegCompanion.cpp:38-62.
 private class ProxiedMembers {
     private let proxies = ArrayList<Decl>()
     private let byOrigin = HashMap<Decl, Decl>()
@@ -44,7 +43,6 @@ private func OpenUpForRegCompanions(moved: Decl): Unit {
     moved.EnableAttr(Attribute.PROTECTED)
 }
 
-// Upstream a51ced71, MoveImplMembersToRegCompanion.cpp:82-123.
 private func RewireMovedField(vd: VarDecl, target: MoveTarget, ctx: InteropContext,
     proxied: ProxiedMembers): Bool {
     if (IsObjCImplRegistryCompanionField(vd)) {
@@ -69,7 +67,6 @@ private func RewireMovedField(vd: VarDecl, target: MoveTarget, ctx: InteropConte
     return true
 }
 
-// Upstream a51ced71, MoveImplMembersToRegCompanion.cpp:125-152.
 private func RewireMovedFunc(fd: FuncDecl, target: MoveTarget, ctx: InteropContext,
     proxied: ProxiedMembers): Bool {
     if (fd.IsFinalizer()) {
@@ -77,7 +74,7 @@ private func RewireMovedFunc(fd: FuncDecl, target: MoveTarget, ctx: InteropConte
     }
     CJC_ASSERT_WITH_MSG(!IsStaticInitializer(fd), "@ObjCImpl static initializer is rejected by the parser")
     if (fd.TestAttr(Attribute.STATIC)) {
-        let proxy = (ASTCloner.Clone(fd) as FuncDecl).getOrThrow()
+        let proxy = (ASTCloner.Clone(fd) as FuncDecl) ?? throw NoneValueException("Expected FuncDecl")
         ctx.astInserter.BindTo(target.impl, proxy)
         ctx.astTransformer.TransformToObjCImplStaticProxyFunc(proxy, fd, target.regCompanion)
         OpenUpForRegCompanions(fd)
@@ -115,7 +112,8 @@ private func IsNamedOnAnotherInstance(node: Node): Bool {
         if (ref.isThis || ref.isSuper) {
             return false
         }
-        return ref.ref.target.isNone() || !(ref.ref.target.getOrThrow() is ClassDecl)
+        let target = ref.ref.target ?? return true
+        return !(target is ClassDecl)
     }
     return true
 }
@@ -123,10 +121,9 @@ private func IsNamedOnAnotherInstance(node: Node): Bool {
 private func RequalifyToRegCompanion(ctx: InteropContext, node: Node): Unit {
     if (let Some(ma) <- (node as MemberAccess)) {
         if (let Some(base) <- (ma.baseExpr.getOrThrow() as RefExpr)) {
-            if (base.isThis || base.isSuper || base.ref.target.isNone()) {
-                return
-            }
-            if (let Some(named) <- ctx.implToRegCompanion.get(base.ref.target.getOrThrow())) {
+            if (base.isThis || base.isSuper) { return }
+            let target = base.ref.target ?? return ()
+            if (let Some(named) <- ctx.implToRegCompanion.get(target)) {
                 ma.baseExpr = Some(WithinFile<RefExpr>(CreateRefExpr(named), node.curFile))
             }
         }
@@ -169,33 +166,28 @@ private func FindImportedMovedMember(ctx: InteropContext, impl: ClassDecl, proxy
 }
 
 private func RetargetCallee(call: CallExpr, callee: FuncDecl): Unit {
-    if (let Some(ref) <- (call.baseFunc.getOrThrow() as RefExpr)) {
-        ref.ref.target = Some(callee)
-    } else {
-        let access = (call.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
-        access.target = Some(callee)
+    match (call.baseFunc.getOrThrow()) {
+        case ref: RefExpr => ref.ref.target = Some(callee)
+        case access: MemberAccess => access.target = Some(callee)
+        case _ => throw NoneValueException("Expected a reference or member access")
     }
     call.resolvedFunction = Some(callee)
 }
 
-// Upstream a51ced71, MoveImplMembersToRegCompanion.cpp:302-344.
 private func ResolveToImportedMovedMember(ctx: InteropContext, call: CallExpr): Unit {
-    let proxy = GetCalleeNamedOnSelf(call)
-    if (proxy.isNone() || !IsObjCImplMovedMemberProxy(proxy.getOrThrow())) {
-        return
-    }
-    let impl = GetOwnerClass(proxy.getOrThrow())
-    if (impl.isNone() || impl.getOrThrow().fullPackageName == ctx.pkg.fullPackageName) {
-        return
-    }
-    let moved = FindImportedMovedMember(ctx, impl.getOrThrow(), proxy.getOrThrow()) ?? return ()
+    let proxy = GetCalleeNamedOnSelf(call) ?? return ()
+    if (!IsObjCImplMovedMemberProxy(proxy)) { return }
+    let impl = GetOwnerClass(proxy) ?? return ()
+    if (impl.fullPackageName == ctx.pkg.fullPackageName) { return }
+    let moved = FindImportedMovedMember(ctx, impl, proxy) ?? return ()
     if (let Some(fd) <- (moved as FuncDecl)) {
         RetargetCallee(call, fd)
         return
     }
-    let field = WithinFile<RefExpr>(CreateRefExpr((moved as VarDecl).getOrThrow()), call.curFile)
-    var access: Expr = field
-    if ((proxy.getOrThrow() as FuncDecl).getOrThrow().isSetter) {
+    let field = (moved as VarDecl) ?? throw NoneValueException("Expected a moved field")
+    let accessor = (proxy as FuncDecl) ?? throw NoneValueException("Expected a field accessor")
+    var access: Expr = WithinFile<RefExpr>(CreateRefExpr(field), call.curFile)
+    if (accessor.isSetter) {
         CJC_ASSERT_WITH_MSG(!call.args.isEmpty(), "expected the value a property setter is called with")
         access = CreateAssignExpr(access, call.args[0].expr.getOrThrow(),
             Some(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)))
@@ -219,9 +211,9 @@ private func RewriteAsDirectFieldAccess(node: Node, userField: VarDecl, proxy: D
         ref.desugarExpr = Some(fieldAccess)
         return true
     }
-    let ma = (node as MemberAccess).getOrThrow()
+    let ma = (node as MemberAccess) ?? throw NoneValueException("Expected member access")
     let baseRef = ma.baseExpr.getOrThrow() as RefExpr
-    if (isStatic || (baseRef.isSome() && baseRef.getOrThrow().isThis)) {
+    if (isStatic || (baseRef?.isThis ?? false)) {
         fieldAccess.sourceExpr = Some(ma)
         ma.desugarExpr = Some(fieldAccess)
         return true
@@ -229,7 +221,6 @@ private func RewriteAsDirectFieldAccess(node: Node, userField: VarDecl, proxy: D
     return false
 }
 
-// Upstream a51ced71, MoveImplMembersToRegCompanion.cpp:395-469.
 private func RewriteObjCImplMembersAccess(ctx: InteropContext, proxied: ProxiedMembers): Unit {
     let region = Box<Region>(Region.ELSEWHERE)
     let hasPropsResolved = Box<Bool>(false)
@@ -249,33 +240,26 @@ private func RewriteObjCImplMembersAccess(ctx: InteropContext, proxied: ProxiedM
                 }
             }
         }
-        var target: Option<Decl> = None
-        if (let Some(ref) <- (node as RefExpr)) {
-            target = ref.ref.target
-        } else if (let Some(ma) <- (node as MemberAccess)) {
-            target = ma.target
+        let target = match (node) {
+            case ref: RefExpr => ref.ref.target ?? return VisitAction.WALK_CHILDREN
+            case ma: MemberAccess => ma.target ?? return VisitAction.WALK_CHILDREN
+            case _ => return VisitAction.WALK_CHILDREN
         }
-        if (target.isNone()) {
-            return VisitAction.WALK_CHILDREN
-        }
-        let proxy = proxied.Find(target.getOrThrow())
-        if (proxy.isNone()) {
-            return VisitAction.WALK_CHILDREN
-        }
+        let proxy = proxied.Find(target) ?? return VisitAction.WALK_CHILDREN
         if (region.value == Region.REG_COMPANION && !IsNamedOnAnotherInstance(node)) {
             RequalifyToRegCompanion(ctx, node)
             return VisitAction.WALK_CHILDREN
         }
-        if (region.value == Region.IMPL && target.getOrThrow() is VarDecl &&
-            RewriteAsDirectFieldAccess(node, (target.getOrThrow() as VarDecl).getOrThrow(), proxy.getOrThrow())) {
+        if (region.value == Region.IMPL && let Some(field) <- (target as VarDecl) &&
+            RewriteAsDirectFieldAccess(node, field, proxy)) {
             return VisitAction.SKIP_CHILDREN
         }
         if (let Some(ref) <- (node as RefExpr)) {
-            ref.ref.target = proxy
+            ref.ref.target = Some(proxy)
         } else if (let Some(ma) <- (node as MemberAccess)) {
-            ma.target = proxy
+            ma.target = Some(proxy)
         }
-        hasPropsResolved.value = hasPropsResolved.value || target.getOrThrow() is VarDecl
+        hasPropsResolved.value = hasPropsResolved.value || target is VarDecl
         return VisitAction.WALK_CHILDREN
     }, visitPost: {node: Node =>
         if (node is ClassDecl) {
@@ -289,7 +273,6 @@ private func RewriteObjCImplMembersAccess(ctx: InteropContext, proxied: ProxiedM
     }
 }
 
-// Upstream a51ced71, MoveImplMembersToRegCompanion.cpp:473-521.
 public class MoveImplMembersToRegCompanion <: Handler<InteropContext> {
     public func HandleImpl(ctx: InteropContext): Unit {
         let proxied = ProxiedMembers()
@@ -320,7 +303,9 @@ public class MoveImplMembersToRegCompanion <: Handler<InteropContext> {
         }
         RewriteObjCImplMembersAccess(ctx, proxied)
         for (proxy in proxied.InDeclarationOrder()) {
-            ctx.astInserter.InsertInto((proxy.outerDecl.getOrThrow() as ClassDecl).getOrThrow(), proxy)
+            let owner = proxy.outerDecl.flatMap({ decl => decl as ClassDecl }) ??
+                throw NoneValueException("Expected a proxy owner class")
+            ctx.astInserter.InsertInto(owner, proxy)
         }
     }
 }

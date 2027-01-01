@@ -5,13 +5,12 @@ import cjcj::basic.DiagKindRefactor
 import cjcj::sema.NativeFFI.TyOf
 import cjcj::sema.NativeFFI.GetForeignNameAnnotation
 
-// C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckForeignName.cpp:22-37.
 private func MustHaveForeignName(member: Decl): Bool {
     if (!member.IsFunc()) {
         return false
     }
 
-    let fd = (member as FuncDecl).getOrThrow()
+    let fd = (member as FuncDecl) ?? return false
     let funcBody = fd.funcBody ?? return false
     if (funcBody.paramLists.isEmpty() || funcBody.paramLists[0].params.isEmpty()) {
         return false
@@ -20,13 +19,11 @@ private func MustHaveForeignName(member: Decl): Bool {
     return funcBody.paramLists[0].params.size > 1
 }
 
-// C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckForeignName.cpp:39-42.
 private func HasForeignName(member: Decl): Bool {
     return GetForeignNameAnnotation(member).isSome()
 }
 
 public class CheckForeignName <: Handler<TypeCheckContext> {
-    // C++ src/Sema/NativeFFI/ObjC/TypeCheck/CheckForeignName.cpp:46-72.
     public func HandleImpl(ctx: TypeCheckContext): Unit {
         let targetKind = if (IsObjCMirror(ctx.target)) { "'@ObjC' foreign" } else { "exported '@ObjC'" }
         for (memberDecl in ctx.target.GetMemberDeclPtrs()) {
