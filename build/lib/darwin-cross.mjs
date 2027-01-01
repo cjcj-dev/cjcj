@@ -141,9 +141,19 @@ export function setIosCrossEnvironment(config, env) {
 }
 
 // Leave the compiler executable unwrapped so the CMake sccache launchers see real clang.
-export function darwinToolchain(config, compilerToolchain) {
+export function darwinToolchain(config) {
   const { cc, cxx, triple, sdk, appleArch, processor } = config;
   const lines = [
+    // CMake's Darwin platform checks sw_vers before enabling rpaths. On a Linux
+    // host that probe fails even though the target and ld64.lld support @rpath.
+    // Re-include this file as CMAKE_USER_MAKE_RULES_OVERRIDE_{C,CXX} after
+    // Platform/Darwin.cmake has set CMAKE_SHARED_LIBRARY_SONAME_C_FLAG.
+    'if(DEFINED CMAKE_SHARED_LIBRARY_SONAME_C_FLAG)',
+    '  if(APPLE AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG)',
+    '    set(CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG "-Wl,-rpath,")',
+    '  endif()',
+    '  return()',
+    'endif()',
     'set(CMAKE_SYSTEM_NAME Darwin)',
     `set(CMAKE_SYSTEM_PROCESSOR ${processor})`,
     `set(CMAKE_OSX_ARCHITECTURES ${appleArch} CACHE STRING "" FORCE)`,
@@ -158,6 +168,12 @@ export function darwinToolchain(config, compilerToolchain) {
     // and headers are still confined to the SDK by the root modes above.
     'set(CMAKE_FIND_FRAMEWORK FIRST)',
     `set(CLANG_TARGET_TRIPLE "${triple}")`,
+    'if(NOT CMAKE_USER_MAKE_RULES_OVERRIDE_C)',
+    '  set(CMAKE_USER_MAKE_RULES_OVERRIDE_C "${CMAKE_CURRENT_LIST_FILE}")',
+    'endif()',
+    'if(NOT CMAKE_USER_MAKE_RULES_OVERRIDE_CXX)',
+    '  set(CMAKE_USER_MAKE_RULES_OVERRIDE_CXX "${CMAKE_CURRENT_LIST_FILE}")',
+    'endif()',
   ];
   for (const name of ['CMAKE_OSX_SYSROOT', 'CMAKE_SYSROOT', 'CMAKE_FIND_ROOT_PATH',
     'CANGJIE_CMAKE_SYSROOT', 'CANGJIE_TARGET_SYSROOT'])
@@ -169,19 +185,11 @@ export function darwinToolchain(config, compilerToolchain) {
     INSTALL_NAME_TOOL: config.installName, STRIP: config.strip, NM: config.nm,
   }))
     lines.push(`set(CMAKE_${name} ${tool} CACHE FILEPATH "" FORCE)`);
-  if (compilerToolchain) {
-    // The compiler's -Werror/-Weffc++ policy and release -s must not
-    // override the separate flags of LLVM, LLDB, libxml2 or llvm_passes.
-    const rpath = path.join(path.dirname(compilerToolchain), 'modules/DarwinRPath.cmake');
-    lines.push('if(CANGJIE_BUILD_CJC)', `  include("${compilerToolchain}")`,
-      '  set(STRIP_FLAG "")', `elseif(EXISTS "${rpath}")`,
-      `  set(CMAKE_USER_MAKE_RULES_OVERRIDE_C "${rpath}")`, 'endif()');
-  }
   for (const kind of ['EXE', 'SHARED', 'MODULE']) {
     const flags = 'CMAKE_' + kind + '_LINKER_FLAGS';
     lines.push(`set(${flags}_INIT "${darwinLinkerFlags(config)}")`);
-    // ExternalProject can pass an explicit (even empty) cache entry, bypassing _INIT. Check each
-    // flag: the compiler's nested LLVM and LLDB projects already pass -fuse-ld=lld, but no compiler-rt.
+    // Child configures can pass an explicit (even empty) cache entry, bypassing _INIT. Check each
+    // flag so -fuse-ld=lld and libclang_rt.osx.a are each added at most once.
     for (const [flag, pattern] of [['-fuse-ld=lld', '-fuse-ld=lld'], [config.compilerRt, 'libclang_rt[.]osx[.]a']])
       lines.push(`if(DEFINED ${flags} AND NOT ${flags} MATCHES "${pattern}")`,
         `  string(APPEND ${flags} " ${flag}")`, 'endif()');

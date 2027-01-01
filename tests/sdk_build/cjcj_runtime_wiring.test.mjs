@@ -221,10 +221,7 @@ test('workflows use the published seed for bootstrap and pure-Cangjie runtime af
   const hostSdk = readWf('release-host-sdk.yml');
   const ci = readWf('ci.yml');
 
-  for (const workflow of [ci, release, hostSdk]) assert.doesNotMatch(workflow, /\bbounds\b/i);
-  assert.deepEqual(prepare.split('\n').filter(line => /\bbounds\b/i.test(line))
-    .map(line => line.match(/--repos (\S+)/)?.[1]),
-    ['compiler,llvm,bounds,flatbuffers', 'compiler,llvm,bounds,flatbuffers']);
+  for (const workflow of [ci, prepare, release, hostSdk]) assert.doesNotMatch(workflow, /\bbounds\b/i);
 
   // Prepare never compiles a Stage-0 runtime; it stages the published seed runtime.
   const prepBuildLine = prepare.split('\n').find((line) => line.includes('node build/build-runtime.mjs'));

@@ -509,13 +509,47 @@ test('a Darwin cross build fails without the macOS compiler-rt, an iOS one does 
 const toolchainConfig = { cc: '/clang', cxx: '/clang++', triple: 'arm64-apple-macos12.0', sdk: '/s/MacOSX.sdk',
   appleArch: 'arm64', processor: 'aarch64', compilerRt: '/s/compiler-rt/libclang_rt.osx.a' };
 
-test('the Darwin toolchain names the macOS compiler-rt only in linker flags', () => {
-  const lines = darwinToolchain(toolchainConfig, '/c/cmake/darwin_aarch64_toolchain.cmake').split('\n')
-    .filter((line) => line.includes('libclang_rt'));
+test('the Darwin toolchain names the macOS compiler-rt only in linker flags and embeds DarwinRPath without repos.compiler', () => {
+  const content = darwinToolchain(toolchainConfig);
+  const lines = content.split('\n').filter((line) => line.includes('libclang_rt'));
   for (const kind of ['EXE', 'SHARED', 'MODULE'])
     assert.ok(lines.includes(`set(CMAKE_${kind}_LINKER_FLAGS_INIT "${darwinLinkerFlags(toolchainConfig)}")`), kind);
   // clang -c -Werror rejects the archive as an unused input; llvm-ar would add it to static libraries.
   for (const line of lines) assert.match(line, /CMAKE_(EXE|SHARED|MODULE)_LINKER_FLAGS/);
+  // Embedded DarwinRPath override: zero reference to external compiler toolchain files.
+  assert.match(content, /set\(CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG "-Wl,-rpath,"\)/);
+  assert.match(content, /CMAKE_USER_MAKE_RULES_OVERRIDE_C/);
+  assert.doesNotMatch(content, /CANGJIE_BUILD_CJC|DarwinRPath\.cmake|darwin_aarch64_toolchain/);
+});
+
+test('the embedded DarwinRPath rule enables @rpath flags on a Linux host in real CMake', {
+  skip: process.platform !== 'linux' || spawnSync('cmake', ['--version']).status !== 0 || !fs.existsSync('/usr/bin/clang'),
+}, (t) => {
+  const dir = fixture(t);
+  const cfg = {
+    ...toolchainConfig,
+    cc: '/usr/bin/clang',
+    cxx: '/usr/bin/clang++',
+    ar: '/usr/bin/ar',
+    ranlib: '/usr/bin/ranlib',
+    linker: '/usr/bin/ld',
+    lipo: '/usr/bin/true',
+    installName: '/usr/bin/true',
+    strip: '/usr/bin/strip',
+    nm: '/usr/bin/nm',
+  };
+  put(dir + '/toolchain.cmake', darwinToolchain(cfg) + 'set(CMAKE_C_COMPILER_WORKS 1)\nset(CMAKE_CXX_COMPILER_WORKS 1)\n');
+  put(dir + '/CMakeLists.txt', `cmake_minimum_required(VERSION 3.20)
+project(rpath_probe LANGUAGES C CXX)
+message(STATUS "C_RPATH=\${CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG}")
+message(STATUS "CXX_RPATH=\${CMAKE_SHARED_LIBRARY_RUNTIME_CXX_FLAG}")
+message(STATUS "EXE_CXX_RPATH=\${CMAKE_EXECUTABLE_RUNTIME_CXX_FLAG}")
+`);
+  const r = spawnSync('cmake', ['-S', dir, '-B', dir + '/build', '-DCMAKE_TOOLCHAIN_FILE=' + dir + '/toolchain.cmake'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /-- C_RPATH=-Wl,-rpath,/);
+  assert.match(r.stdout, /-- CXX_RPATH=-Wl,-rpath,/);
+  assert.match(r.stdout, /-- EXE_CXX_RPATH=-Wl,-rpath,/);
 });
 
 test('CMake adds each Darwin linker flag once whatever a parent project passes', {

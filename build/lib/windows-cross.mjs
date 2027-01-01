@@ -47,7 +47,7 @@ export function windowsCrossPath({ bin }, work, searchPath = '') {
 }
 
 // Leave the compiler executable unwrapped so the CMake sccache launchers see real clang.
-export function windowsCrossToolchain(config, compilerToolchain) {
+export function windowsCrossToolchain(config) {
   const { cc, cxx, sysroot } = config;
   const lines = [
     'set(CMAKE_SYSTEM_NAME Windows)',
@@ -69,10 +69,6 @@ export function windowsCrossToolchain(config, compilerToolchain) {
     OBJCOPY: config.objcopy, RC_COMPILER: config.windres,
   }))
     lines.push(`set(CMAKE_${name} "${tool}" CACHE FILEPATH "" FORCE)`);
-  if (compilerToolchain)
-    // The compiler's -Werror/-Weffc++ policy must not reach LLVM, LLDB, libxml2,
-    // flatbuffers or llvm_passes, which configure through this same file.
-    lines.push('if(CANGJIE_BUILD_CJC)', `  include("${compilerToolchain}")`, 'endif()');
   return lines.join('\n') + '\n';
 }
 

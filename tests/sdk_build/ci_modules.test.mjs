@@ -1456,7 +1456,7 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
     assert.equal(cache.uses, id === 'llvm_cache' || id === 'runtime_cache' ? 'actions/cache/restore@v6.1.0' : 'actions/cache@v6.1.0');
     assert.equal(cache.with.path, dir + '-cache');
     assert.equal(cache.with['restore-keys'], undefined);
-    assert.ok(cache.with.key.startsWith(`${dir}-${id === 'llvm_cache' ? 'v5' : 'v5-seed-0.0.7'}-`), cache.with.key);
+    assert.ok(cache.with.key.startsWith(`${dir}-${id === 'llvm_cache' ? 'v6' : 'v5-seed-0.0.7'}-`), cache.with.key);
     // Surgical keys must NOT hash the monolithic build/pins.json file.
     assert.ok(!cache.with.key.includes('build/pins.json'), `${id} must not hash monolithic build/pins.json`);
     for (const input of [...inputs, 'hashFiles(', 'build/common.mjs']) assert.ok(cache.with.key.includes(input), input);
@@ -1508,7 +1508,8 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   assert.equal(provenanceStep.env.RUNTIME_COMMIT, '${{ steps.refs.outputs.runtime }}');
   assert.match(provenanceStep.run, /"\$RUNTIME_COMMIT" > \.\.\/base\/runtime\.ref/);
   assert.equal(fetchLlvmStep.if, "steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'");
-  assert.match(fetchLlvmStep.run, /--repos compiler,llvm,bounds,flatbuffers/);
+  assert.match(fetchLlvmStep.run, /--repos llvm\b/);
+  assert.doesNotMatch(fetchLlvmStep.run, /\b(compiler|bounds|flatbuffers)\b/);
   assert.match(fetchLlvmStep.run, /git -C \.\.\/sources\/llvm rev-parse HEAD > \.\.\/base\/llvm\.ref/);
   assert.match(native.find(s => s.id === 'pin_hash').run, /--components llvm,runtime_core /);
 });

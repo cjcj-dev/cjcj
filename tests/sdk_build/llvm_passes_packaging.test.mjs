@@ -10,9 +10,13 @@ import { fileURLToPath } from 'node:url';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const buildLlvm = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
 const functionBody = (source, name) => {
-  const start = source.indexOf('\nfunction ' + name + '(');
-  assert.ok(start >= 0, name);
-  return source.slice(start, source.indexOf('\n}\n', start));
+  const match = new RegExp(`^([ \\t]*)function ${name}\\(`, 'm').exec(source);
+  assert.ok(match, name);
+  const indent = match[1];
+  const start = match.index;
+  const end = source.indexOf(`\n${indent}}\n`, start);
+  assert.ok(end > start, name);
+  return source.slice(start, end);
 };
 
 test('buildAndInstallCangjiePasses forwards the LLVM toolchain and target flags', () => {
@@ -33,7 +37,8 @@ test('buildAndInstallCangjiePasses forwards the LLVM toolchain and target flags'
   assert.equal(llvm.match(/return \{ toolchain, targetArgs \};/g)?.length, 2);
   assert.ok(!/\n\s*return;\n/.test(llvm));
   // Darwin x64 cross flags are part of targetArgs.
-  assert.match(llvm, /'-DCMAKE_OSX_ARCHITECTURES=x86_64'/);
+  const cross = functionBody(buildLlvm, 'resolveCrossToolchain');
+  assert.match(cross, /'-DCMAKE_OSX_ARCHITECTURES=x86_64'/);
 });
 
 test('the pass archive and plugin build without exceptions and RTTI, like LLVM itself', () => {
@@ -47,10 +52,9 @@ test('the pass archive and plugin build without exceptions and RTTI, like LLVM i
   }
 });
 
-test('the cjnative LLVM configure disables libxml2 so libLLVM never NEEDs libxml2.so.2', () => {
+test('the direct LLVM configure disables libxml2 so libLLVM never NEEDs libxml2.so.2', () => {
   const llvm = functionBody(buildLlvm, 'buildAndInstallLlvm');
-  const child = llvm.slice(llvm.indexOf('const child = ['), llvm.indexOf('const lldb = ['));
-  assert.ok(child.includes("'-DLLVM_ENABLE_LIBXML2=OFF'"));
+  assert.ok(llvm.includes("'-DLLVM_ENABLE_LIBXML2=OFF'"));
   assert.match(buildLlvm, /unexpected libxml2 dependency/);
 });
 

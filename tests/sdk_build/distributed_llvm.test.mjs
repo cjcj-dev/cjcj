@@ -8,13 +8,11 @@ import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import {
   batchNinjaTargets,
-  externalProjectConfigureStamp,
   linksSharedLibrary,
   llvmHostTools,
   llvmLibraryWeight,
   llvmShardBuildTargets,
   llvmShardWeights,
-  needsExternalProjectBuild,
   objectGroupUnits,
   parseLlvmShardSpec,
   parseNinjaLibraryTargets,
@@ -194,25 +192,16 @@ test('--llvm-shard accepts i/K and rejects anything else', () => {
     assert.throws(() => parseLlvmShardSpec(bad), /--llvm-shard/, String(bad));
 });
 
-test('the cjnative ExternalProject configure stamp is discovered, never guessed', () => {
-  const outer = [
-    'third_party/cjnative-prefix/src/cjnative-stamp/cjnative-build: CUSTOM_COMMAND',
-    'third_party/cjnative-prefix/src/cjnative-stamp/cjnative-configure: CUSTOM_COMMAND',
-    'third_party/xml2-prefix/src/xml2-stamp/xml2-configure: CUSTOM_COMMAND',
-  ].join('\n');
-  assert.equal(externalProjectConfigureStamp(outer, 'cjnative'),
-    'third_party/cjnative-prefix/src/cjnative-stamp/cjnative-configure');
-  assert.throws(() => externalProjectConfigureStamp('all: phony\n', 'cjnative'), /cjnative-configure/);
-});
-
-test('build-llvm.mjs shard mode warms only its partition and stops before install', () => {
+test('build-llvm.mjs shard mode configures work/llvm-build directly and stops before libxml2, LLDB and install', () => {
   const source = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
   assert.match(source, /parseLlvmShardSpec\(options\['llvm-shard'\]\)/);
-  assert.match(source, /externalProjectConfigureStamp\(/);
   assert.match(source, /partitionLlvmTargets\(/);
-  // The shard returns before `cmake --install` and the default (assemble) path is unchanged.
+  assert.doesNotMatch(source, /externalProjectConfigureStamp|warmCompilerObjects|needsExternalProjectBuild/);
+  // The shard returns before full LLVM build/install, libxml2 and LLDB.
   const fn = source.slice(source.indexOf('function buildAndInstallLlvm()'));
-  assert.ok(fn.indexOf('if (shard)') < fn.indexOf("cmake('--install', build)"));
+  assert.ok(fn.indexOf('if (shard)') < fn.indexOf("cmake('--install', llvmBuild"));
+  assert.ok(fn.indexOf('if (shard)') < fn.indexOf('buildAndInstallXml2('));
+  assert.ok(fn.indexOf('if (shard)') < fn.indexOf('buildAndInstallLldb('));
   assert.match(source, /if \(shard\) \{[^}]*warmLlvmShard\(\);[^}]*\}/s);
 });
 
@@ -286,22 +275,17 @@ test('shards also cover the objects no static library owns: tools, libclang, com
   }
 });
 
-test('a shard never links libLLVM or runs the cjnative build to reach an object', () => {
+test('a shard never links libLLVM while warming objects directly in work/llvm-build', () => {
   assert.equal(linksSharedLibrary('clang++ -fPIC -O3 -shared -Wl,-soname,libLLVM.so.23.1 -o lib/libLLVM.so.23.1'), true);
   assert.equal(linksSharedLibrary('clang++ -dynamiclib -o lib/libLLVM.dylib'), true);
   assert.equal(linksSharedLibrary('clang++ -o bin/llvm-tblgen a.o\nclang++ -DX=-shared-ish -c a.cpp'), false);
-  const stamp = 'third_party/cjnative-prefix/src/cjnative-stamp/cjnative-';
-  assert.equal(needsExternalProjectBuild(`cmake -E touch /w/${stamp}build`, 'cjnative'), true);
-  assert.equal(needsExternalProjectBuild(('touch D:/w/' + stamp + 'build').replaceAll('/', '\\'), 'cjnative'), true);
-  assert.equal(needsExternalProjectBuild(`touch /w/${stamp}configure`, 'cjnative'), false);
   const source = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
-  const warm = source.slice(source.indexOf('function warmLlvmShard()'), source.indexOf('function unusedToolFlags()'));
+  const warm = source.slice(source.indexOf('function warmLlvmShard()'), source.indexOf('function ninjaCommands('));
   assert.match(warm, /linksSharedLibrary\(ninjaCommands\(llvmBuild,/);
-  assert.match(warm, /!needsExternalProjectBuild\(ninjaCommands\(build, \[group\[0\]\]\), 'cjnative'\)/);
   // The guard covers libraries too: lld objects depend on the linked libLLVM.
   assert.match(warm, /units = rejectCostlyUnits\(\[\.\.\.libraries, \.\.\.objectGroupUnits\(libraries, objectTargets\)\],/);
   assert.match(warm, /partitionLlvmTargets\(units, shard\.count, objectTargets\)/);
-  assert.match(warm, /\n  warmCompilerObjects\(\);\n\}/);
+  assert.doesNotMatch(warm, /warmCompilerObjects|externalProjectConfigureStamp/);
 });
 
 test('one lld library cannot make a shard compile the libLLVM it links', () => {
@@ -526,9 +510,6 @@ test('Windows ninja paths: backslash targets and CRLF listings shard like forwar
   assert.equal(llvmLibraryWeight('lib\\libLLVMX86CodeGen.a'), 1);
   const flat = partitionLlvmTargets(targets, 4).flat();
   assert.equal(flat.length, targets.length);
-  assert.equal(externalProjectConfigureStamp(
-    'third_party\\cjnative-prefix\\src\\cjnative-stamp\\cjnative-configure: CUSTOM_COMMAND\r\n', 'cjnative'),
-  'third_party\\cjnative-prefix\\src\\cjnative-stamp\\cjnative-configure');
 });
 
 test('shard sccache hand-off: only new objects are collected and seeding merges without tar', () => {
@@ -613,8 +594,16 @@ test('prebuiltHostToolsDir validates cached tablegen tools and prepare.yml share
   assert.equal(ht['continue-on-error'], true);
   assert.deepEqual(ht.needs, ['plan', 'llvm-probe-windows-x64', 'llvm-probe-darwin-arm64', 'llvm-probe-darwin-x64']);
   assert.ok(ht.steps.some((s) => s.run?.includes('build/build-llvm.mjs --host-tools-only')));
+  const htFetch = ht.steps.find((s) => s.run?.includes('build/setup.mjs sources'));
+  assert.match(htFetch.run, /--repos llvm\b/);
+  assert.doesNotMatch(htFetch.run, /\b(compiler|bounds|flatbuffers)\b/);
   for (const platform of ['windows-x64', 'darwin-arm64', 'darwin-x64']) {
     assert.ok(jobs[`llvm-shard-${platform}`].needs.includes('llvm-host-tools'), platform);
     assert.ok(jobs[`native-base-${platform}`].steps.some((s) => s.env?.CJCJ_HOST_TABLEGEN_DIR), platform);
+  }
+  for (const platform of ALL_PLATFORMS) {
+    const shardFetch = jobs[`llvm-shard-${platform}`].steps.find((s) => s.run?.includes('build/setup.mjs sources'));
+    assert.match(shardFetch.run, /--repos llvm\b/, platform);
+    assert.doesNotMatch(shardFetch.run, /\b(compiler|bounds|flatbuffers)\b/, platform);
   }
 });

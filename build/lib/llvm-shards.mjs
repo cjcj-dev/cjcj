@@ -26,24 +26,21 @@ import path from 'node:path';
 // llvmShardBuildTargets turns a chunk into its object files.
 //
 // Objects outside any static library (command-line tools, libclang, compiler-rt, the tablegens)
-// form units of their own, spelled `objects:<cmake target>`, and cangjie-compiler's own C++ objects
-// are dealt out one by one. Units whose objects wait for the linked libLLVM (every lld library) and
-// compiler objects that wait for the finished cjnative project are left to native-base: with one lld
-// library each, four shards of 835 objects used to compile about 2500 objects apiece.
-// `ninja -t commands` tells, see linksSharedLibrary and needsExternalProjectBuild.
+// form units of their own, spelled `objects:<cmake target>`. Units whose objects wait for the
+// linked libLLVM (every lld library) are left to native-base: with one lld library each, four
+// shards of 835 objects used to compile about 2500 objects apiece.
+// `ninja -t commands` tells, see linksSharedLibrary.
 //
 // Libraries and their object files are enumerated at run time from one
-// `ninja -t targets all` listing, which every shard of the same configure sees
-// identically, so all K runners compute the same partition independently.
+// `ninja -t targets all` listing on work/llvm-build, which every shard of the same
+// configure sees identically, so all K runners compute the same partition independently.
 //
-// LLDB is deliberately not sharded. The compiler's third_party/cmake/BuildCJDB.cmake adds
-// it as `ExternalProject_Add(lldb ... DEPENDS cjnative)` with its own binary directory
-// (third_party/lldb-build) and LLVM_DIR/Clang_DIR/LLVM_TABLEGEN pointing into the cjnative
-// build tree. Its configure step, and so its ninja graph and object list, exists only
-// after the whole cjnative project (every LLVM/clang/lld library, tool and install step)
-// has been built. A shard would have to finish the complete cold LLVM build before it
-// could list a single LLDB object, which is the work the fan-out exists to split. LLDB
-// objects keep landing in the `native` sccache component through native-base instead.
+// LLDB is deliberately not sharded. build-llvm.mjs configures standalone LLDB in
+// work/lldb-build with LLVM_DIR/Clang_DIR/LLVM_TABLEGEN pointing into work/llvm-build,
+// so its configure step (and ninja graph) only exists after LLVM has finished building.
+// A shard would have to finish the complete cold LLVM build before it could list a single
+// LLDB object, which is the work the fan-out exists to split. LLDB objects keep landing
+// in the `native` sccache component through native-base instead.
 
 const COMPILER_RT = /^(?:clang_rt\.|RT[A-Z])/;
 const CLANG = /^(?:clang|libclang$|SSAF)/;
@@ -113,11 +110,6 @@ export function rejectCostlyUnits(units, isCostly) {
   const middle = Math.ceil(units.length / 2);
   return [units.slice(0, middle), units.slice(middle)].flatMap((half) =>
     half.length && isCostly(half) ? rejectCostlyUnits(half, isCostly) : half);
-}
-
-/** Whether `ninja -t commands <object>` runs an ExternalProject's whole build step first. */
-export function needsExternalProjectBuild(commands, name) {
-  return String(commands).replaceAll('\\', '/').includes(`/${name}-stamp/${name}-build`);
 }
 
 /** Every count-th object, so each shard gets an even part of every group however costly it is. */
@@ -244,21 +236,7 @@ export function parseLlvmShardSpec(spec) {
 }
 
 /**
- * The ninja output of an ExternalProject's configure step in the outer build. Building
- * it runs the download/patch/configure steps (and their dependencies) and nothing else.
- */
-export function externalProjectConfigureStamp(text, name) {
-  const suffix = `/${name}-stamp/${name}-configure`;
-  for (const line of String(text).split(/\r?\n/)) {
-    const index = line.lastIndexOf(': ');
-    const target = index > 0 ? line.slice(0, index) : '';
-    if (target.replaceAll('\\', '/').endsWith(suffix)) return target;
-  }
-  throw Error(`no ${name}-configure ExternalProject stamp target in the outer build`);
-}
-
-/**
- * Tools the Darwin cross builds compile for the build machine. The cjnative configure finds them
+ * Tools cross builds compile for the build machine. Direct LLVM configure finds them
  * through LLVM_NATIVE_TOOL_DIR; any tool LLVM needs but does not find there makes it configure and
  * build a second, nested NATIVE/ tree, so llvm-config belongs here as much as the tablegens.
  * A shard never configures LLDB, so it does not need lldb-tblgen.

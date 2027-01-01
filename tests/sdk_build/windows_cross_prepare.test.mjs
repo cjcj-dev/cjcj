@@ -293,24 +293,93 @@ for (const target of ['wasm32-wasi', 'wasm32-js', 'wasm32-wasip2', 'wasm32-wasip
   });
 }
 
-test('build-llvm bundles the Windows CPython without its debug symbols', linuxX64, (t) => {
+test('build-llvm builds Windows cross LLVM/libxml2/LLDB directly without repos.compiler and strips CPython debug symbols', linuxX64, (t) => {
   const dir = fixture(t), src = dir + '/src', work = dir + '/work', out = dir + '/out';
   mingwTree(dir + '/mingw');
-  put(src + '/bounds/header');
-  put(src + '/flatbuffers/header');
   const kept = ['python.exe', 'python311.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'DLLs/_ssl.pyd', 'Lib/pdb.py', 'libs/python311.lib'];
   const symbols = ['python311.pdb', 'DLLs/_ssl.pdb', 'DLLs/UPPER.PDB'];
   for (const file of [...kept, ...symbols]) put(work + '/python/' + file);
-  put(out + '/third_party/llvm/bin/lldb.exe');
-  put(out + '/third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py');
-  put(work + '/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
+  put(work + '/llvm-build/CMakeCache.txt');
   for (const tool of ['clang', 'llvm-ar', 'llvm-ranlib', 'llvm-nm', 'wasm-ld', 'lld'])
-    put(`${work}/compiler/third_party/cjnative-prefix/src/cjnative-build/bin/${tool}.exe`);
-  const { child } = runBuild(dir, 'build/build-llvm.mjs',
-    ['--platform', 'windows-x64', '--sources', src, '--work', work, '--out', out]);
+    put(`${work}/llvm-build/bin/${tool}.exe`);
+  const respond = `
+    if (cmd === 'cmake' && args[0] === '--install') {
+      const prefix = args[args.indexOf('--prefix') + 1];
+      if (prefix?.endsWith('/llvm-stage')) {
+        for (const name of ['opt.exe', 'llc.exe', 'lld.exe', 'llvm-ar.exe', 'llvm-ranlib.exe', 'llvm-nm.exe', 'wasm-ld.exe',
+          'libLLVM-23.1.dll', 'libLLVM-Foundation-23.1.dll', 'libclang.dll', 'libclang-cpp.dll', 'libLTO.dll', 'libRemarks.dll', 'llvm-config.exe'])
+          put(prefix + '/bin/' + name, name);
+        put(prefix + '/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a', 'builtins');
+        put(prefix + '/lib/clang/23/lib/windows/libclang_rt.profile-x86_64.a', 'profile');
+      }
+      if (prefix?.endsWith('/xml2-stage')) {
+        put(prefix + '/bin/libxml2.dll', 'xml2');
+        put(prefix + '/lib/libxml2.dll.a', 'xml2-implib');
+      }
+      if (prefix?.endsWith('/lldb-stage')) {
+        put(prefix + '/bin/lldb.exe', 'lldb');
+        put(prefix + '/bin/liblldb.dll', 'liblldb');
+        put(prefix + '/lib/python3.11/site-packages/lldb/__init__.py', '');
+      }
+    }
+  `;
+  const { child, calls } = runBuild(dir, 'build/build-llvm.mjs',
+    ['--platform', 'windows-x64', '--sources', src, '--work', work, '--out', out], { respond });
   const python = out + '/third_party/python/';
   // The fake compilers build nothing, so the script stops at a later output check.
   assert.ok(fs.existsSync(python + 'Lib/site-packages/lldb/__init__.py'), 'bundling did not run: ' + child.stderr);
   for (const file of kept) assert.ok(fs.existsSync(python + file), file);
   assert.deepEqual(fs.readdirSync(python, { recursive: true }).filter((file) => /\.pdb$/i.test(file)), []);
+  // Staged outputs: Windows C++ runtime DLLs, libxml2.dll, compiler-rt archives, filtered bins, VERSION.txt.
+  for (const dll of ['libc++.dll', 'libunwind.dll']) {
+    assert.ok(fs.existsSync(out + '/bin/' + dll), 'out/bin/' + dll);
+    assert.ok(fs.existsSync(out + '/third_party/llvm/bin/' + dll), 'native/bin/' + dll);
+  }
+  assert.ok(fs.existsSync(out + '/third_party/llvm/bin/libxml2.dll'));
+  assert.ok(!fs.existsSync(out + '/third_party/llvm/bin/libRemarks.dll'));
+  assert.ok(!fs.existsSync(out + '/third_party/llvm/bin/llvm-config.exe'));
+  assert.ok(fs.existsSync(out + '/third_party/llvm/VERSION.txt'));
+  assert.ok(fs.existsSync(out + '/lib/' + tuple + '/libclang_rt-builtins.a'));
+  assert.ok(fs.existsSync(out + '/lib/' + tuple + '/libclang_rt-profile.a'));
+  // Direct CMake calls: zero repos.compiler/bounds/flatbuffers/CANGJIE_ROOT references.
+  const cmakeCalls = calls.filter((c) => c.cmd === 'cmake');
+  for (const c of cmakeCalls) {
+    const joined = c.args.join(' ');
+    assert.doesNotMatch(joined, /sources\/compiler|CANGJIE_ROOT|CANGJIE_FRONTEND_LIB|CANGJIE_LSP_LIB|boundscheck|flatbuffers|cangjie-ast-support/, joined);
+  }
+  const hostCfg = cmakeCalls.find((c) => c.args.includes(work + '/host-tablegen') && c.args.includes('-G'));
+  assert.ok(hostCfg && hostCfg.args.includes('-DLLDB_ENABLE_CANGJIE_EXPR=OFF'));
+  const llvmCfg = cmakeCalls.find((c) => c.args.includes(work + '/llvm-build') && c.args.includes('-G'));
+  assert.ok(llvmCfg);
+  for (const flag of [
+    '-DLLVM_ENABLE_PROJECTS=lld;clang;compiler-rt',
+    '-DLLVM_BUILD_LLVM_DYLIB=ON',
+    '-DLLVM_LINK_LLVM_DYLIB=ON',
+    '-DLLVM_SPLIT_LLVM_DYLIB=ON',
+    '-DLLVM_ENABLE_RTTI=ON',
+    '-DCMAKE_C_FLAGS=-w --unwindlib=libunwind',
+    '-DCMAKE_CXX_FLAGS=-w --unwindlib=libunwind',
+    '-DCMAKE_EXE_LINKER_FLAGS=-Wl,--no-insert-timestamp -lunwind',
+    '-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--no-insert-timestamp -lunwind',
+    '-DCOMPILER_RT_USE_BUILTINS_LIBRARY=TRUE',
+    '-DCOMPILER_RT_USE_LLVM_UNWINDER=OFF',
+    '-DSANITIZER_CXX_ABI=libc++',
+    '-DLLVM_HOST_TRIPLE=x86_64-w64-mingw32',
+    '-DLLVM_USE_SYMLINKS=OFF',
+  ]) assert.ok(llvmCfg.args.includes(flag), flag);
+  const xmlCfg = cmakeCalls.find((c) => c.args.includes(work + '/xml2-build') && c.args.includes('-G'));
+  assert.ok(xmlCfg);
+  for (const flag of ['-DLIBXML2_WITH_PYTHON=OFF', '-DLIBXML2_WITH_ICONV=OFF', '-DLIBXML2_WITH_LZMA=OFF', '-DLIBXML2_WITH_ZLIB=OFF', '-DBUILD_SHARED_LIBS=ON'])
+    assert.ok(xmlCfg.args.includes(flag), flag);
+  const lldbCfg = cmakeCalls.find((c) => c.args.includes(work + '/lldb-build') && c.args.includes('-G'));
+  assert.ok(lldbCfg);
+  for (const flag of [
+    '-DLLDB_ENABLE_CANGJIE_EXPR=OFF',
+    '-DLLVM_DIR=' + work + '/llvm-build/lib/cmake/llvm',
+    '-DClang_DIR=' + work + '/llvm-build/lib/cmake/clang',
+    '-DLLDB_ENABLE_LIBXML2=ON',
+    '-DLIBXML2_LIBRARY=' + work + '/xml2-stage/lib/libxml2.dll.a',
+  ]) assert.ok(lldbCfg.args.includes(flag), flag);
+  const tc = fs.readFileSync(work + '/linux_cross_windows_x64_toolchain.cmake', 'utf8');
+  assert.doesNotMatch(tc, /CANGJIE_BUILD_CJC|mingw_x86_64_toolchain/);
 });
