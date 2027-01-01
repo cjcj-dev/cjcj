@@ -12,13 +12,12 @@ import os, sys, subprocess, hashlib, tempfile, pathlib, importlib.util, json, re
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CANGJIE_HOME = os.environ.get("CANGJIE_HOME", "/root/.cjv/toolchains/nightly-1.2.0-alpha.20260619020029")
-DIS = f"{CANGJIE_HOME}/third_party/llvm/bin/llvm-dis"
 CACHE_DIR = pathlib.Path(os.environ.get("SC_BCGATE_CACHE_DIR", ROOT / "target" / "sc_bcgate-cache"))
 
 # reuse bcgate.py's normalization + function extraction
 spec = importlib.util.spec_from_file_location("bcgate", str(ROOT / "tests" / "gates" / "bcgate.py"))
 bg = importlib.util.module_from_spec(spec); spec.loader.exec_module(bg)
+CANGJIE_HOME = bg.CANGJIE_HOME
 
 def env():
     e = dict(os.environ)
@@ -29,32 +28,10 @@ def env():
 def emit_pkg_funcs(compiler, pkg, workdir, e, timeout):
     d = workdir / hashlib.md5(compiler.encode()).hexdigest()[:8]
     d.mkdir(parents=True, exist_ok=True)
-    module_name = "cjcj" if "cjcj" in str(ROOT.name) else "cangjie_compiler"
-    cmd = [compiler, "--package", f"packages/{pkg}/src", "--module-name", module_name,
+    cmd = [compiler, "--package", f"packages/{pkg}/src", "--module-name", "cjcj",
            "--import-path", "target/release", "--output-type=staticlib", "--save-temps", str(d),
            "-o", str(d / f"lib{pkg}.a")]
-    try:
-        r = subprocess.run(cmd, cwd=str(ROOT), env=e, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return None, f"<compile-timeout-{timeout}s>"
-    bcs = sorted(b for b in d.glob("*.bc") if not b.name.endswith(".opt.bc"))
-    if not bcs:
-        return None, (r.stderr or r.stdout or "no bitcode").strip().splitlines()[-1:]
-    chunks = []
-    for bc in bcs:
-        dr = subprocess.run([DIS, str(bc), "-o", "-"], capture_output=True, text=True)
-        if dr.returncode == 0:
-            chunks.append(dr.stdout)
-    lines = bg.norm_ir("\n".join(chunks))
-    funcs, cur, name = {}, None, None
-    for ln in lines:
-        if ln.startswith("define "):
-            m = bg._DEFNAME.match(ln); name = m.group(1) if m else ln; cur = [ln]
-        elif cur is not None:
-            cur.append(ln)
-            if ln == "}":
-                funcs[name] = "\n".join(cur); cur = None
-    return funcs, None
+    return bg.compile_funcs(cmd, ROOT, d, e, timeout)
 
 def hash_files(paths, relative_to):
     digest = hashlib.sha256()
@@ -107,7 +84,9 @@ def emit_reference_funcs(base_cc, pkg, workdir, e, timeout, cache_context):
     try:
         cache_path = reference_cache_path(pkg, cache_context)
         with cache_path.open(encoding="utf-8") as src:
-            return json.load(src), None
+            cached = json.load(src)
+            if isinstance(cached, dict) and cached and all(isinstance(v, str) and v for v in cached.values()):
+                return cached, None
     except FileNotFoundError:
         pass
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
@@ -155,13 +134,16 @@ def main():
 def _run(base_cc, self_cc, pkgs, wd, e, timeout, jobs, use_cache):
     cache_context = reference_cache_context(base_cc, e) if use_cache else None
     tot_id = tot_diff = tot_shared = 0
+    failed = False
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         results = list(pool.map(
             lambda pkg: compile_pkg(base_cc, self_cc, pkg, wd, e, timeout, cache_context), pkgs
         ))
     for pkg, ((rf, rerr), (sf, serr)) in zip(pkgs, results):
-        if rf is None: print(f"{pkg}: REF compile failed: {rerr}"); continue
-        if sf is None: print(f"{pkg}: SELF compile failed: {serr}"); continue
+        if not rf or not sf:
+            print(f"{pkg}: ERROR ref={rerr} self={serr}")
+            failed = True
+            continue
         shared = set(rf) & set(sf)
         ident = sum(1 for f in shared if rf[f] == sf[f])
         diff = len(shared) - ident
@@ -169,13 +151,14 @@ def _run(base_cc, self_cc, pkgs, wd, e, timeout, jobs, use_cache):
         tot_id += ident; tot_diff += diff; tot_shared += len(shared)
         pct = 100.0*ident/len(shared) if shared else 0
         print(f"{pkg}: shared={len(shared)} byte-identical={ident} ({pct:.1f}%) differing={diff} | only-ref={only_ref} only-self={only_self}")
-        for f in sorted(shared)[:0]: pass
+        if diff or only_ref or only_self:
+            failed = True
         difflist = [f for f in shared if rf[f] != sf[f]][:8]
         if difflist: print("   differing funcs:", ", ".join(d[:40] for d in difflist))
     if len(pkgs) > 1:
         pct = 100.0*tot_id/tot_shared if tot_shared else 0
         print(f"TOTAL: shared={tot_shared} byte-identical={tot_id} ({pct:.1f}%) differing={tot_diff}")
-    return 0
+    return int(failed)
 
 if __name__ == "__main__":
     sys.exit(main())

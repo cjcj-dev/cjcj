@@ -11,14 +11,17 @@ import {promisify} from 'node:util';
 
 const accessAsync = promisify(access);
 const repo = path.resolve(import.meta.dirname, '../..');
-const tc = process.env.DIFFTEST_TC || '/root/.cjv/toolchains/nightly-1.2.0-alpha.20260721165458';
+const tc = process.env.DIFFTEST_TC || process.env.CANGJIE_HOME;
+if (!tc) throw new Error('Set DIFFTEST_TC or CANGJIE_HOME');
 const self = process.env.DIFFTEST_SELF || `${repo}/target/release/bin/cjc`;
-const ref = process.env.DIFFTEST_REF || '/root/.cjv/bin/cjc';
+const ref = process.env.DIFFTEST_REF || `${tc}/bin/cjc`;
 const RUNTIME_SUB = 'runtime/lib/linux_x86_64_cjnative';
 const HARNESS_TAG = 'HARNESS';
-const corpus = argv._[0] || `${repo}/tests/gates/typedefgate_corpus`;
+const defaultCorpus = path.join(import.meta.dirname, 'typedefgate_corpus');
+const corpus = path.resolve(argv._[0] || defaultCorpus);
 const metaPath = path.join(import.meta.dirname, 'typedefgate_meta', 'coverage.tsv');
 const jobs = Number(argv.j || argv.jobs || Math.min(8, os.cpus().length));
+if (!Number.isInteger(jobs) || jobs < 1) throw new Error('Expected a positive job count');
 
 function toolchainLd(home) {
   if (!home) return '';
@@ -77,32 +80,17 @@ if (!(await exists(self))) {
   }
 }
 
-/** Normalize diagnostics for cross-compiler comparison. */
-function normalizeDiag(text) {
-  return text
-    .replace(/\x1b\[[0-9;]*m/g, '')
-    .replace(/\/tmp\/[A-Za-z0-9._/-]+/g, '<TMP>')
-    .replace(/\/root\/[A-Za-z0-9._/-]+/g, '<PATH>')
-    .split(/\r?\n/)
-    .map(l => l.replace(/\s+$/, ''))
-    // drop absolute path prefixes in " ==> file:line"
-    .map(l => l.replace(/==>\s+\S+\.cj:/, '==> <FILE>:'))
-    .filter(l => l.length > 0)
-    // keep error/warning kind lines + summary counts
-    .filter(l =>
-      /^(error|warning|note):/i.test(l) ||
-      /^\d+ (error|warning)/i.test(l) ||
-      /error generated|warning generated/i.test(l) ||
-      /type cycle detected|type argument|not used|invalid binary|duplicate interface|unable to infer|not a type|external refer|generic/i.test(l)
-    )
-    .join('\n');
-}
-
-function extractErrorKeys(text) {
+function extractErrorKeys(text, file) {
+  const lines = text.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
   const keys = [];
-  for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^(error|warning):\s*(.+)$/i);
-    if (m) keys.push(`${m[1].toLowerCase()}:${m[2].trim().slice(0, 120)}`);
+  for (const [i, line] of lines.entries()) {
+    const diag = line.match(/^(error|warning)(\[[^\]]+\])?:\s*(\S.*)$/);
+    if (!diag) continue;
+    const loc = lines[i + 1]?.match(/^\s*==>\s+(.+):(\d+):(\d+):?\s*$/);
+    // A linker or driver error is not a source rejection.
+    if (diag[1] === 'error' && (!loc || (loc[1] !== file && loc[1] !== path.basename(file)))) return [];
+    const span = loc ? `${path.basename(loc[1])}:${loc[2]}:${loc[3]}` : '';
+    keys.push(`${diag[1]}:${diag[2] || ''}:${span}:${diag[3].trim()}`);
   }
   // also count summary
   const em = text.match(/(\d+)\s+errors?\s+generated/i);
@@ -120,6 +108,8 @@ function keysEqual(a, b) {
 
 async function classify(file) {
   const name = path.basename(file, '.cj');
+  const expected = coverage.get(name)?.expected;
+  if (corpus === defaultCorpus && !expected) throw new Error(`Missing expectation for ${name}`);
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'typedefgate-'));
   try {
     const refBuild = await $({cwd: work, nothrow: true, quiet: true, env: refEnv})`timeout 180 ${ref} ${file} -o ${path.join(work, `${name}.ref`)}`;
@@ -134,8 +124,9 @@ async function classify(file) {
 
     const selfBuild = await $({cwd: work, nothrow: true, quiet: true, env: selfEnv})`timeout 180 ${self} ${file} -o ${path.join(work, `${name}.self`)} --set-runtime-rpath`;
     const selfLog = selfBuild.stdout + selfBuild.stderr;
-    if (isAbiLoadError(selfLog)) {
-      return {status: 'FAIL', name, detail: `${HARNESS_TAG}: self ABI: ${selfLog.split(/\r?\n/).find(Boolean) || ''}`};
+    if (isAbiLoadError(selfLog) || isAbiLoadError(refLog) ||
+        ![0, 1].includes(refBuild.exitCode) || ![0, 1].includes(selfBuild.exitCode)) {
+      return {status: 'FAIL', name, detail: `${HARNESS_TAG}: build ref=${refBuild.exitCode} self=${selfBuild.exitCode}`};
     }
     let selfOut = '';
     let selfRunExit = -1;
@@ -153,7 +144,7 @@ async function classify(file) {
     const selfOk = selfBuild.exitCode === 0;
 
     if (refOk && selfOk) {
-      if (selfOut === refOut && selfRunExit === refRunExit) {
+      if (expected !== 'reject' && selfOut === refOut && selfRunExit === 0 && refRunExit === 0) {
         return {status: 'PASS', name, detail: `run exit=${selfRunExit} out=${JSON.stringify(selfOut).slice(0, 80)}`};
       }
       return {
@@ -165,24 +156,10 @@ async function classify(file) {
     }
 
     if (!refOk && !selfOk) {
-      const rk = extractErrorKeys(refLog);
-      const sk = extractErrorKeys(selfLog);
-      if (keysEqual(rk, sk)) {
+      const rk = extractErrorKeys(refLog, file);
+      const sk = extractErrorKeys(selfLog, file);
+      if (expected !== 'run' && rk.some(k => k.startsWith('error:')) && keysEqual(rk, sk)) {
         return {status: 'PASS', name, detail: `diag keys=${rk.length} both_fail rc_ref=${refBuild.exitCode} rc_self=${selfBuild.exitCode}`};
-      }
-      // softer: same error count and shared first error prefix
-      const rErr = rk.filter(k => k.startsWith('error:')).length;
-      const sErr = sk.filter(k => k.startsWith('error:')).length;
-      const rSum = rk.find(k => k.startsWith('summary:errors='));
-      const sSum = sk.find(k => k.startsWith('summary:errors='));
-      if (rErr === sErr && rErr > 0 && rSum && rSum === sSum) {
-        // check if first error message bodies overlap substantially
-        const rBodies = rk.filter(k => k.startsWith('error:')).map(k => k.slice(6, 40));
-        const sBodies = sk.filter(k => k.startsWith('error:')).map(k => k.slice(6, 40));
-        const overlap = rBodies.filter(b => sBodies.some(s => s.includes(b.slice(0, 20)) || b.includes(s.slice(0, 20))));
-        if (overlap.length === rBodies.length) {
-          return {status: 'PASS', name, detail: `diag soft-match errors=${rErr} both_fail`};
-        }
       }
       return {
         status: 'MISMATCH',
@@ -215,16 +192,15 @@ if (samples.length === 0) {
   process.exit(2);
 }
 
-// load coverage meta if present
-let coverage = new Map();
-try {
-  const meta = await fs.readFile(metaPath, 'utf8');
-  for (const line of meta.split(/\r?\n/)) {
-    if (!line || line.startsWith('#')) continue;
-    const [file, points, ...rest] = line.split('\t');
-    if (file) coverage.set(file.replace(/\.cj$/, ''), {points, note: rest.join('\t')});
-  }
-} catch { /* optional */ }
+const coverage = new Map();
+const meta = await fs.readFile(metaPath, 'utf8');
+for (const line of meta.split(/\r?\n/)) {
+  if (!line || line.startsWith('#')) continue;
+  const [file, expected, points, note] = line.split('\t');
+  if (!['run', 'reject'].includes(expected)) throw new Error(`Invalid expectation for ${file}`);
+  coverage.set(file.replace(/\.cj$/, ''), {expected, points, note});
+}
+if (corpus === defaultCorpus && coverage.size !== samples.length) throw new Error('Incomplete typedef corpus');
 
 const results = new Array(samples.length);
 let next = 0;
@@ -241,7 +217,7 @@ let pass = 0, mismatch = 0, fail = 0;
 const mismatchDetails = [];
 for (const r of results) {
   const cov = coverage.get(r.name);
-  const covTag = cov ? ` [T1:${cov.points}]` : ' [T1:UNMAPPED]';
+  const covTag = cov ? ` [${cov.expected}:${cov.points}]` : '';
   console.log(`${r.status.padEnd(10)} ${r.name.padEnd(28)} ${r.detail}${covTag}`);
   if (r.status === 'PASS') pass++;
   else if (r.status === 'MISMATCH') {

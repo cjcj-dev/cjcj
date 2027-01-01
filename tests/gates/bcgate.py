@@ -1,24 +1,8 @@
 #!/usr/bin/env python3
-"""bcgate.py — bitcode-level regression gate (cheap alternative to compile+run difftest).
+"""Compare normalized LLVM function bodies emitted by two compilers.
 
-For each corpus sample, emit LLVM bitcode with a CANDIDATE compiler and a BASELINE compiler (default:
-the reference cjc) via --save-temps, normalize (llvm-dis, strip names/metadata), and compare.
-
-  - bitcode IDENTICAL  -> behavior is provably unchanged, NO run needed.
-  - bitcode DIFFERENT  -> only THEN compile+run BOTH and diff stdout to see if the change is benign.
-
-Rationale: the committed selfhost baseline already matches the reference on the whole corpus
-(difftest 113/113), so "candidate bitcode == baseline bitcode" transitively proves the candidate still
-matches the reference on that sample — without linking or executing it. A typical cut changes the
-bitcode of only a handful of samples, so the expensive run path is taken for just those.
-
-Usage:
-  python3 tests/gates/bcgate.py --self <candidate_cjc> [--base <baseline_cjc>] [--corpus DIR] [--run] [-v]
-    --self  PATH   candidate compiler (e.g. a worktree's target/release/bin/cjc)
-    --base  PATH   baseline compiler (default: $CANGJIE_HOME/bin/cjc, the reference)
-    --corpus DIR   corpus of .cj programs (default: tests/gates/difftest_corpus)
-    --run          for CHANGED samples, compile+run both and compare stdout (else just list them)
-    -v             also print the per-function IR diff for each changed sample
+Require successful compilation, disassembly and nonempty matching function maps
+for every sample. Use difftest.mjs separately for execution parity.
 """
 import argparse
 import hashlib
@@ -30,14 +14,13 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CANGJIE_HOME = os.environ.get("CANGJIE_HOME", "/root/.cjv/toolchains/nightly-1.2.0-alpha.20260619020029")
 HOST_RUNTIME = os.environ.get("CJ_HOST_RTLIB", "")
 REPO = Path(__file__).resolve().parents[2]
-DIS = f"{CANGJIE_HOME}/third_party/llvm/bin/llvm-dis"
-TARGET_RUNTIME = f"{CANGJIE_HOME}/runtime/lib/linux_x86_64_cjnative"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cmpir import normalize as _normalize, canonicalize as _canonicalize  # noqa: E402
+from cmpir import CANGJIE_HOME, DIS, normalize as _normalize, canonicalize as _canonicalize  # noqa: E402
+
+TARGET_RUNTIME = f"{CANGJIE_HOME}/runtime/lib/linux_x86_64_cjnative"
 
 
 def env():
@@ -82,41 +65,49 @@ def emit_funcs(compiler, src, workdir, e):
     backends split a package into modules — we match function-by-function, not by module layout)."""
     d = workdir / hashlib.md5(compiler.encode()).hexdigest()[:8]
     d.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([compiler, str(src), "--save-temps", str(d), "-o", str(d / "a")],
-                       cwd=workdir, env=e, capture_output=True, text=True)
+    cmd = [compiler, str(src), "--save-temps", str(d), "-o", str(d / "a")]
+    return compile_funcs(cmd, workdir, d, e)
+
+
+def compile_funcs(cmd, cwd, d, e, timeout=600):
+    try:
+        subprocess.run(cmd, cwd=cwd, env=e, capture_output=True, text=True, check=True, timeout=timeout)
+        return disassemble_funcs(d, e, timeout)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or '').strip().splitlines()
+        return None, f"{exc.cmd[0]} exited {exc.returncode}: {detail[-1] if detail else ''}"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, str(exc)
+
+
+def disassemble_funcs(d, e, timeout):
     bcs = sorted(b for b in d.glob("*.bc") if not b.name.endswith(".opt.bc"))
     if not bcs:
-        return None, (r.stderr or r.stdout or "no bitcode emitted").strip().splitlines()[-1:]
+        return None, "no bitcode emitted"
     chunks = []
     for bc in bcs:
-        dr = subprocess.run([DIS, str(bc), "-o", "-"], capture_output=True, text=True)
-        if dr.returncode == 0:
-            chunks.append(dr.stdout)
+        dr = subprocess.run([DIS, str(bc), "-o", "-"], env=e, capture_output=True, text=True,
+                            check=True, timeout=timeout)
+        if not dr.stdout.strip():
+            return None, f"empty disassembly: {bc.name}"
+        chunks.append(dr.stdout)
     lines = norm_ir("\n".join(chunks))
     funcs, cur, name = {}, None, None
     for ln in lines:
         if ln.startswith("define "):
             m = _DEFNAME.match(ln)
-            name = m.group(1) if m else ln
+            if not m or cur is not None:
+                return None, f"invalid function definition: {ln}"
+            name = m.group(1)
             cur = [ln]
         elif cur is not None:
             cur.append(ln)
             if ln == "}":
                 funcs[name] = "\n".join(cur)
                 cur = None
+    if cur is not None or not funcs:
+        return None, "incomplete or empty function map"
     return funcs, None
-
-
-def run_prog(compiler, src, workdir, e):
-    d = workdir / ("run_" + hashlib.md5(compiler.encode()).hexdigest()[:6])
-    d.mkdir(parents=True, exist_ok=True)
-    exe = d / "a.out"
-    c = subprocess.run([compiler, str(src), "-o", str(exe)], cwd=workdir, env=e,
-                       capture_output=True, text=True)
-    if c.returncode != 0:
-        return f"<compile-fail: {(c.stderr or c.stdout).strip().splitlines()[-1:]}>"
-    run = subprocess.run([str(exe)], cwd=workdir, env=e, capture_output=True, text=True)
-    return run.stdout
 
 
 def main():
@@ -124,8 +115,6 @@ def main():
     ap.add_argument("--self", dest="cand", required=True, help="candidate compiler path")
     ap.add_argument("--base", default=f"{CANGJIE_HOME}/bin/cjc", help="baseline compiler (default: reference cjc)")
     ap.add_argument("--corpus", default=str(REPO / "tests/gates/difftest_corpus"))
-    ap.add_argument("--run", action="store_true", help="run+diff stdout for changed samples")
-    ap.add_argument("-v", action="store_true", help="print per-sample IR diff for changed samples")
     ap.add_argument("-j", "--jobs", type=int, default=min(16, os.cpu_count() or 4),
                     help="parallel samples to process at once (default: min(16, nproc))")
     args = ap.parse_args()
@@ -150,8 +139,8 @@ def main():
         """Per-sample work (independent, isolated workdirs) -> partial result. No shared state."""
         cand, cerr = emit_funcs(args.cand, src, work / "c" / src.stem, e)
         base, berr = emit_funcs(args.base, src, work / "b" / src.stem, e)
-        if cand is None or base is None:
-            return {"name": src.name, "error": cerr or berr}
+        if not cand or not base:
+            return {"name": src.name, "error": f"candidate: {cerr}" if not cand else f"baseline: {berr}"}
         shared = set(cand) & set(base)
         return {
             "name": src.name,
@@ -179,20 +168,23 @@ def main():
             only_one_side[n] += 1
         if res["same"] == res["shared"] and not res["one_side"]:
             samples_identical.append(res["name"])
+            print(f"PASS  {res['name']}")
+        else:
+            print(f"MISMATCH  {res['name']}")
 
     pct = (100.0 * tot_same / tot_fn) if tot_fn else 0.0
     print(f"\n=== bcgate PER-FUNCTION parity (candidate vs baseline) over {len(samples)} samples ===")
     print(f"shared functions: {tot_fn}  |  byte-identical: {tot_same} ({pct:.1f}%)  |  differing: {tot_fn - tot_same}")
-    print(f"fully-identical samples: {len(samples_identical)}/{len(samples) - len(errors)}  |  compile-errors: {len(errors)}")
+    print(f"fully-identical samples: {len(samples_identical)}/{len(samples)}  |  compile-errors: {len(errors)}")
     if differ:
         print("top differing functions (name: #samples):")
         for n, c in differ.most_common(15):
             print(f"  {c:3d}  {n}")
     if only_one_side:
         print(f"functions present on only one side (module/emission-set divergence): {sum(only_one_side.values())} occurrences, {len(only_one_side)} distinct")
-    for name, err in errors[:10]:
+    for name, err in errors:
         print(f"  ERROR  {name}  {err}")
-    return 0
+    return int(len(samples_identical) != len(samples))
 
 
 if __name__ == "__main__":
