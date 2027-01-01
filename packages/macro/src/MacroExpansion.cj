@@ -233,6 +233,16 @@ private func checkReplacedEnumCaseMember(macroNode: MacroCall, newDecls: ArrayLi
     }
 }
 
+private func checkEnumHasConstructor(macroNode: MacroCall, diag: DiagnosticEngine): Unit {
+    if (!macroNode.RequireNode().TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
+        return
+    }
+    if (let Some(parent) <- macroNode.RequireInvocation().parent && let Some(enumDecl) <- (parent as EnumDecl) &&
+        enumDecl.constructors.isEmpty()) {
+        emitMacroDiag(diag, macroNode.GetBeginPos(), DiagKindRefactor.macro_expect_enum_constructor)
+    }
+}
+
 private func replacementFile(macroNode: MacroCall, fallback: Option<File>): Option<File> {
     if (let Some(file) <- macroNode.RequireNode().curFile) {
         return Some(file)
@@ -260,6 +270,7 @@ private func replaceDeclVector(
     if (newNodes.isEmpty()) {
         preserveOriginalMacroNode(macroNode, original.curFile)
         replaceDeclVectorWith(container, loc, ArrayList<Decl>())
+        checkEnumHasConstructor(macroNode, diag)
         return
     }
     let replacements = ArrayList<Decl>()
