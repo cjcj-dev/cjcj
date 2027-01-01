@@ -1,4 +1,9 @@
 ; RUN: opt -passes=cj-ir-verifier -cj-ir-verifier-mode=report -disable-output %s 2>&1 | FileCheck %s
+; RUN: env CJ_IR_VERIFIER_MODE=report not --crash opt -passes=cj-ir-verifier -cj-ir-verifier-mode=strict -disable-output %s 2>&1 | FileCheck %s --check-prefix=STRICT
+; RUN: env CJ_IR_VERIFIER_MODE=report not --crash opt -passes=cangjie-o0 -cj-ir-verifier-mode=strict -disable-output %s 2>&1 | FileCheck %s --check-prefix=STRICT
+; RUN: env CJ_IR_VERIFIER_MODE=report not --crash opt -passes=cangjie-lto-prelink -cj-ir-verifier-mode=strict -disable-output %s 2>&1 | FileCheck %s --check-prefix=STRICT
+; STRICT: sret must describe sized storage.
+; STRICT: LLVM ERROR: Broken function found, compilation aborted!
 ;
 ; Only the two invalid signatures at the end should produce diagnostics.
 ; CHECK: module function rule

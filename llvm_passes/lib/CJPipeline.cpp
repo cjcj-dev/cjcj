@@ -106,6 +106,10 @@ void addCangjieFrontend(ModulePassManager &MPM, OptimizationLevel Level) {
   if (speedupLevel(Level) >= 2)
     addFunctionPass(MPM, InsertCJTBAA());
   MPM.addPass(CJFillMetadata());
+  // Run explicit frontend checks before runtime lowering sets Cangjie_OPT.
+  // Report-only verification is reserved for the standalone pass.
+  if (CJIRVerifier::isStrictRequested())
+    MPM.addPass(CJIRVerifier());
   if (speedupLevel(Level) >= 2)
     MPM.addPass(CJTypeInfoContext());
 }
@@ -616,7 +620,6 @@ void addDefaultCangjiePipeline(ModulePassManager &MPM, PassBuilder &PB,
   addCangjiePre(MPM, Level);
   if (EnableCJPtrAuthBackwardCFI)
     MPM.addPass(PtrAuthBackwardCFIPass());
-  MPM.addPass(CJIRVerifier());
   if (speedupLevel(Level) >= 2)
     addO2Extras(MPM);
   if (speedupLevel(Level) >= 2)
@@ -763,7 +766,6 @@ void registerCangjiePipeline(PassBuilder &PB) {
           if (EnableCJThreadSanitizer)
             MPM.addPass(CJThreadSanitizerPass());
           addCangjiePre(MPM, OptimizationLevel::O2);
-          MPM.addPass(CJIRVerifier());
           addLLVMPipeline(MPM, PB,
                           IsThinPreLink ? "thinlto-pre-link" : "lto-pre-link",
                           OptimizationLevel::O2);

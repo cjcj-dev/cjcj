@@ -81,18 +81,11 @@ enum class VerifierMode { Strict, Report };
 
 static cl::opt<VerifierMode> CJIRVerifierMode(
     "cj-ir-verifier-mode", cl::Hidden, cl::init(VerifierMode::Strict),
-    cl::desc("Choose whether CJIRVerifier aborts or only reports rejects"),
+    cl::desc("Request strict frontend verification or standalone reporting"),
     cl::values(clEnumValN(VerifierMode::Strict, "strict",
                           "Abort on a rejected function (default)"),
                clEnumValN(VerifierMode::Report, "report",
                           "Record rejects and continue verification")));
-
-static bool isReportMode() {
-  std::optional<std::string> Env =
-      sys::Process::GetEnv("CJ_IR_VERIFIER_MODE");
-  return CJIRVerifierMode == VerifierMode::Report ||
-         (Env && *Env == "report");
-}
 
 [[noreturn]] static void verifierFatal(const Twine &Message) {
   report_fatal_error(Message);
@@ -3877,12 +3870,17 @@ static bool doCJIRVerify(Module &M, ModuleAnalysisManager &AM, bool ReportMode,
   return Broken;
 }
 
+bool CJIRVerifier::isStrictRequested() {
+  return CJIRVerifierMode.getNumOccurrences() != 0 &&
+         CJIRVerifierMode == VerifierMode::Strict;
+}
+
 PreservedAnalyses CJIRVerifier::run(Module &M,
                                     ModuleAnalysisManager &AM) const {
   if (hasRunCangjieOpt(M)) {
     return PreservedAnalyses::all();
   }
-  bool ReportMode = isReportMode();
+  const bool ReportMode = CJIRVerifierMode == VerifierMode::Report;
   std::unique_ptr<VerifierReportWriter> Report;
   if (ReportMode) {
     NamedMDNode *Mode = M.getOrInsertNamedMetadata("cj.verifier.mode");

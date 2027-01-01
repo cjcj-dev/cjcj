@@ -24,6 +24,7 @@ namespace llvm {
 class Module;
 
 struct CJIRVerifier : public PassInfoMixin<CJIRVerifier> {
+  static bool isStrictRequested();
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const;
 };
 } // namespace llvm
