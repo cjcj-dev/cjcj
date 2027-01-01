@@ -1,0 +1,1 @@
+- **网络、时区、正则与基准统计修复**：`std.net` 在 TCP 套接字配置 `noDelay` 或 `SO_REUSEADDR` 失败抛出异常前正确关闭描述符，避免 FD 泄漏；`std.time` 支持 RFC 8536 允许的 `-167` 至 `167` 小时夏令时切换时间（修复 `America/Nuuk`、`Asia/Gaza` 等时区规则被静默丢弃的问题）；`std.regex` 的 `getNamedGroups()` 返回副本防止外部修改污染内部映射；`std.unittest` 修复核密度估计（KDE）窗口遗漏末尾样本与边界第 `k` 近邻搜索截断的问题。

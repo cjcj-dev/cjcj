@@ -290,7 +290,7 @@ export async function prepareTrimpath(
   await fs.writeFile(file, result);
 }
 
-export function wireAttributeHeader(source) {
+export function wireAttributeHeader(source, existing = '') {
   const body = /public func AttributeIndex\(attr: Attribute\): Int64 \{([\s\S]*?)\n\}/.exec(
     source,
   )?.[1];
@@ -304,11 +304,21 @@ export function wireAttributeHeader(source) {
     .sort((left, right) => left.bit - right.bit);
   if (!wire.length || wire.some((row, index) => row.bit !== index))
     throw Error('noncontiguous CHIR wire attribute bits');
-  return (
-    '#pragma once\n#include <cstdint>\n\nnamespace Cangjie::CHIR {\n' +
+  const enumBlock =
     'enum class Attribute {\n' +
     wire.map((row) => '    ' + row.name + ',\n').join('') +
-    '    ATTR_END\n};\nconstexpr std::uint64_t ATTR_SIZE = 64;\n}\n'
+    '    ATTR_END\n};';
+  if (
+    existing &&
+    /\bclass\s+AttributeInfo\s*\{/.test(existing) &&
+    /enum class Attribute\s*\{[\s\S]*?\};/.test(existing)
+  ) {
+    return existing.replace(/enum class Attribute\s*\{[\s\S]*?\};/, enumBlock);
+  }
+  return (
+    '#pragma once\n#include <cstdint>\n\nnamespace Cangjie::CHIR {\n' +
+    enumBlock +
+    '\nconstexpr std::uint64_t ATTR_SIZE = 64;\n}\n'
   );
 }
 
@@ -1219,9 +1229,13 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     const header = out + '/include/cangjie/CHIR/IR/AttributeInfo.h';
     copyTree(source + '/' + schema, out + '/' + schema);
     ensureDir(path.dirname(header));
+    const existingHeader = sync.existsSync(header) ? await fs.readFile(header, 'utf8') : '';
     await fs.writeFile(
       header,
-      wireAttributeHeader(await fs.readFile(source + '/packages/chir/src/Enums.cj', 'utf8')),
+      wireAttributeHeader(
+        await fs.readFile(source + '/packages/chir/src/Enums.cj', 'utf8'),
+        existingHeader,
+      ),
     );
     ensureDir(out + '/include/flatbuffers');
     run(

@@ -1,0 +1,1 @@
+- **Wasm JSPI、macOS 唤醒与原生线程局部区域修复**：修复非线程 Wasm 下嵌套任务清空父任务 JSPI 状态以及吞掉终结器异常后未清除展开标志导致的异常/崩溃问题；修复原生线程分离时未释放其任务归属 `@local!` 区域导致的内存耗尽；macOS `osAddrWakeOne32`/`osAddrWakeAll32` 在 `__ulock_wake` 返回 `EINTR` 时自动重试，避免丢失唤醒。

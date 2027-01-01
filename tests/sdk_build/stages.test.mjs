@@ -58,14 +58,14 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'80ccc278b67dd52f6498bf250d6dedbbe3896dc3');
+  assert.equal(pins.repos.cjcjRuntime.sha,'cf0d6533ba8c8565078ea4b7a9aa4f3f81060979');
   assert.equal(pins.repos.tools.sha,'2a00d70bebd219fcc770eba31557e90eff3729c1');
 });
 
 test('standalone std and stdx source pins select the published commits',()=>{
   const {std,stdx}=loadPins().repos;
-  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'adccef5794e5c590f758028934852e9cf4fe33c6'});
-  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'79eac1efbea2b5e810ae1d9a2d25b0032a7f4b26'});
+  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'cb8c74d03a8fcc1d82228ec3d04468c9b099517c'});
+  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'5bee02e23199eb05c20a44c080e1a387d1fa41cb'});
 });
 
 test('source pins select the expected LLVM revision',()=>{
@@ -3740,6 +3740,27 @@ test('startStage with preferHostCjpm refreshes cjpm from host for full-bootstrap
   for(const file of ['tools/bin/cjpm','tools/config/cangjie-repo.toml'])
     assert.equal(fs.readFileSync(path.join(out,file),'utf8'),'pinned-host');
   assert.equal(fs.readFileSync(path.join(out,'bin/cjc'),'utf8'),'prev compiler');
+});
+
+test('wireAttributeHeader preserves class AttributeInfo when updating an installed compiler header',()=>{
+  const enums=fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8');
+  const existing=[
+    '#ifndef CANGJIE_CHIR_ATTRIBUTEINFO_H',
+    '#include <bitset>',
+    'namespace Cangjie::CHIR {',
+    'enum class Attribute {',
+    '    OLD_STUB,',
+    '    ATTR_END',
+    '};',
+    'class AttributeInfo { std::bitset<64> bits; };',
+    '}',
+    '#endif',
+  ].join('\n');
+  const merged=wireAttributeHeader(enums,existing);
+  assert.match(merged,/\bclass\s+AttributeInfo\s*\{/);
+  assert.match(merged,/EXCLAVE,\n\s*ATTR_END/);
+  assert.doesNotMatch(merged,/OLD_STUB/);
+  assert.doesNotMatch(wireAttributeHeader(enums),/\bclass\s+AttributeInfo\s*\{/);
 });
 
 test('startStage takes cjdb libraries from the native compiler without importing its runtime',t=>{

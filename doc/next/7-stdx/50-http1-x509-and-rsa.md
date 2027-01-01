@@ -1,0 +1,1 @@
+- **HTTP/1.1、X.509 与 RSA OAEP 加固**：修复 X.509 主题备选名未拒绝逗号/换行导致注入、名称含 NUL 被截断、Teletex/BMP/Universal 字符串解码异常、多值 RDN 漏读以及单个损坏证书文件阻断 `systemRootCerts()` 的问题，并支持解析 `TRUSTED CERTIFICATE` PEM；修复 RSA OAEP 恰好等于 `2*hash+2` 字节密钥漏检；修复 HTTP/1.1 升级被拒后连接无法回池、代理目标泄漏 URL fragment、已知长度请求体按声明长度一次性分配、HTTP/1.0 `Keep-Alive` 参数解析与超时溢出，以及 `Host`/`CONNECT` 中 IPv6 地址未加方括号的问题。
