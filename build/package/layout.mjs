@@ -24,17 +24,11 @@ import { wasip3Files } from '../wasip3/layout.mjs';
 const toPosix = (rel) => rel.split(path.sep).join('/');
 
 const NODE_BINARIES = Object.freeze(['tools/bin/node', 'tools/bin/node.exe']);
-const HLE_SHARE = 'tools/share/hle';
+const HLE_PARSER = 'tools/dtsparser';
 /** build-llvm.mjs writes the prebuilt shim here, in the native base and every SDK built on it. */
 export const SELF_HOST_LLVM_SHIM = 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o';
-/**
- * Pre-rename location of SELF_HOST_LLVM_SHIM. Native bases and CI SDKs from earlier Prepare runs
- * (which ci.yml may still select) carry only this one, so build-compiler.mjs falls back to it and
- * user SDK packaging strips it. Drop it once no consumable Prepare run predates the rename.
- */
 /** Static pass archive (~54 MB) that build-compiler.mjs links into cjc: CI-only handoff. */
 export const CANGJIE_PASSES_ARCHIVE = 'third_party/llvm/lib/libcjcj-llvm-passes.a';
-export const LEGACY_SELF_HOST_LLVM_SHIM = 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
 /**
  * LLVM headers and the prebuilt cjselfhost_llvmshim.o that build-compiler.mjs reads
  * from its parent SDK (CJCJ_LLVM_INCLUDE_DIR, CJCJ_LLVM_SHIM_O) to relink the
@@ -48,15 +42,7 @@ export const SELF_HOST_LLVM_HANDOFFS = Object.freeze([
   // User SDKs keep libcjcj-llvm-passes-plugin.{so,dylib,dll}, which the driver loads for opt/LTO.
   CANGJIE_PASSES_ARCHIVE,
   path.posix.dirname(SELF_HOST_LLVM_SHIM),
-  path.posix.dirname(LEGACY_SELF_HOST_LLVM_SHIM),
 ]);
-
-/** The shim object under `native`: the current path, else a pre-rename native base's copy. */
-export function selfHostLlvmShim(native) {
-  const current = path.join(native, SELF_HOST_LLVM_SHIM);
-  const legacy = path.join(native, LEGACY_SELF_HOST_LLVM_SHIM);
-  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
-}
 
 /** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
 export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
@@ -64,8 +50,11 @@ export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js
 // npm postinstall runs after packaging has dropped node_modules. Keep HLE's
 // proxy, redirect and checksum handling, but use the same asset as Prepare.
 function stageDtsParser(parser, sdk, platform) {
-  if (!fs.existsSync(parser)) return;
-  const dest = path.join(sdk, 'tools/dtsparser');
+  if (!fs.existsSync(parser)) {
+    if (fs.existsSync(path.join(sdk, 'tools/bin/hle' + platform.exe))) throw Error('hle parser is missing: ' + parser);
+    return;
+  }
+  const dest = path.join(sdk, HLE_PARSER);
   ensureDir(dest);
   for (const name of DTSPARSER_FILES) {
     const from = path.join(parser, name);
@@ -97,8 +86,8 @@ function stageDtsParser(parser, sdk, platform) {
  * User-facing SDK install manifest.  Every path copied from a host SDK is named
  * here, so build handoffs added to the host tree (share/, .host/, stdx/, LLVM
  * headers, the self-host shim, scratch directories, ...) remain outside the
- * package by default.  HLE's parser files are copied to their final location by
- * stagePackagedSdk rather than staging its build-time tools/share/hle tree.
+ * package by default.  stagePackagedSdk copies only HLE's own parser files from
+ * tools/dtsparser, not the node_modules and dependency manifest next to them.
  */
 export const PACKAGED_SDK_MANIFEST = Object.freeze({
   files: Object.freeze([
@@ -214,21 +203,8 @@ export function stagePackagedSdk(source, dest, platform, { ci = false } = {}) {
     !NODE_BINARIES.includes(rel) && !prunedPythonPath(rel) && !SELF_HOST_LLVM_HANDOFFS.includes(rel);
   for (const rel of PACKAGED_SDK_MANIFEST.directories) copyManifestTree(sourceRoot, destRoot, rel, filter);
   if (ci) for (const rel of SELF_HOST_LLVM_HANDOFFS) copyManifestTree(sourceRoot, destRoot, rel);
-  stageDtsParser(path.join(sourceRoot, HLE_SHARE, 'dtsparser'), destRoot, platform);
+  stageDtsParser(path.join(sourceRoot, HLE_PARSER), destRoot, platform);
   return platform;
-}
-
-/**
- * Moves the hle parser scripts to the official tools/dtsparser/ location and
- * drops tools/share/hle (node_modules, dependency manifest). hle then runs the
- * parser with `node` from PATH, exactly like the official release.
- */
-export function alignHleLayout(sdk, platform) {
-  const share = path.join(sdk, HLE_SHARE);
-  stageDtsParser(path.join(share, 'dtsparser'), sdk, platform);
-  rmrf(share);
-  const toolsShare = path.join(sdk, 'tools/share');
-  if (fs.existsSync(toolsShare) && fs.readdirSync(toolsShare).length === 0) fs.rmdirSync(toolsShare);
 }
 
 const LEGACY_SDK_DIRECTORIES = Object.freeze([
@@ -241,7 +217,8 @@ const FORBIDDEN_SDK_PATHS = Object.freeze([
   'share',
   'stdx',
   ...NODE_BINARIES,
-  HLE_SHARE,
+  HLE_PARSER + '/node_modules',
+  HLE_PARSER + '/dependencies.json',
 ]);
 
 /**

@@ -277,7 +277,7 @@ class InProcessGateTest {
             opts.sanitizerType = SanitizerType.ADDRESS
             @Expect(ShouldUseInProcessBackend(opts, 8))
             let address = BuildInProcessBackendConfig(opts)
-            @Expect(address.passes, "default<O2>,asan-module")
+            @Expect(address.passes, "default<O2>,asan")
             @Expect(address.clArgs.contains("-cj-asan=true") && !address.clArgs.contains("-tsan"))
             opts.sanitizerType = SanitizerType.HWADDRESS
             @Expect(ShouldUseInProcessBackend(opts, 8))

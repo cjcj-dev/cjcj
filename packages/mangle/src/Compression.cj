@@ -187,56 +187,6 @@ public class ParseState {
     public init() {}
 }
 
-// Out-parameter for the compressed name. `append` accumulates into a StringBuilder so building a
-// name costs O(output) instead of one full String copy per fragment; `value` materializes lazily
-// and stays a plain cached read when nothing was appended (DeCompression only reads it).
-public class StringRef {
-    private var text: String
-    private var buffer: Option<StringBuilder> = None
-    private var dirty: Bool = false
-
-    public init(value: String) {
-        this.text = value
-    }
-
-    public mut prop value: String {
-        get() {
-            if (dirty) {
-                if (let Some(sb) <- buffer) {
-                    text = sb.toString()
-                }
-                dirty = false
-            }
-            text
-        }
-        set(v) {
-            text = v
-            buffer = None
-            dirty = false
-        }
-    }
-
-    public func append(piece: String): Unit {
-        let sb = match (buffer) {
-            case Some(existing) => existing
-            case None =>
-                let created = StringBuilder()
-                created.append(text)
-                buffer = Some(created)
-                created
-        }
-        sb.append(piece)
-        dirty = true
-    }
-}
-
-public class IntRef {
-    public var value: Int64
-    public init(value: Int64) {
-        this.value = value
-    }
-}
-
 // Base62 tree id used by back-references. Formats the id directly instead of
 // round-tripping it through a decimal String, which allocated three temporaries
 // per back-reference: id 0 -> wildcard, id n -> base62(n - 1) + wildcard.

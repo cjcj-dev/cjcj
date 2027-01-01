@@ -25,7 +25,6 @@ import { wasip2Directories } from './wasip2/layout.mjs';
 import { wasip3Directories } from './wasip3/layout.mjs';
 import {
   WASM_STDX_KEY,
-  alignHleLayout,
   assertCiRunAttestsCommit,
   assertCleanSdkLayout,
   assertStdxInstall,
@@ -201,7 +200,6 @@ async function pack() {
     // Regenerate envsetup from build/templates so a host SDK's copy (possibly from an older
     // build) never ships; the templates expose no stdx paths, matching the standalone zip.
     installEnvsetup(sdk, platform);
-    alignHleLayout(sdk, platform);
     fs.accessSync(sdk + '/LICENSE');
     fs.accessSync(sdk + '/envsetup.sh');
     if (platform.os === 'win32') {

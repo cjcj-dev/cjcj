@@ -71,7 +71,7 @@ import {
   validatePgoProfile,
 } from './compiler/pgo.mjs';
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
-import { CANGJIE_PASSES_ARCHIVE, selfHostLlvmShim } from './package/layout.mjs';
+import { CANGJIE_PASSES_ARCHIVE, SELF_HOST_LLVM_SHIM } from './package/layout.mjs';
 import {
   checkStaticlibMembers,
   packStaticlibs,
@@ -831,7 +831,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     });
   }
   const commit = runCapture('git', ['-C', source, 'rev-parse', 'HEAD']).trim();
-  const shim = selfHostLlvmShim(native);
+  const shim = path.join(native, SELF_HOST_LLVM_SHIM);
   const stageEnv = cleanSdkEnvironment(stage1 ? host : sdk, hostPlatformKey);
   const env = {
     ...(darwinCross ? darwinCrossEnvironment(darwinCross, stageEnv) : stageEnv),

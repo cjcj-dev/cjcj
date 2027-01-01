@@ -41,8 +41,6 @@
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/SafepointIRVerifier.h"
-#include "llvm/InitializePasses.h"
-#include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Scalar.h"
 #include "cjcj/Transforms/Scalar/CJFillMetadata.h"
@@ -2646,75 +2644,3 @@ PreservedAnalyses CJSpecificOpt::run(Module &M, ModuleAnalysisManager &) const {
   }
   return PreservedAnalyses::all();
 }
-
-// The legacy pass manager entry points were part of the in-tree LLVM build.
-// The out-of-tree plugin exposes the new pass manager implementation below.
-#if 0
-namespace {
-class CJMemsetLoweringLegacyPass : public ModulePass {
-public:
-  static char ID;
-
-  CJMemsetLoweringLegacyPass() : ModulePass(ID) {
-    initializeCJMemsetLoweringLegacyPassPass(*PassRegistry::getPassRegistry());
-  }
-
-  bool runOnModule(Module &M) override {
-    // cj.memset is overloaded on its destination pointer. Visit the users
-    // of its declarations so already-lowered modules incur no IR body scan.
-    // Legalization is also required for direct llc input with optnone.
-    bool Changed = false;
-    for (Function &F : M) {
-      if (F.getIntrinsicID() != Intrinsic::cj_memset)
-        continue;
-      for (Use &U : make_early_inc_range(F.uses())) {
-        auto *CI = dyn_cast<IntrinsicInst>(U.getUser());
-        if (!CI || !CI->isCallee(&U))
-          continue;
-        lowerCJMemset(CI);
-        Changed = true;
-      }
-    }
-    return Changed;
-  }
-};
-
-class CangjieSpecificOptLegacyPass : public ModulePass {
-public:
-  static char ID;
-  unsigned OptLevel;
-  bool OptForSize;
-
-  explicit CangjieSpecificOptLegacyPass(unsigned OptLevel = 0,
-                                        bool OptForSize = false)
-      : ModulePass(ID), OptLevel(OptLevel), OptForSize(OptForSize) {
-    initializeCangjieSpecificOptLegacyPassPass(
-        *PassRegistry::getPassRegistry());
-  }
-  ~CangjieSpecificOptLegacyPass() = default;
-
-  bool runOnModule(Module &M) override {
-    return processCangjieIR(M, OptLevel, OptForSize);
-  }
-};
-} // namespace
-
-char CangjieSpecificOptLegacyPass::ID = 0;
-
-ModulePass *llvm::createCangjieSpecificOptLegacyPass(unsigned OptLevel,
-                                                     bool OptForSize) {
-  return new CangjieSpecificOptLegacyPass(OptLevel, OptForSize);
-}
-
-INITIALIZE_PASS(CangjieSpecificOptLegacyPass, "cj-specific-opt",
-                "Cangjie Specific Optimize", false, false)
-
-char CJMemsetLoweringLegacyPass::ID = 0;
-
-ModulePass *llvm::createCJMemsetLoweringLegacyPass() {
-  return new CJMemsetLoweringLegacyPass();
-}
-
-INITIALIZE_PASS(CJMemsetLoweringLegacyPass, "cj-memset-lowering",
-                "Cangjie memset lowering", false, false)
-#endif

@@ -11,7 +11,6 @@ import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
 import { assertSdkComponents, javaInteropFiles, releaseTools } from '../../build/extras/components.mjs';
 import {
-  LEGACY_SELF_HOST_LLVM_SHIM,
   SELF_HOST_LLVM_HANDOFFS,
   SELF_HOST_LLVM_SHIM,
   STDX_HOSTS,
@@ -28,7 +27,6 @@ import {
   relocatedSelfCompile,
   relocatedTestArgs,
   releaseArchiveSets,
-  selfHostLlvmShim,
   stripPackagedBinaries,
   stagePackagedSdk,
   verifiedReleaseAssets,
@@ -96,8 +94,6 @@ const SELF_HOST_HANDOFF_FILES = [
   'third_party/llvm/include/llvm/IR/Module.h',
   'third_party/llvm/include/llvm-c/Core.h',
   'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o',
-  // Pre-rename native bases still carry it; user SDKs must strip it as well.
-  'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
 ];
 
 function fakeHostSdk(root) {
@@ -117,15 +113,15 @@ function fakeHostSdk(root) {
   put(root + '/tools/bin/hle', 'hle');
   put(root + '/tools/bin/node', 'node binary');
   for (const name of ['analysis.js', 'package.json'])
-    put(root + '/tools/share/hle/dtsparser/' + name, name);
-  put(root + '/tools/share/hle/dtsparser/download-binary.js', `const RELEASE_TAG = 'old';
+    put(root + '/tools/dtsparser/' + name, name);
+  put(root + '/tools/dtsparser/download-binary.js', `const RELEASE_TAG = 'old';
 const BINARY_URLS = {};
 const BINARY_SHA256 = {};
 const ALLOWED_DOWNLOAD_HOSTS = new Set(['old.example']);
 verifyDownload();`);
-  put(root + '/tools/share/hle/dtsparser/node_modules/typescript/package.json', '{}');
-  put(root + '/tools/share/hle/dtsparser/node_modules/.bin/cjbind', 'cjbind');
-  put(root + '/tools/share/hle/dependencies.json', '{}');
+  put(root + '/tools/dtsparser/node_modules/typescript/package.json', '{}');
+  put(root + '/tools/dtsparser/node_modules/.bin/cjbind', 'cjbind');
+  put(root + '/tools/dtsparser/dependencies.json', '{}');
   put(root + '/tools/share/java/cjprof.jar', 'jar');
   put(root + '/third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py', 'lldb');
   put(root + '/third_party/llvm/bin/lldb', 'lldb');
@@ -154,7 +150,7 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   fs.mkdirSync(dir + '/fresh');
   assert.equal(spawnSync('tar', ['-xzf', main, '-C', dir + '/fresh']).status, 0);
   const sdk = dir + '/fresh/cangjie';
-  for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/share/hle', ...SELF_HOST_LLVM_HANDOFFS])
+  for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/dtsparser/node_modules', ...SELF_HOST_LLVM_HANDOFFS])
     assert.equal(exists(sdk, rel), false, rel + ' must not ship in the main SDK');
   assert.ok(exists(sdk, 'third_party/llvm/lib/libLLVM.so.23.1') && exists(sdk, 'third_party/llvm/bin/lldb'), 'LLVM runtime is kept');
   for (const name of ['analysis.js', 'package.json'])
@@ -185,7 +181,6 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
   for (const rel of [
     'internal-scratch/marker',
     'third_party/llvm/include/llvm/IR/Module.h',
-    'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
     'runtime/include/Cangjie.h',
     'include/cangjie/Cangjie.h',
   ]) put(source + '/' + rel, rel);
@@ -194,9 +189,8 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'internal-scratch',
     'third_party/llvm/include',
     'third_party/llvm/runtime_shim',
-    'third_party/llvm/fixed-llc',
     'tools/bin/node',
-    'tools/share/hle',
+    'tools/dtsparser/node_modules',
     'stdx',
     'share',
   ]) assert.equal(exists(dest, rel), false, rel);
@@ -211,6 +205,16 @@ test('stagePackagedSdk copies only the allowlisted install manifest', (t) => {
     'tools/share/java/cjprof.jar',
     'tools/dtsparser/analysis.js',
   ]) assert.equal(exists(dest, rel), true, rel);
+});
+
+test('stagePackagedSdk refuses to ship hle without its parser', (t) => {
+  const dir = tmp(t, 'hle-parser-');
+  fakeHostSdk(dir + '/host');
+  fs.rmSync(dir + '/host/tools/dtsparser', { recursive: true });
+  const stage = () => stagePackagedSdk(dir + '/host', dir + '/sdk', sdkPlatform('linux-x64'));
+  assert.throws(stage, /hle parser is missing/);
+  fs.rmSync(dir + '/host/tools/bin/hle');
+  assert.doesNotThrow(stage);
 });
 
 test('HLE postinstall uses the target cjbind pin and keeps checksum verification', t => {
@@ -568,13 +572,12 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     'stdx',
     'tools/bin/node',
     'tools/bin/node.exe',
-    'tools/share/hle',
-    'tools/share/hle/dtsparser',
-    'tools/share/hle/dtsparser/node_modules',
+    'tools/dtsparser/node_modules',
+    'tools/dtsparser/node_modules/typescript',
+    'tools/dtsparser/dependencies.json',
     'third_party/llvm/include',
     'third_party/llvm/include/llvm/IR',
     'third_party/llvm/runtime_shim',
-    'third_party/llvm/fixed-llc',
     PY + 'lib/python3.11/test',
     PY + 'lib/python3.11/config-3.11-x86_64-linux-gnu',
     PY + 'lib/python3.11/site-packages/pip',
@@ -624,7 +627,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'third_party/llvm/include',
     'third_party/llvm/lib/libcjcj-llvm-passes.a',
     'third_party/llvm/runtime_shim',
-    'third_party/llvm/fixed-llc',
   ]);
   const dir = tmp(t, 'pkg-handoffs-');
   const source = dir + '/host-sdk';
@@ -634,7 +636,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'internal-scratch/marker',
     'third_party/llvm/include-extra/x.h',
     'third_party/llvm/runtime_shim.txt',
-    'third_party/llvm/fixed-llc.txt',
     'third_party/llvm/lib/include/x.h',
     'third_party/llvm/bin/llvm-strip',
     'third_party/other/include/x.h',
@@ -650,8 +651,6 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'third_party/llvm/include/llvm-c/Core.h',
     'third_party/llvm/runtime_shim',
     'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o',
-    'third_party/llvm/fixed-llc',
-    'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',
   ];
   for (const rel of handoffs) {
     assert.equal(exists(user, rel), false, 'user SDK omits ' + rel);
@@ -679,10 +678,9 @@ test('stagePackagedSdk installs the self-host LLVM handoffs into the CI SDK only
     'share',
     'stdx',
     'tools/bin/node',
-    'tools/share/hle',
+    'tools/dtsparser/node_modules',
     'third_party/llvm/include-extra',
     'third_party/llvm/runtime_shim.txt',
-    'third_party/llvm/fixed-llc.txt',
     'third_party/other',
     PY + 'lib/python3.11/test',
     PY + 'lib/python3.11/site-packages/pip',
@@ -703,7 +701,7 @@ test('assertCleanSdkLayout rejects leaked self-host LLVM handoffs unless the CI 
     put(sdk + '/' + rel, 'x');
     assert.throws(
       () => assertCleanSdkLayout(sdk),
-      new RegExp('forbidden packaged SDK path: third_party/llvm/(?:include|runtime_shim|fixed-llc)$'),
+      new RegExp('forbidden packaged SDK path: third_party/llvm/(?:include|runtime_shim)$'),
       rel,
     );
     assert.doesNotThrow(() => assertCleanSdkLayout(sdk, { selfHostHandoffs: true }), rel);
@@ -760,22 +758,6 @@ test('package-sdk regenerates a stale host envsetup instead of shipping it', (t)
     fs.readFileSync(dir + '/fresh/cangjie/envsetup.sh', 'utf8'),
     fs.readFileSync(expected + '/envsetup.sh', 'utf8'),
   );
-});
-
-test('the self-host LLVM shim prefers the current handoff and falls back to a pre-rename native base', (t) => {
-  assert.equal(SELF_HOST_LLVM_SHIM, 'third_party/llvm/runtime_shim/cjselfhost_llvmshim.o');
-  assert.equal(LEGACY_SELF_HOST_LLVM_SHIM, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o');
-  const native = tmp(t, 'native-');
-  const current = path.join(native, SELF_HOST_LLVM_SHIM);
-  const legacy = path.join(native, LEGACY_SELF_HOST_LLVM_SHIM);
-  // Neither exists: report the current path so callers rebuild or fail against it.
-  assert.equal(selfHostLlvmShim(native), current);
-  put(legacy, 'legacy');
-  assert.equal(selfHostLlvmShim(native), legacy);
-  put(current, 'current');
-  assert.equal(selfHostLlvmShim(native), current);
-  fs.rmSync(legacy);
-  assert.equal(selfHostLlvmShim(native), current);
 });
 
 test('assertWasmStdxInstall names every missing file of every tuple and needs no dynamic stdx', (t) => {

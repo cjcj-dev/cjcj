@@ -525,18 +525,15 @@ function assertPromotableRun({ repo, runId, mode, sha, version, api }) {
   const fail = (reason) => { throw Error(`promote_run_id run ${runId} ${reason}`); };
   const run = verifyReleaseProvenance({ repo, runId, sha, version, ...api });
   const full = computeReleasePlan({ mode, bootstrap: 'full' });
-  const nonDarwinPackages = {
+  const packages = {
     'package-windows-native': full.package_windows_native_matrix.include,
     'package-windows-cross': full.package_windows_cross_matrix.include,
     'package-linux-x64': full.package_linux_x64_matrix.include,
     'package-linux-aarch64': full.package_linux_aarch64_matrix.include,
-  };
-  const darwinPackages = {
     'package-darwin-native': full.package_darwin_native_matrix.include,
     'package-darwin': full.package_darwin_matrix.include,
     'package-darwin-x64': full.package_darwin_x64_matrix.include,
   };
-  const packages = { ...nonDarwinPackages, ...darwinPackages };
   const jobs = listRunJobs({ repo, runId, ...api });
   // GitHub names a matrix job "<job> (<value>, <value>, ...)", cut to 100 characters, and other jobs "<job>".
   const matchingJobs = (id) => jobs.filter(({ name }) => name === id || name.startsWith(`${id} (`));
@@ -546,28 +543,13 @@ function assertPromotableRun({ repo, runId, mode, sha, version, api }) {
     if (bad.length) fail(`has unsuccessful jobs: ${bad.map((job) => `${job.name}: ${job.conclusion}`).join('; ')}`);
     if (found.length !== expected) fail(`has ${found.length} ${id} jobs, expected ${expected}`);
   };
-  const legacyNonDarwin = matchingJobs('package-non-darwin');
-  const splitNonDarwinCount = Object.keys(nonDarwinPackages).reduce((n, id) => n + matchingJobs(id).length, 0);
-  if (legacyNonDarwin.length > 0 && splitNonDarwinCount === 0) {
-    const expectedLegacy = Object.values(nonDarwinPackages).reduce((n, rows) => n + rows.length, 0);
-    checkJobs('package-non-darwin', expectedLegacy);
-  } else {
-    if (legacyNonDarwin.length > 0) checkJobs('package-non-darwin', 0);
-    for (const [id, rows] of Object.entries(nonDarwinPackages)) checkJobs(id, rows.length);
-  }
-  for (const [id, rows] of Object.entries(darwinPackages)) checkJobs(id, rows.length);
+  for (const [id, rows] of Object.entries(packages)) checkJobs(id, rows.length);
   // Linux and Windows execute --verify-relocated inside each packaging job.
   // A green job with a skipped smoke step is not evidence of a smoke test.
-  for (const id of ['linux-x64', 'linux-aarch64', 'windows-x64']) {
-    const smoke = 'smoke-' + id;
-    if (matchingJobs(smoke).length) checkJobs(smoke, 1);
-    else {
-      const family = id === 'windows-x64' ? 'package-windows-native' : 'package-' + id;
-      const rows = legacyNonDarwin.length ? legacyNonDarwin : matchingJobs(family);
-      if (!rows.every(job => stepOk(job, 'Package and test relocated SDK'))) fail(`missing successful ${smoke} verification`);
-    }
+  for (const id of ['package-linux-x64', 'package-linux-aarch64', 'package-windows-native']) {
+    if (!matchingJobs(id).every((job) => stepOk(job, 'Package and test relocated SDK')))
+      fail(`missing successful ${id} relocation test`);
   }
-  checkJobs('smoke-darwin', 0);
   for (const arch of ['arm64', 'x64']) {
     const id = 'smoke-darwin-' + arch;
     checkJobs(id, 1);

@@ -80,10 +80,8 @@ export function verifyInstalledTools({
   }
   // Only host SDKs and packages after npm install contain HLE's cjbind.
   // Exercise the actual HLE arguments without requiring network access.
-  const cjbind = ['tools/share/hle/dtsparser', 'tools/dtsparser']
-    .map(dir => path.join(sdk, dir, 'node_modules/.bin/cjbind' + platform.exe))
-    .find(file => exists(file));
-  if (cjbind) {
+  const cjbind = path.join(sdk, 'tools/dtsparser/node_modules/.bin/cjbind' + platform.exe);
+  if (exists(cjbind)) {
     const header = path.resolve(cwd, 'cjbind-smoke.h');
     const output = path.resolve(cwd, 'cjbind-smoke.cj');
     fs.writeFileSync(header, 'int add(int x, int y);\n');
