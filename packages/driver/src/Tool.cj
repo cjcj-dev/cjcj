@@ -413,10 +413,10 @@ public class Tool {
             if (verbose) { println(FileUtil.Normalize(GetCommandString())) }
             if (let Some(activeLease) <- lease) {
                 return ThreadFuture(ConcurrencyBudget.Get().SpawnWithLease(
-                    activeLease, { => InternalImplementedCommandExec() }))
+                    activeLease, InternalCommandInSession()))
             }
             Semaphore.Get().Acquire()
-            return ThreadFuture(ConcurrencyBudget.Get().SpawnUnbudgeted({ => InternalImplementedCommandExec() }))
+            return ThreadFuture(ConcurrencyBudget.Get().SpawnUnbudgeted(InternalCommandInSession()))
         }
         // Expand the deferred object lists before measuring and serializing.
         let commandLine = PrepareWindowsToolCommandLine(GetFullArgs())
@@ -462,10 +462,10 @@ public class Tool {
         if (toolType == ToolType.INTERNAL_IMPLEMENTED) {
             if (let Some(activeLease) <- lease) {
                 return ThreadFuture(ConcurrencyBudget.Get().SpawnWithLease(
-                    activeLease, { => InternalImplementedCommandExec() }))
+                    activeLease, InternalCommandInSession()))
             }
             Semaphore.Get().Acquire()
-            return ThreadFuture(ConcurrencyBudget.Get().SpawnUnbudgeted({ => InternalImplementedCommandExec() }))
+            return ThreadFuture(ConcurrencyBudget.Get().SpawnUnbudgeted(InternalCommandInSession()))
         }
         let argvValues = GetFullArgs()
         let environmentValues = BuildEnvironmentVector()
@@ -574,6 +574,12 @@ public class Tool {
         builder.append(" ")
         builder.append(argBuilder.toString())
         return builder.toString()
+    }
+
+    // Evaluated on the compiling thread: the worker has no session of its own.
+    private func InternalCommandInSession(): () -> Bool {
+        let session = TempFileManager.Instance()
+        return { => session.Bind<Bool>({ => InternalImplementedCommandExec() }) }
     }
 
     private func InternalImplementedCommandExec(): Bool {

@@ -147,9 +147,16 @@ public class Driver {
         if (driverOptions.enableTimeTrace) {
             TimeTrace.Enable(driverOptions.timeTracePath)
         }
-        if (!TempFileManager.Instance().Init(driverOptions, false)) {
-            return false
+        // Every child process and frontend task has been joined when the session closes.
+        let session = TempFileManager.Open(driverOptions, false) ?? return false
+        var succeeded = false
+        try (scope = session) {
+            succeeded = CompileAndLink()
         }
+        return succeeded
+    }
+
+    private func CompileAndLink(): Bool {
         if (!ExecuteFrontendPhase(this)) {
             DiscardPendingCachedAst()
             return false

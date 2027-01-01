@@ -10,7 +10,7 @@ import std.fs.Directory as FSDirectory
 import cjcj::basic.VfsFile as File
 @When[os == "JS"]
 import cjcj::basic.VfsDirectory as FSDirectory
-import std.sync.AtomicUInt8
+import std.sync.{AtomicReference, AtomicUInt8, Mutex}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
 
 internal let DEFAULT_EXECUTABLE_NAME = "main"
@@ -92,8 +92,27 @@ private struct TempFileOptions {
     }
 }
 
-public class TempFileManager {
-    private static let singleton = TempFileManager()
+// Immutable snapshot of the sessions a fatal signal has to clean up.
+private class LiveSessions {
+    let managers: Array<TempFileManager>
+
+    init(managers: Array<TempFileManager>) {
+        this.managers = managers
+    }
+}
+
+// The temporary files of one compilation. Open() gives each compilation its own
+// session and close() removes exactly the files that session registered.
+public class TempFileManager <: Resource {
+    // Code below the driver finds its session through the compiling thread. Code
+    // that never opened one (and a signal thread) shares this preallocated manager.
+    private static let unscoped = TempFileManager()
+    private static let current = ThreadLocal<TempFileManager>()
+    private static let liveMutex = Mutex()
+    // Writers publish a new snapshot, so a signal handler reads it without a lock.
+    private static let live = AtomicReference<LiveSessions>(LiveSessions([]))
+    private var outer: CoreOption<TempFileManager> = None
+    private var closed: Bool = false
     private var isCjcFrontend: Bool = false
     private var opts: TempFileOptions = TempFileOptions()
     private var tempDir: String = ""
@@ -106,8 +125,69 @@ public class TempFileManager {
 
     private init() {}
 
+    // Starts a session and makes it current on this thread until close().
+    public static func Open(options: GlobalOptions, isFrontend: Bool): CoreOption<TempFileManager> {
+        let session = TempFileManager()
+        session.outer = Current()
+        current.set(session)
+        var opened = false
+        try {
+            opened = session.Init(options, isFrontend)
+        } finally {
+            if (!opened) { session.close() }
+        }
+        return if (opened) { Some(session) } else { None }
+    }
+
+    // The session of the compilation running on this thread.
     public static func Instance(): TempFileManager {
-        return singleton
+        return Current() ?? unscoped
+    }
+
+    // Sessions may close out of order; a closed one is never current again.
+    private static func Current(): CoreOption<TempFileManager> {
+        var session = current.get()
+        while (let Some(manager) <- session && manager.closed) {
+            session = manager.outer
+        }
+        return session
+    }
+
+    // Runs body with this session current. Worker threads do not inherit it.
+    public func Bind<T>(body: () -> T): T {
+        let previous = current.get()
+        current.set(this)
+        try {
+            return body()
+        } finally {
+            current.set(previous)
+        }
+    }
+
+    public func isClosed(): Bool {
+        return closed
+    }
+
+    public func close(): Unit {
+        if (closed) { return }
+        closed = true
+        current.set(Current())
+        try {
+            DeleteTempFiles()
+        } finally {
+            SetLive(false)
+        }
+    }
+
+    private func SetLive(add: Bool): Unit {
+        synchronized(liveMutex) {
+            let managers = ArrayList<TempFileManager>()
+            for (manager in live.load().managers where !refEq(manager, this)) {
+                managers.add(manager)
+            }
+            if (add) { managers.add(this) }
+            live.store(LiveSessions(managers.toArray()))
+        }
     }
 
     public func Init(options: GlobalOptions, isFrontend: Bool): Bool {
@@ -121,6 +201,7 @@ public class TempFileManager {
         }
         deletedFiles.clear()
         deleteState.store(NOT_DELETED)
+        SetLive(true)
         if (!InitOutputDir()) {
             return false
         }
@@ -220,9 +301,22 @@ public class TempFileManager {
         }
         deletedFiles.clear()
         deleteState.store(DELETED)
+        SetLive(false)
     }
 
+    // A fatal signal ends every compilation in the process, and its handler may run
+    // on a thread without a session. Sweep all of them without locking or allocating.
     public func DeleteTempFilesSignalSafe(): Unit {
+        DeleteOwnFilesSignalSafe()
+        let managers = live.load().managers
+        var i = 0
+        while (i < managers.size) {
+            managers[i].DeleteOwnFilesSignalSafe()
+            i++
+        }
+    }
+
+    private func DeleteOwnFilesSignalSafe(): Unit {
         if (!deleteState.compareAndSwap(NOT_DELETED, DELETING)) {
             return
         }

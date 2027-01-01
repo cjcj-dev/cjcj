@@ -61,18 +61,13 @@ public func RunDriverMain(args: Array<String>): Int64 {
             throw e
         } finally {
             // Frontend owners have joined their AST task before this outer
-            // scope releases process resources. Attempt all three cleanups;
+            // scope releases process resources. Attempt both cleanups;
             // never replace the original compiler exception with a close error.
             var cleanupFailure: Option<Exception> = None
             try {
-                TempFileManager.Instance().DeleteTempFiles()
-            } catch (e: Exception) {
-                cleanupFailure = Some(e)
-            }
-            try {
                 RuntimeInit.GetInstance().CloseRuntime()
             } catch (e: Exception) {
-                cleanupFailure = Some(cleanupFailure ?? e)
+                cleanupFailure = Some(e)
             }
             try {
                 diag.close()
