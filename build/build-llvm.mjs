@@ -114,7 +114,6 @@ const out = path.resolve(options.out);
 const work = path.resolve(options.work || out + '.build');
 const compiler = sources + '/compiler';
 const llvm = sources + '/llvm';
-const runtime = sources + '/runtime';
 const jobsCount = options.jobs || jobs;
 if (hostToolsOnly) {
   const hostEnv = { ...nativeBuildEnvironment(platform), CMAKE_BUILD_PARALLEL_LEVEL: jobsCount };
@@ -140,7 +139,6 @@ if (hostToolsOnly) {
     '-DLLDB_ENABLE_LZMA=OFF',
     '-DLLDB_ENABLE_LIBXML2=OFF',
     '-DCANGJIE_ROOT=' + compiler,
-    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
     ...hostLaunch,
   ], { env: hostEnv });
   const tools = llvmHostTools(false);
@@ -446,7 +444,6 @@ function buildHostTablegens() {
     '-DLLDB_ENABLE_LZMA=OFF',
     '-DLLDB_ENABLE_LIBXML2=OFF',
     '-DCANGJIE_ROOT=' + compiler,
-    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
     ...launch,
   ], { env });
   run('cmake', [
@@ -534,7 +531,6 @@ function buildAndInstallLlvm() {
     '-DCLANG_INCLUDE_DOCS=OFF',
     ...unusedToolFlags(),
     '-DCJ_LLVM_COMMIT=' + sha,
-    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
     ...(win ? ['-DCOMPILER_RT_INCLUDE_TESTS=OFF', '-DLLVM_SPLIT_LLVM_DYLIB=ON'] : []),
     // An empty value clears a CJ_MIMALLOC_SOURCE_DIR cached by an earlier enabled build in the same --work.
     ...(win ? [] : ['-DCJ_MIMALLOC_SOURCE_DIR=' + (useMimalloc ? mimallocDir : '')]),
@@ -605,7 +601,6 @@ function buildAndInstallLlvm() {
     '-DCJCJ_NATIVE_NODE=' + process.execPath,
     '-DCJ_LLVM_COMMIT=' + sha,
     '-DCANGJIE_CJNATIVE_SOURCE_DIR=' + llvm,
-    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
     '-DCANGJIE_XML2_SOURCE_DIR=' + xml,
     '-DCANGJIE_LLVM_BUILD_TYPE=Release',
     '-DCANGJIE_CJDB_BUILD_TYPE=Release',

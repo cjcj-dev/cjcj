@@ -9,6 +9,16 @@ export const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const loadPins = () =>
   JSON.parse(sync.readFileSync(new URL('./pins.json', import.meta.url), 'utf8'));
 
+// Most pins (including std and stdx) are checked out under their key, at the project root.
+export const REPO_CHECKOUT_DIRS = Object.freeze({
+  cjcjRuntime: 'cjcj-runtime',
+  cjcjLibs: 'cjcj-libs',
+});
+
+export function repoCheckoutDir(out, name) {
+  return path.join(out, REPO_CHECKOUT_DIRS[name] || name);
+}
+
 /** True when the module at `url` is the script node was started with. */
 export const main = (url) =>
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(url);

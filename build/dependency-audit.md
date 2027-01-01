@@ -19,19 +19,20 @@ The three remaining GitCode URLs in `build/`, `.github/` and `tests/sdk_build/` 
   compiler install when present. Windows also keeps the compiler's copy in
   `third_party/llvm/bin`. Runtime staging excludes old seed copies.
 - Runtime, stdlib and cross component hashes omit the pin. Bootstrap, host
-  shards and cross builds fetch `runtime,cjcjRuntime,pcre2` plus target-specific
-  inputs. Neither the CMake nor the manual WASI builder needs external sources
-  for checked buffer operations.
+  shards and cross builds fetch `std,pcre2` and target-specific inputs, plus
+  `cjcjRuntime` when rebuilding the runtime. Neither the CMake nor the manual
+  WASI builder needs external sources for checked buffer operations.
 
-### Runtime pin after publication
+## Standard libraries and runtime
 
-The published `77e6ec6be5` already uses the sibling runtime's self-contained
-header in CMake, including Wasm. After `feat/009` is available on GitHub,
-replace only the `repos.runtime.sha` line in [pins.json](pins.json) with
-`"sha": "e8fd409e49b93b59a68434f355180918cb2403b5"`. That revision uses
-relative includes of `stdlib/libs/std/checked_buffer.h` and also works with
-direct native compilation. Older manual WASI inputs that require a separate
-securec include path are no longer supported.
+`repos.std` and `repos.stdx` check out directly to `std/` and `stdx/` under
+`--sources`. The std manifest, build scripts, CMake project and `libs/std/`
+share that project root. All targets build their runtime from `cjcjRuntime`;
+the seed SDK supplies bootstrap binaries and public headers.
+
+Prepare fetches `repos.runtime` only for the two Linux GC probes in
+`runtime/tests/gc_unit/`. The native base retains `runtime.ref` for artifact
+verification. The pinned LLVM already tracks `CangjieRuntimeLayout.h`.
 
 ## flatbuffers
 

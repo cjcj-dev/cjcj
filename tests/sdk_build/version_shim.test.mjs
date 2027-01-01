@@ -84,16 +84,16 @@ function localImports(entry, seen = new Set()) {
   return seen;
 }
 
-test('final-std-v5 RECIPE hashes exactly build-stdlib.mjs and its transitive imports', () => {
+test('final-std-v6 RECIPE hashes exactly build-stdlib.mjs and its transitive imports', () => {
   const workflow = read('.github/workflows/release-host-sdk.yml');
-  const recipe = workflow.match(/^\s*RECIPE: \$\{\{ hashFiles\(([^)]*)\) \}\}\s*\n\s*run: \|\n\s*runtime_sha=/m);
+  const recipe = workflow.match(/^\s*RECIPE: \$\{\{ hashFiles\(([^)]*)\) \}\}\s*\n\s*run: \|\n\s*echo "key=final-std-/m);
   assert.ok(recipe, 'final std RECIPE line not found');
   const files = [...recipe[1].matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
   assert.ok(!files.some((f) => f.includes('*')), 'final std RECIPE must not glob');
   // darwin-cross.mjs selects the Mach-O toolchain of the Linux-hosted Darwin std.
   assert.deepEqual(files, [...new Set([...localImports('build/build-stdlib.mjs'), 'build/lib/darwin-cross.mjs'])].sort());
-  assert.match(workflow, /key=final-std-v5-\$PLATFORM-/);
-  assert.doesNotMatch(workflow, /final-std-v4-/);
+  assert.match(workflow, /key=final-std-v6-\$PLATFORM-/);
+  assert.doesNotMatch(workflow, /final-std-v[45]-/);
 });
 
 test('stage 3 target cache key drops VERSION and covers native refs and build inputs', () => {

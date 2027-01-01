@@ -25,8 +25,8 @@ function sha256(value) {
  * Returns the content identity used by a cross-stdlib cache entry.
  *
  * `refs` comes from the unpacked stage2 SDK and therefore carries the exact
- * LLVM/runtime commits used by that compiler. The pin slice covers the source
- * compiler, runtime, LLVM and every downloaded cross SDK. The compiler package
+ * native base provenance. The pin slice covers the source compiler, std,
+ * cjcj-runtime, LLVM and every downloaded cross SDK. The compiler package
  * tree and target are included separately because they are not represented by
  * build/pins.json.
  */
@@ -61,7 +61,7 @@ export function crossStdCacheInputs({
     repos: {
       compiler: repos.compiler?.sha ?? '',
       llvm: repos.llvm?.sha ?? '',
-      runtime: repos.runtime?.sha ?? '',
+      std: repos.std?.sha ?? '',
       cjcjRuntime: repos.cjcjRuntime?.sha ?? '',
       // Only the wasm32 archives carry a stdx, so a stdx bump keeps every other target's cache.
       ...(wasm ? { stdx: repos.stdx?.sha ?? '', tools: repos.tools?.sha ?? '' } : {}),

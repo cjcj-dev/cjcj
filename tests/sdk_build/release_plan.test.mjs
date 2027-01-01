@@ -440,9 +440,9 @@ test('Linux->Windows final-stdlib cross-build stages MinGW libs, skips flatc .ex
   const mingw = path.join(dir, 'win-mingw'), inc = path.join(dir, 'win-include'), out = path.join(dir, 'out');
   const log = path.join(dir, 'win-std-log.json'), preload = path.join(dir, 'preload.mjs');
   const tuple = 'windows_x86_64_cjnative';
-  put(path.join(src, 'runtime/stdlib/CMakeLists.txt'), 'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package" OFF)\n');
-  put(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
-  put(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
+  put(path.join(src, 'std/CMakeLists.txt'), 'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package" OFF)\n');
+  put(path.join(src, 'std/libs/std/ast/native/CMakeLists.txt'), 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
+  put(path.join(src, 'std/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
   put(path.join(src, 'pcre2/CMakeLists.txt'), 'pcre2');
   put(path.join(sdk, 'schema/StdAstFormat.fbs'), 'fbs');
   put(path.join(sdk, 'include/flatbuffers/StdAstFormat_generated.h'), 'hdr');
@@ -501,11 +501,11 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.ok(buildCall.args.includes('--target') && buildCall.args.includes('windows-x86_64'));
   assert.equal(buildCall.args[buildCall.args.indexOf('--target-toolchain') + 1], path.join(mingw, 'bin'));
   assert.equal(buildCall.args[buildCall.args.indexOf('--target-sysroot') + 1], mingw);
-  assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/CMakeLists.txt'), 'utf8'),
+  assert.equal(fs.readFileSync(path.join(src, 'std/CMakeLists.txt'), 'utf8'),
     'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package" OFF)\n');
-  assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'utf8'),
+  assert.equal(fs.readFileSync(path.join(src, 'std/libs/std/ast/native/CMakeLists.txt'), 'utf8'),
     'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
-  assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'utf8'),
+  assert.equal(fs.readFileSync(path.join(src, 'std/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'utf8'),
     'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
   assert.ok(fs.existsSync(path.join(out, 'runtime/lib/' + tuple + '/libcangjie-std-deriving.dll')));
 });
@@ -522,10 +522,10 @@ function loadReleaseWorkflow(name = 'release') {
 for (const [workflow, job, fragment] of [
   ['release', 'host-sdk-extras-tools-darwin-x64', 'tools,stdx,compiler'],
   ['release', 'host-sdk-extras-stdx-darwin-x64', 'repos stdx,compiler'],
-  ['release-host-sdk', 'stdlib-shard', 'runtime,cjcjRuntime,pcre2'],
+  ['release-host-sdk', 'stdlib-shard', 'std,cjcjRuntime,pcre2'],
   ['release', 'host-sdk-extras-tools-darwin', 'tools,stdx,compiler'],
   ['release', 'host-sdk-extras-stdx-darwin', 'repos stdx,compiler'],
-  ['release', 'cross-std-linux', 'runtime,cjcjRuntime,pcre2'],
+  ['release', 'cross-std-linux', 'std,cjcjRuntime,pcre2'],
 ]) {
   test(`parallel sources in ${job}`, () => {
     const step = loadReleaseWorkflow(workflow).jobs[job].steps.find(s => s.run?.includes(fragment));
@@ -542,7 +542,7 @@ test('parallel sources overlap, preserve overrides and propagate checkout failur
     if (process.argv.includes('fetch')) {
       fs.writeFileSync(dest + '/started', process.argv.at(-1));
       const deadline = Date.now() + 5000;
-      while (!['runtime','cjcj-runtime','pcre2'].every(name => fs.existsSync(dest + '/../' + name + '/started'))) {
+      while (!['std','cjcj-runtime','pcre2'].every(name => fs.existsSync(dest + '/../' + name + '/started'))) {
         if (Date.now() > deadline) process.exit(1);
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       }
@@ -552,14 +552,14 @@ test('parallel sources overlap, preserve overrides and propagate checkout failur
   for (const fail of ['', 'yes']) {
     const out = path.join(dir, fail || 'ok');
     const result = spawnSync(process.execPath, ['build/setup.mjs', 'sources', '--out', out,
-      '--repos', 'runtime,cjcjRuntime,pcre2,compiler', '--override', `runtime=${sha}`, '--parallel'],
+      '--repos', 'std,cjcjRuntime,pcre2,compiler', '--override', `std=${sha}`, '--parallel'],
       {cwd: repo, encoding: 'utf8', env: {...process.env, PATH: `${dir}:${process.env.PATH}`, FAIL_CHECKOUT: fail}});
     if (fail) {
       assert.notEqual(result.status, 0);
       assert.match(result.stderr, /fetch cjcjRuntime failed/);
     } else {
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(fs.readFileSync(path.join(out, 'runtime/started'), 'utf8'), sha);
+      assert.equal(fs.readFileSync(path.join(out, 'std/started'), 'utf8'), sha);
       assert.ok(fs.existsSync(path.join(out, 'compiler/started')));
     }
   }
@@ -742,8 +742,8 @@ test('Release final stdlib cache hits skip the entire shard matrix and fan-in to
   const restore = core.steps.find(s => s.id === 'std_cache');
   assert.ok(compilerTree && stdKey);
   assert.match(compilerTree.run, /find \.\.\/stage2 -type f/);
-  assert.match(stdKey.run, /runtime_sha=\$\{RUNTIME_REFS#\*\.\}/);
-  assert.match(stdKey.run, /final-std-v5-\$PLATFORM-\$COMPILER_TREE-\$runtime_sha-\$STDLIB_SHA-\$RECIPE/);
+  assert.equal(stdKey.env.RUNTIME_REFS, undefined);
+  assert.match(stdKey.run, /final-std-v6-\$PLATFORM-\$COMPILER_TREE-\$STDLIB_SHA-\$RECIPE/);
   assert.doesNotMatch(stdKey.run, /bootstrap_mode|seed_run_id|github\.sha/);
   assert.equal(stdKey.env.COMPILER_TREE, '${{ steps.compiler_tree.outputs.hash }}');
   assert.equal(stdKey.env.STDLIB_SHA, '${{ steps.std_pins.outputs.stdlib }}');

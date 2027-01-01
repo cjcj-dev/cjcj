@@ -41,13 +41,14 @@ test('cross-std cache keys are deterministic and scoped to exact cross inputs', 
   assert.notEqual(key, crossStdCacheKey({ ...input, target: 'ios-simulator-aarch64' }));
   assert.notEqual(key, crossStdCacheKey({ ...input, crossPinHash: 'd'.repeat(32) }));
   assert.notEqual(key, crossStdCacheKey({ ...input, refs: 'f'.repeat(40) + '.' + pins.repos.runtime.sha }));
-  const runtimeBump = structuredClone(pins);
-  runtimeBump.repos.runtime.sha = 'c'.repeat(40);
-  assert.notEqual(key, crossStdCacheKey({ ...input, pins: runtimeBump }));
+  const stdBump = structuredClone(pins);
+  stdBump.repos.std.sha = 'c'.repeat(40);
+  assert.notEqual(key, crossStdCacheKey({ ...input, pins: stdBump }));
   const sdkBump = structuredClone(pins);
   sdkBump.crossSdks.wasiSysroot.sha256 = 'd'.repeat(64);
   assert.notEqual(key, crossStdCacheKey({ ...input, pins: sdkBump }));
   const unrelated = structuredClone(pins);
+  unrelated.repos.runtime.sha = 'b'.repeat(40);
   unrelated.repos.tools.sha = 'e'.repeat(40);
   unrelated.repos.stdx.sha = 'f'.repeat(40);
   assert.equal(key, crossStdCacheKey({ ...input, pins: unrelated }));
@@ -398,7 +399,7 @@ test('every multi-repo source fetch in ci/prepare/release runs with --parallel',
   const serial = fetches.filter(({ repos, line }) => (repos.includes(',') || repos === '"$repos"') && !/\s--parallel\b/.test(line));
   assert.deepEqual(serial, []);
   const release = fs.readFileSync(path.join(repo, '.github/workflows/release.yml'), 'utf8');
-  assert.match(release, /\n  stage2-linux:\n[\s\S]*?sources --out \.\.\/src --repos runtime,cjcjRuntime,pcre2 [^\n]* --parallel\n/);
+  assert.match(release, /\n  stage2-linux:\n[\s\S]*?sources --out \.\.\/src --repos std,cjcjRuntime,pcre2 --parallel\n/);
 });
 
 test('package-tests-build enables the bootstrap swap only on the build-once path', () => {

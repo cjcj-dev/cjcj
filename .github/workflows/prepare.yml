@@ -175,28 +175,21 @@ jobs:
       name: Compute component pin hashes
       id: pin_hash
       run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm,runtime_core --github-output "$GITHUB_OUTPUT"
-    - &runtime_refs_step
-      name: Fetch the runtime and resolve source commits
+    - &native_refs_step
+      name: Resolve native source commits
       id: refs
       run: |-
         [[ "$LLVM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-        overrides=()
-        [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
-        node build/setup.mjs sources --repos runtime --out ../sources "${overrides[@]}"
-        {
-          echo "llvm=$LLVM_COMMIT"
-          echo "runtime=$(git -C ../sources/runtime rev-parse HEAD)"
-          echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
-        } >> "$GITHUB_OUTPUT"
-        node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
+        node build/ci.mjs source-keys --llvm-ref "$LLVM_COMMIT" --runtime-ref "$RUNTIME_REF" --github-output "$GITHUB_OUTPUT"
+        echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")" >> "$GITHUB_OUTPUT"
       env:
         LLVM_COMMIT: ${{ needs.plan.outputs.llvm_commit }}
         RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
     # Warm fast path: when the runtime, LLVM and cjbind inputs all match a previous run, restore
     # the packed native-base.tar (and Linux runtime-tests.tar) directly BEFORE cloning LLVM
     # (~1 GB / 180k files) instead of restoring ~2GB of unpacked LLVM and re-archiving it. The key
-    # also pins the exact llvm/runtime HEADs written to llvm.ref/runtime.ref and the host SDK
-    # (build/pins.json), which the subtree-scoped component keys deliberately ignore. On a miss
+    # also pins the exact LLVM and GC probe commits in llvm.ref/runtime.ref and the host SDK
+    # (build/pins.json), which the component keys deliberately ignore. On a miss
     # the build steps below still reuse any legacy unpacked entries, while the packed native base
     # remains the only new native cache save.
     # The runtime comes from native-runtime-<platform>, which builds in parallel with the LLVM shards.
@@ -204,8 +197,8 @@ jobs:
       name: Compute packed native base key
       id: native_base_key
       env:
-        LLVM_KEY: &llvm_cache_key llvm-native-v5-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/windows-cross.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**', 'build/ci/source-keys.mjs') }}
-        RUNTIME_KEY: &runtime_cache_key runtime-native-v5-seed-0.0.7-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/wasip2/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs', 'build/ci/source-keys.mjs') }}
+        LLVM_KEY: &llvm_cache_key llvm-native-v5-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/darwin-cross.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'build/lib/windows-cross.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'llvm_passes/CMakeLists.txt', 'llvm_passes/include/**', 'llvm_passes/lib/**') }}
+        RUNTIME_KEY: &runtime_cache_key runtime-native-v5-seed-0.0.7-${{ env.PLATFORM }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/setup.mjs', 'build/wasip2/setup.mjs', 'build/common.mjs', 'build/lib/**', 'build/compiler/link-options.mjs', 'build/extras/components.mjs', 'build/ci/artifacts.mjs') }}
         CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
         EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
         RECIPE: ${{ hashFiles('build/pins.json', 'build/setup.mjs', 'build/ci/artifacts.mjs', 'build/ci.mjs') }}
@@ -224,9 +217,10 @@ jobs:
       run: |-
         mkdir -p ../base
         printf '%s\n' "$LLVM_COMMIT" > ../base/llvm.ref
-        git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
+        printf '%s\n' "$RUNTIME_COMMIT" > ../base/runtime.ref
       env:
         LLVM_COMMIT: ${{ steps.refs.outputs.llvm }}
+        RUNTIME_COMMIT: ${{ steps.refs.outputs.runtime }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -269,8 +263,7 @@ jobs:
     - uses: actions/cache/restore@v6.1.0
       id: llvm_cache
       if: steps.native_base_cache.outputs.cache-hit != 'true'
-      # Restore-only compatibility path. LLVM configure reads only the runtime layout sources;
-      # runtime_layout keys exactly those.
+      # The runtime layout header is tracked in cjcj-llvm itself.
       with:
         path: llvm-native-cache
         key: *llvm_cache_key
@@ -495,9 +488,7 @@ jobs:
     - uses: ./.github/actions/setup-runner
       id: pins
     - *pin_hash_step
-    # Same step as native-base's refs step: only the runtime is fetched so every cache key
-    # matches without cloning LLVM (~1 GB / 180k files).
-    - *runtime_refs_step
+    - *native_refs_step
     - *native_base_key_step
     - uses: actions/cache/restore@v6.1.0
       id: native_base_cache
@@ -517,8 +508,7 @@ jobs:
       run: |-
         mkdir -p ../base
         mv runtime-native-cache/runtime ../base/runtime
-    # The bootstrap seed supplies its already-built binary runtime. No C++ runtime is
-    # compiled in Prepare; the first runtime build happens after Stage 2 exists.
+    # The bootstrap seed supplies its binary runtime. Only the Linux GC probes need legacy sources.
     - name: Stage the published cjcj seed runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
@@ -527,7 +517,10 @@ jobs:
         node build/ci.mjs stage-seed-runtime --platform "$PLATFORM" --sdk ../seed --dir ../base/runtime
     - name: Archive deferred runtime test inputs
       if: startsWith(env.PLATFORM, 'linux-') && steps.native_base_cache.outputs.cache-hit != 'true'
+      env:
+        RUNTIME_COMMIT: ${{ steps.refs.outputs.runtime }}
       run: |-
+        node build/setup.mjs sources --repos runtime --out ../sources --override "runtime=$RUNTIME_COMMIT"
         mkdir -p ../language
         cp ../sources/runtime/runtime/tests/gc_unit/{finalizer_trigger,phase_entry_major}.cj ../language/
         node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
@@ -604,7 +597,7 @@ jobs:
     - uses: ./.github/actions/setup-runner
       id: pins
     - *pin_hash_step
-    - *runtime_refs_step
+    - *native_refs_step
     # A packed native-base hit restores the whole base without touching LLVM, so it must
     # skip the shards too even when the unpacked LLVM entry has been evicted.
     - *native_base_key_step
@@ -667,12 +660,10 @@ jobs:
       run: |-
         overrides=()
         [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
-        [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
-        node build/setup.mjs sources --repos compiler,llvm,runtime --out ../sources "${overrides[@]}" --parallel
+        node build/setup.mjs sources --repos compiler,llvm --out ../sources "${overrides[@]}" --parallel
         echo "llvm=$(git -C ../sources/llvm rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       env:
         LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
-        RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
     - name: Install build dependencies
       if: steps.host_tools_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform windows-x64 --mode prepare
@@ -731,21 +722,10 @@ jobs:
       run: |-
         overrides=()
         [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
-        [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
-        node build/setup.mjs sources --repos compiler,llvm,runtime,bounds,flatbuffers --out ../sources "${overrides[@]}" --parallel
-        mkdir -p ../base
-        git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
-        git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
-        {
-          echo "llvm=$(cat ../base/llvm.ref)"
-          echo "runtime=$(cat ../base/runtime.ref)"
-          echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
-        } >> "$GITHUB_OUTPUT"
-        # runtime_tree / runtime_layout: subtree-scoped cache inputs (see build/ci/source-keys.mjs).
-        node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
+        node build/setup.mjs sources --repos compiler,llvm,bounds,flatbuffers --out ../sources "${overrides[@]}" --parallel
+        echo "llvm=$(git -C ../sources/llvm rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       env:
         LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
-        RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
       id: refs
     - uses: ./.github/actions/native-windows-tools
       with:
@@ -960,7 +940,7 @@ jobs:
     - name: Fetch stdlib sources for bootstrap
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       id: sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: node build/setup.mjs sources --out ../src --repos std,cjcjRuntime,pcre2 --parallel
     - name: Stage the published cjcj seed compiler
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
@@ -1109,7 +1089,7 @@ jobs:
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
     - name: Fetch stdlib sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: node build/setup.mjs sources --out ../src --repos std,pcre2 --parallel
     - uses: ./.github/actions/sccache
       with:
         component: prepare-stdlib-shard-${{ matrix.shard }}
@@ -1214,10 +1194,10 @@ jobs:
           extra=(--local-mode-api)
           # A hit evicted after the bootstrap probe ran no shards, so build every package here.
           [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
-          node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+          node build/setup.mjs sources --out ../src --repos std,pcre2 --parallel
           node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
           node build/setup.mjs pack --pax --archive final-stdlib.tar --dir ../final-std
-          rm -rf ../src/runtime/stdlib ../final-std.work "$RUNNER_TEMP/stdlib-shards"
+          rm -rf ../src/std ../final-std.work "$RUNNER_TEMP/stdlib-shards"
         fi
     - uses: actions/cache/save@v6.1.0
       if: steps.final_std_cache.outputs.cache-hit != 'true'

@@ -211,7 +211,7 @@ jobs:
       run: |-
         node build/ci.mjs fetch-release-seed --version 0.0.7 --platforms "$PLATFORM" --out ../seed-download
         node build/ci.mjs unpack-sdk --archives "../seed-download/$PLATFORM/release-sdk.tar.gz" --dir ../seed --verify none
-        node build/setup.mjs sources --repos runtime,cjcjRuntime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src --parallel
+        node build/setup.mjs sources --repos std,cjcjRuntime,pcre2 --out ../src --parallel
         node build/build-compiler.mjs --stage stage1 --host-sdk ../seed --native ../base/native --runtime ../base/runtime --out ../stage1
         cp -r ../base/runtime ../stage1-runtime
         node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage1 --host-sdk ../seed --sources ../src --out ../stage1-runtime-build --install-into-sdk ../stage1-runtime

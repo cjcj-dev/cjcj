@@ -296,7 +296,7 @@ jobs:
         key: release-stage2-v2-${{ matrix.platform }}-${{ github.sha }}-${{ inputs.version }}-${{ steps.base.outputs.refs }}-${{ hashFiles('build/pins.json', 'llvm_passes/**') }}-${{ steps.base_tree.outputs.hash }}
     - name: Fetch bootstrap sources
       if: steps.stage2_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs sources --out ../src --repos runtime,cjcjRuntime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
+      run: node build/setup.mjs sources --out ../src --repos std,cjcjRuntime,pcre2 --parallel
     - name: Unpack cached stage 2 SDK
       if: steps.stage2_cache.outputs.cache-hit == 'true'
       # The artifact upload below still needs stage2.tar.
@@ -1452,11 +1452,14 @@ jobs:
     - name: Fetch matching sources
       if: steps.cross_cache_restore.outputs.cache-hit != 'true'
       run: |-
-        ref_dir=../stage2
-        [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
-        repos=runtime,cjcjRuntime,pcre2
-        overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
-        if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
+        repos=std,cjcjRuntime,pcre2
+        overrides=()
+        if [[ "$KIND" != wasi ]]; then
+          ref_dir=../stage2
+          [[ -f ../stage2/llvm.ref ]] || ref_dir=../stage2/.host
+          repos+=,compiler,llvm,flatbuffers
+          overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")")
+        fi
         if [[ "$TARGET" == wasm32-* ]]; then repos+=,stdx; fi
         node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}" --parallel
     - name: Install build dependencies

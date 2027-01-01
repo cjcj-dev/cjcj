@@ -562,7 +562,7 @@ main(): Int64 {
       requireLine(await invoke('dynamic-macro-run', [dynBin]), 'MACRO_DYNAMIC_TARGET value=42');
     }
 
-    // R stdlib/doc/libs/std_en/deriving/deriving_samples/deriving_user_guide.md.
+    // cjcj-std/doc/libs/std_en/deriving/deriving_samples/deriving_user_guide.md.
     // The empty-class case consumes deriving.builtins/tostring.cj's real literal.
     // Its pre-assertion output and dedicated rc 42 distinguish the planned semantic
     // cut from an earlier parsing, linking or macro-loader error.

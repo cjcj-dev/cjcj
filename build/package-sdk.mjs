@@ -242,7 +242,7 @@ async function pack() {
       run(...zip);
     } else if (compressor) await pipeTarThroughCompressor(tar(), tarArgs, compressor, archive);
     else run(tar(), tarArgs);
-    // Official cangjie-stdx ships as one zip per host; pack it once, from the
+    // stdx ships as one zip per host; pack it once, from the
     // release target whose archive key is the host itself. linux-x64-wasm is never a
     // stdx host; it packs the zip with all four wasm32 tuples instead.
     let stdxArchive = null;

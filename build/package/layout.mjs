@@ -397,7 +397,7 @@ export function parallelZipCommand({ program = sevenZip(), archive, dir, entries
   return [program, ['a', '-tzip', '-mm=Deflate', '-mx=3', '-mmt=on', '-bso0', '-bsp0', path.resolve(archive), ...entries], { cwd: dir }];
 }
 
-/** Zips the contents of `dir` (tuple directories at the zip root, like official cangjie-stdx). */
+/** Zips the contents of `dir` (stdx tuple directories at the zip root). */
 export function zipDirectoryContents(dir, archive) {
   const entries = fs.readdirSync(dir).sort();
   if (!entries.length) throw Error('nothing to archive in ' + dir);

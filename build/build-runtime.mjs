@@ -6,6 +6,7 @@ import {
   ensureDir,
   main,
   parseCliArgs,
+  repoCheckoutDir,
   run,
   runCapture,
 } from './common.mjs';
@@ -19,7 +20,7 @@ import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { verifyWindowsRuntime, windowsCrossConfig } from './lib/windows-cross.mjs';
 import { nativeBuildEnvironment, requireWindowsToolchain, resolveHostPython } from './lib/environment.mjs';
 import { crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
-import { ensureRosetta, repoCheckoutDir } from './setup.mjs';
+import { ensureRosetta } from './setup.mjs';
 
 const WASM_TARGETS = new Set(['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js']);
 export const PURE_RUNTIME_TARGETS = Object.freeze([

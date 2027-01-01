@@ -13,6 +13,7 @@ import {
   overlayDarwinStdTuple,
   parseCliArgs,
   repo,
+  repoCheckoutDir,
   rmrf,
   run,
   runCapture,
@@ -435,7 +436,7 @@ async function buildWasmStdx(options) {
       CJCJ_WASI_SYSROOT: sysroot,
       STDX_HOST_CANGJIE_HOME: sdk,
     });
-    const opts = { cwd: path.resolve(options.sources) + '/stdx', env };
+    const opts = { cwd: repoCheckoutDir(path.resolve(options.sources), 'stdx'), env };
     const llvm = sdk + '/third_party/llvm/bin/';
     if (nativeStdx(opts.cwd)) return buildCjpmStdx({
       options, sdk, cwd: opts.cwd, tuple,
@@ -497,7 +498,8 @@ async function buildExtras(options, darwinToolsSdk) {
   // The compilers and macros run on this key's platform, never on the target.
   const hostKey = linuxCross ? 'linux-x64' : 'darwin-arm64';
   const appleArch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
-  const cjpmStdx = nativeStdx(path.join(src, 'stdx'));
+  const stdx = repoCheckoutDir(src, 'stdx');
+  const cjpmStdx = nativeStdx(stdx);
   let env = cjpmStdx ? cleanStdxEnvironment(sdk, platform.key) : cleanSdkEnvironment(sdk, platform.key);
   // The workspace builds native Linux and macOS tools. Windows and cross builds
   // still go through the tools repository's own build.mjs.
@@ -577,7 +579,7 @@ async function buildExtras(options, darwinToolsSdk) {
         stdEnv.LDFLAGS = [stdEnv.LDFLAGS, darwinLinkerFlags(darwinCross)].filter(Boolean).join(' ');
       }
       Object.assign(stdEnv, { CANGJIE_BUILD_JOBS: budget.jobs, cjHeapSize: budget.cjHeapSize });
-      const opts = { cwd: src + '/stdx', env: stdEnv };
+      const opts = { cwd: stdx, env: stdEnv };
       if (cjpmStdx) {
         // Linux uses the CC and CXX set above. build.cj ignores those for cross Windows builds.
         const mingw = env.CJCJ_WINDOWS_TOOLCHAIN;
@@ -853,7 +855,7 @@ async function buildExtras(options, darwinToolsSdk) {
           '--runtime-config',
           rc,
           '--json-build',
-          platform.os === 'win32' || cjpmStdx ? sdk + '/stdx' : src + '/stdx/build_temp/build',
+          platform.os === 'win32' || cjpmStdx ? sdk + '/stdx' : stdx + '/build_temp/build',
           '--llvm-shim',
           shim,
           '--llvm-library',

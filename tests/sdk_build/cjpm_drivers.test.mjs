@@ -91,6 +91,20 @@ test('cjcjLibs is pinned and fetched at its commit', linux, t => {
   assert.ok(read('calls').includes('fetch --depth=1 origin ' + sha));
 });
 
+test('setup fetches the standalone std and stdx pins into sibling checkout roots', linux, t => {
+  const { dir, run, put, read } = fixture(t);
+  put('bin/git', '#!/bin/sh\necho "$@" >> "$LOG"\n');
+  ok(run('setup', ['sources', '--out', 'src', '--repos', 'std,stdx']));
+  const log = read('calls');
+  assert.deepEqual(fs.readdirSync(dir + '/src').sort(), ['std', 'stdx']);
+  for (const name of ['std', 'stdx']) {
+    const root = dir + '/src/' + name;
+    assert.ok(log.includes(`${root} config remote.origin.url https://github.com/cjcj-dev/cjcj-${name}.git`));
+    assert.ok(log.includes(`${root} -c http.version=HTTP/1.1 fetch --depth=1 origin ${loadPins().repos[name].sha}`));
+    assert.ok(log.includes(`${root} checkout --detach FETCH_HEAD`));
+  }
+});
+
 test('stdx distinguishes the legacy Python bridge from native manifests without patching', t => {
   const { dir, put, read } = fixture(t);
   assert.equal(nativeStdx(dir), false);
@@ -288,12 +302,15 @@ test('cjpm runtime cross builds pass the target tools and install the build scri
 
 function stdFixture(t) {
   const f = fixture(t, `
+    for (const file of ['cjpm.toml', 'build.cj', 'libs/std/core/core.cj']) fs.accessSync(file);
     emit('modules/' + tuple + '/std/std.core.cjo');
     emit('lib/' + tuple + '/libcangjie-std-core.a');
     emit('runtime/lib/' + tuple + '/libcangjie-std-core.so');
   `);
-  f.put('src/runtime/stdlib/cjpm.toml', '[package]\nname = "std"\nsrc-dir = "libs/std"\n');
-  f.put('src/runtime/stdlib/build.py', 'import sys\nopen("ran", "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(7)\n');
+  f.put('src/std/cjpm.toml', '[package]\nname = "std"\nsrc-dir = "libs/std"\n');
+  f.put('src/std/build.cj');
+  f.put('src/std/libs/std/core/core.cj', 'package std.core');
+  f.put('src/std/build.py', 'import sys\nopen("ran", "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(7)\n');
   f.put('src/pcre2/deps/sljit/sljit_src/sljitLir.c');
   for (const file of ['lib/' + tuple + '/libcangjie-ast-support.a', 'schema/StdAstFormat.fbs',
     'include/flatbuffers/StdAstFormat_generated.h', 'third_party/flatbuffers/bin/flatc']) f.put('sdk/' + file);
@@ -317,12 +334,21 @@ test('a stdlib cjpm manifest alone leaves every host stage and shard on build.py
     ['final', '--stage', 'final-stdlib'],
     ['shard', '--stage', 'final-stdlib', '--package-shard', '1/2'],
   ]) {
-    const ran = dir + '/src/runtime/stdlib/ran';
+    const ran = dir + '/src/std/ran';
     fs.rmSync(ran, { force: true });
     assert.notEqual(std(out, ...args).status, 0);
-    assert.match(read('src/runtime/stdlib/ran'), /^clean/, out);
-    assert.ok(fs.existsSync(dir + '/src/runtime/stdlib/third_party/pcre2/pcre2/deps'));
+    assert.match(read('src/std/ran'), /^clean/, out);
+    assert.ok(fs.existsSync(dir + '/src/std/third_party/pcre2/pcre2/deps'));
     assert.equal(fs.existsSync(dir + '/calls'), false, out);
+  }
+});
+
+test('stdlib requires a standalone std checkout before staging CMake dependencies', linux, t => {
+  const { dir, std } = stdFixture(t);
+  fs.renameSync(dir + '/src/std', dir + '/src/other');
+  for (const args of [[], ['--package-shard', '1/2']]) {
+    assert.match(std('out', '--stage', 'final-stdlib', ...args).stderr, /missing cjcj-std checkout at .*\/src\/std/);
+    assert.deepEqual(fs.readdirSync(dir + '/src').sort(), ['other', 'pcre2']);
   }
 });
 
@@ -339,11 +365,12 @@ test('--stdlib-cjpm builds the linux-x64 std with the patched cjpm and reports w
     'CANGJIE_STDLIB_OUTPUT', 'CANGJIE_STDLIB_TARGET_DIR', 'CANGJIE_PCRE2_SOURCE_DIR',
     'CANGJIE_PCRE2_JIT', 'CANGJIE_LOCAL_MODE_API', 'CANGJIE_ARKTS_INTEROP',
   ].map(key => call.env[key]), [call.root, call.target, dir + '/src/pcre2', 'on', 'on', 'off']);
-  assert.equal(read('out/modules/' + tuple + '/std/std.core.cjo'), 'stdlib');
+  assert.equal(call.cwd, 'std');
+  assert.equal(read('out/modules/' + tuple + '/std/std.core.cjo'), 'std');
   assert.equal(read(`sdk/modules/${tuple}/rt_api.cjo`), 'sdk');
   assert.equal(read(`out/modules/${tuple}/rt_api.cjo`), 'sdk');
   assert.equal(read(`out/runtime/lib/${tuple}/libcangjie-runtime.so`), 'sdk');
-  assert.equal(fs.existsSync(dir + '/src/runtime/stdlib/ran'), false);
+  assert.equal(fs.existsSync(dir + '/src/std/ran'), false);
 });
 
 test('--stdlib-cjpm rejects targets, stages and shards that still need build.py', linux, t => {
@@ -356,7 +383,7 @@ test('--stdlib-cjpm rejects targets, stages and shards that still need build.py'
     [[...final, ...cjpm, '--package-shard', '1/2'], /package shards need build\.py/],
     [['--cross', 'wasm32-wasi', ...cjpm], /--cross wasm32-wasi needs build\.py/],
   ]) assert.match(std('bad', '--stdlib-cjpm', ...args).stderr, message);
-  fs.rmSync(dir + '/src/runtime/stdlib/cjpm.toml');
+  fs.rmSync(dir + '/src/std/cjpm.toml');
   assert.match(std('bad', '--stdlib-cjpm', ...final, ...cjpm).stderr, /no cjpm\.toml/);
   assert.equal(fs.existsSync(dir + '/calls'), false);
 });

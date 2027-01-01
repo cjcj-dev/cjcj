@@ -15,6 +15,7 @@ import {
   main,
   overlayDarwinStdTuple,
   parseCliArgs,
+  repoCheckoutDir,
   rmrf,
   run,
   runCapture,
@@ -641,17 +642,7 @@ function hostLipo() {
   return darwinTools(darwinLlvmVersion((v) => fs.existsSync(darwinTools(v).lipo))).lipo;
 }
 
-// Canonical checkout directory under `--out` for each pinned repo.
-// `cjcjRuntime` checks out to `cjcj-runtime` so CJCJ_RUNTIME_DIR matches
-// CjcjSelfhost.cmake's relative layout (`../../cjcj-runtime`).
-export const REPO_CHECKOUT_DIRS = Object.freeze({
-  cjcjRuntime: 'cjcj-runtime',
-  cjcjLibs: 'cjcj-libs',
-});
-
-export function repoCheckoutDir(out, name) {
-  return path.join(out, REPO_CHECKOUT_DIRS[name] || name);
-}
+export { REPO_CHECKOUT_DIRS, repoCheckoutDir } from './common.mjs';
 
 async function setup(options) {
   const [sub, dest] = options._;

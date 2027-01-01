@@ -56,7 +56,7 @@ if [ "$1" = --install ]; then
 fi
 `,0o755);
   }
-  const stdlib='sources/runtime/stdlib';
+  const stdlib='sources/std';
   if(cmakeSource!==undefined)put(`${stdlib}/cmake/modules/AddCangjieSource.cmake`,cmakeSource);
   put(`${stdlib}/build.py`,`import json, os, pathlib, sys
 with open('argv.jsonl', 'a') as log:
@@ -227,12 +227,12 @@ test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddC
   assert.equal(finalRun.finalCmake,cmakeOriginal);
 });
 
-test('isolated Ninja shards install the same final stdlib as the serial build', {
+test('serial and sharded CMake builds use sources/std even with a root cjpm manifest', {
   skip: process.platform !== 'linux' || process.arch !== 'x64',
 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj stdlib shards-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const stdlib = path.join(dir, 'sources/runtime/stdlib');
+  const stdlib = path.join(dir, 'sources/std');
   const put = (file, content = 'fixture') => {
     const dest = path.join(dir, file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -244,7 +244,7 @@ test('isolated Ninja shards install the same final stdlib as the serial build', 
     'sdk/third_party/flatbuffers/bin/flatc', `runtime/lib/${tuple}/input.a`,
     `runtime/runtime/lib/${tuple}/input.so`,
   ]) put(file);
-  put('sources/runtime/stdlib/build.py', `import shutil, subprocess, sys
+  put('sources/std/build.py', `import shutil, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
 fault = Path('fault')
@@ -280,8 +280,10 @@ elif args[0] == "install":
         fault.unlink()
         (Path(args[-1]) / 'lib/libstdFFI.so').unlink()
 `);
-  put('sources/runtime/stdlib/input.cj', 'equal across runners');
-  put('sources/runtime/stdlib/CMakeLists.txt', `cmake_minimum_required(VERSION 3.16)
+  put('sources/std/cjpm.toml', '[package]\nname = "std"\nsrc-dir = "libs/std"\n');
+  put('sources/std/build.cj');
+  put('sources/std/libs/std/core/input.cj', 'equal across runners');
+  put('sources/std/CMakeLists.txt', `cmake_minimum_required(VERSION 3.16)
 project(shards LANGUAGES NONE)
 option(CANGJIE_STDLIB_BUILD_LTO_BC "" ON)
 foreach(pkg core ast collection math net unittest deriving)
@@ -292,7 +294,7 @@ foreach(pkg core ast collection math net unittest deriving)
     endif()
     add_custom_command(OUTPUT "\${native}"
         COMMAND $ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER} \${compiler} --output "\${native}"
-        DEPENDS \${CMAKE_CURRENT_SOURCE_DIR}/input.cj \${dependency} VERBATIM)
+        DEPENDS \${CMAKE_CURRENT_SOURCE_DIR}/libs/std/core/input.cj \${dependency} VERBATIM)
     add_custom_target(\${pkg} ALL DEPENDS "\${native}")
     install(FILES "\${native}" "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.\${pkg}.cjo" DESTINATION "${modules}")
     if(CANGJIE_STDLIB_BUILD_LTO_BC)
@@ -307,13 +309,13 @@ endforeach()
 ${coreOutputs.slice(1).map(file => `file(WRITE "\${CMAKE_CURRENT_BINARY_DIR}/${file}" "fixture")
 install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION "${path.dirname(file)}")`).join('\n')}
 `);
-  put('sources/runtime/stdlib/fake-cjc.mjs', `
+  put('sources/std/fake-cjc.mjs', `
 import fs from 'node:fs';
 import path from 'node:path';
 const output = process.argv.at(-1);
 fs.appendFileSync(new URL('./invocations', import.meta.url), path.basename(output) + '\\n');
 fs.mkdirSync(path.dirname(output), { recursive: true });
-fs.copyFileSync(new URL('./input.cj', import.meta.url), output);
+fs.copyFileSync(new URL('./libs/std/core/input.cj', import.meta.url), output);
 if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo');
 `);
   const run = (command, args, encoding = 'utf8') => {
@@ -327,6 +329,9 @@ if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo')
   ]);
   const ok = ({ status, stdout, stderr }) => assert.equal(status, 0, stdout + stderr);
   ok(build('--out', 'serial'));
+  assert.ok(fs.existsSync(path.join(stdlib, 'third_party/pcre2/pcre2/README')));
+  assert.ok(fs.existsSync(path.join(stdlib, 'build/build/build.ninja')));
+  assert.equal(fs.existsSync(path.join(dir, 'sources/runtime')), false);
   const files = (root) => fs.readdirSync(path.join(dir, root), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile())
     .map(entry => {
@@ -397,7 +402,7 @@ process.exit(child.status ?? 1);`);
       fs.symlinkSync('sdk', path.join(dir, 'stage2'));
       fs.writeFileSync(invocations, '');
       const failure = ['build', 'install', 'check'].includes(mode);
-      put('sources/runtime/stdlib/fault', failure ? mode : '');
+      put('sources/std/fault', failure ? mode : '');
       const missing = path.join(dir, 'packages', modules, 'std.core.cjo');
       const original = fs.readFileSync(missing);
       if (mode === 'partial') fs.rmSync(missing);
@@ -429,7 +434,7 @@ process.exit(child.status ?? 1);`);
 test('partitionStdlibTargets keeps real CMake .a/.bc pairs together and spreads the non-core heavyweights', async () => {
   const { packageStem, partitionStdlibTargets } = await import('../../build/ci/stdlib-shards.mjs');
   const tuple = 'linux_x86_64_cjnative';
-  // The names stdlib/cmake/modules/AddCangjieSource.cmake declares: only the bitcode has a lib prefix.
+  // The names cjcj-std/cmake/modules/AddCangjieSource.cmake declares: only the bitcode has a lib prefix.
   const native = (stem) => `modules/${tuple}/std/${stem}.a`;
   const bitcode = (stem) => `modules/${tuple}_bc/std/lib${stem}.bc`;
   const stems = [

@@ -253,7 +253,7 @@ export async function buildUnixCompilerOverrideLinkOption(
   return { linkOption: tokens.join(' '), temp: null };
 }
 
-// Upstream stdlib/cmake/modules/AddCangjieSource.cmake:125-136:
+// cjcj-std/cmake/modules/AddCangjieSource.cmake:125-136:
 // Release trims the source root; debug builds retain source locations.
 export async function prepareTrimpath(
   sourceRoot,
@@ -934,7 +934,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       }
       const rootText = saved[0][1].toString();
       const pkgText = saved[2][1].toString();
-      // The pinned Linux/Windows official hosts export only CJ_MRT_CjRuntimeInit.
+      // Probe the seed SDK binary for the legacy ABI. No runtime source checkout is needed.
       if (platform.os === 'linux') {
         legacyHost = !runCapture('nm', [
           '-D', path.join(host, 'runtime/lib', platform.tuple, 'libcangjie-runtime.so'),

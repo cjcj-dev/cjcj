@@ -140,7 +140,7 @@ for (const { key, arch, python, triple } of targets) {
     const dir = fixture(t);
     const { parent, native, rt, src, out } = sdkInputs(dir, tuple);
     put(src + '/pcre2/p');
-    put(src + '/runtime/stdlib/build.py');
+    put(src + '/std/build.py');
     const dylibs = ['lib/libstdFFI.dylib', ...['core', 'unittest.testmacro', 'unittest.mock.mockmacro', 'deriving']
       .map((n) => `runtime/lib/${tuple}/libcangjie-std-${n}.dylib`)];
     const files = [...dylibs, `lib/${tuple}/libcangjie-std-core.a`, ...['core', 'ast', 'unittest.testmacro',
@@ -331,7 +331,7 @@ for (const [cross, sdkName, rtName, triple] of iosTargets) {
     const dir = fixture(t);
     const tuple = cross.replaceAll('-', '_') + '_cjnative';
     const { parent, rt, src, out, native } = sdkInputs(dir, tuple);
-    for (const rel of ['compiler/CMakeLists.txt', 'pcre2/p', 'flatbuffers/f', 'runtime/stdlib/build.py']) put(src + '/' + rel);
+    for (const rel of ['compiler/CMakeLists.txt', 'pcre2/p', 'flatbuffers/f', 'std/build.py']) put(src + '/' + rel);
     put(`${dir}/${sdkName}/SDKSettings.json`, '{}');
     const files = [`modules/${tuple}/std/std.core.cjo`, `modules/${tuple}/std/std.ast.cjo`,
       `lib/${tuple}/libcangjie-std-core.a`, `runtime/lib/${tuple}/libcangjie-std-core.dylib`];

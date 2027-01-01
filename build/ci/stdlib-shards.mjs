@@ -137,7 +137,7 @@ function packageOutputs(target, tuple) {
 }
 
 /**
- * Builds one shard with build.py's own options: configure, split the packages CMake declared,
+ * Builds one shard in the cjcj-std checkout: configure, split the packages CMake declared,
  * then compile this shard's share. `buildPy` runs `build.py build` with the caller's arguments.
  */
 export function runStdlibPackageShard({ buildPy, build, tuple, shard, out }) {

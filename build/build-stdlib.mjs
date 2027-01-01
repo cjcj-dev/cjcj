@@ -12,6 +12,7 @@ import {
   main,
   parseCliArgs,
   repo,
+  repoCheckoutDir,
   rmrf,
   run,
   runCapture,
@@ -184,7 +185,7 @@ export function buildWasmStdCore(
 }
 export const WASM_TARGET_DIR = crossTuples['wasm32-wasi'];
 // Macro packages execute inside the compiler on the build host; the stdlib CMake never
-// cross-compiles them (see stdlib/libs/std/CMakeLists.txt). They stay host-only.
+// cross-compiles them (see cjcj-std/libs/std/CMakeLists.txt). They stay host-only.
 export const HOST_ONLY = new Map([
   [
     'std.unittest.testmacro',
@@ -658,7 +659,7 @@ export const wasiRunner =
     "  worker.on('exit', code => { process.exitCode = rc ?? (code || 139); });",
     '}',
   ].join('\n') + '\n';
-// Compiler toolchain basename and runtime/stdlib/build.py TARGET_DICTIONARY value.
+// Compiler toolchain basename and cjcj-std/build.py TARGET_DICTIONARY value.
 const crossAstTargets = {
   'android-aarch64': 'android_aarch64',
   'ohos-aarch64': 'ohos_aarch64_clang',
@@ -910,7 +911,7 @@ export function stdlibCmakePath(value, os) {
 export function stdlibBuildEnvironment(sdk, platform, { cjHeapSize, jobs: buildJobs, base } = {}) {
   const hostPlatform = sdkPlatform(platform);
   const env = cleanSdkEnvironment(sdk, hostPlatform.key, base);
-  // stdlib/libs/std/core/native/CMakeLists.txt:61 expands $ENV{CANGJIE_HOME} unquoted in CMake.
+  // Keep CANGJIE_HOME consistent with the CMake paths passed to cjcj-std/build.py.
   if (hostPlatform.os === 'win32' && env.CANGJIE_HOME)
     env.CANGJIE_HOME = stdlibCmakePath(env.CANGJIE_HOME, hostPlatform.os);
   if (cjHeapSize !== undefined) env.cjHeapSize = cjHeapSize;
@@ -920,14 +921,14 @@ export function stdlibBuildEnvironment(sdk, platform, { cjHeapSize, jobs: buildJ
 export function stdlibNativeTargetArgs({ os, stdlib, snap }) {
   const norm = (value) => stdlibCmakePath(value, os);
   return [
-    // stdlib/build.py:598-607 searches PATH for clang/clang++ unless --target-toolchain is set;
+    // cjcj-std/build.py searches PATH for clang/clang++ unless --target-toolchain is set;
     // select Apple /usr/bin rather than the SDK's LLVM 15 clang++ on native Darwin.
     ...(os === 'darwin' ? ['--target-toolchain', '/usr/bin'] : []),
     '--target-lib=' + norm(stdlib + '/build/build/lib'),
     '--target-lib=' + norm(snap),
   ];
 }
-// runtime/stdlib's cjpm build covers one case: the full linux-x64 host std. Every
+// cjcj-std's cjpm build covers one case: the full linux-x64 host std. Every
 // other target, LTO bitcode and the CI shards still need build.py, so the presence of
 // cjpm.toml must not select cjpm. --stdlib-cjpm asks for it and fails where it cannot work.
 function useCjpmStdlib(options, stdlib, sharded) {
@@ -967,7 +968,7 @@ function buildCjpmStdlib({ options, stdlib, sdk, work, tuple, env }) {
 
 async function buildStdPass(options, crossSdk) {
   const src = path.resolve(options.sources);
-  const stdlib = src + '/runtime/stdlib';
+  const stdlib = repoCheckoutDir(src, 'std');
   const out = path.resolve(options.out);
   const parent = path.resolve(options.sdk);
   const cross = options.cross;
@@ -1004,6 +1005,8 @@ async function buildStdPass(options, crossSdk) {
       ? requireCompilerInclude(options.include)
       : undefined;
   const cjpmBuild = useCjpmStdlib(options, stdlib, shardOptions.length > 0);
+  if (!fs.statSync(stdlib, { throwIfNoEntry: false })?.isDirectory())
+    throw Error(`missing cjcj-std checkout at ${stdlib}; fetch --repos std,pcre2`);
   ensureDir(work);
   // stdlib's Pcre2.cmake appends /pcre2 to third_party/pcre2. The upstream
   // checkout already starts at the project root, as required by pcre2Objects.

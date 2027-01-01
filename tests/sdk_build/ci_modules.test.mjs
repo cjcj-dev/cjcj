@@ -255,9 +255,11 @@ test('pins helpers export tool versions and validate the pins schema', () => {
   const pins = loadPins();
   assert.deepEqual(pinOutputs(pins), { node: pins.toolchains.node, sccache: pins.toolchains.sccache });
   assert.deepEqual(checkPins(pins, ALL_PLATFORMS), []);
-  const broken = structuredClone(pins);
-  delete broken.repos.llvm;
-  assert.ok(checkPins(broken, ALL_PLATFORMS).some((problem) => /llvm/.test(problem)));
+  for (const name of ['llvm', 'std', 'stdx']) {
+    const broken = structuredClone(pins);
+    delete broken.repos[name];
+    assert.ok(checkPins(broken, ALL_PLATFORMS).some(problem => problem.startsWith(`repos.${name}.sha `)));
+  }
 });
 
 // ---------------------------------------------------------------- run resolution
@@ -1361,7 +1363,7 @@ test('Prepare restores a packed native base before any native work on a full war
   assert.equal(key.env.RUNTIME_KEY, jobs['native-runtime-linux-x64'].steps.find(s => s.id === 'runtime_cache').with.key);
   assert.equal(key.env.CJBIND_KEY, byId('cjbind').with.key);
   assert.equal(workflow('prepare').jobs['llvm-probe-linux-x64'].steps.find(s => s.id === 'llvm_cache').with.key, key.env.LLVM_KEY);
-  // ...plus what the subtree-scoped component keys ignore but the archive records.
+  // ...plus what the component keys ignore but the archive records.
   assert.equal(key.env.EXACT_REFS, '${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}');
   assert.match(key.env.RECIPE, /hashFiles\('build\/pins\.json'/);
   const output = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'native-base-key-')), 'out');
@@ -1411,7 +1413,7 @@ test('Prepare fans the final stdlib out with the Release package-shard mechanism
     const compile = shard.steps.find(s => /--package-shard "\$SHARD"/.test(s.run ?? ''));
     assert.match(compile.run, /--stage final-stdlib --sources \.\.\/src --runtime \.\.\/base\/runtime --sdk \.\.\/stage2 --include \.\.\/base\/native\/include "\$\{extra\[@\]\}" --package-shard "\$SHARD" --out "\$RUNNER_TEMP\/stdlib-shard"$/m);
     assert.match(compile.run, /extra=\(--local-mode-api\)/);
-    assert.match(shard.steps.find(s => s.name === 'Fetch stdlib sources').run, /--repos runtime,pcre2 --override "runtime=\$\(cat \.\.\/base\/runtime\.ref\)"/);
+    assert.match(shard.steps.find(s => s.name === 'Fetch stdlib sources').run, /--repos std,pcre2 --parallel$/);
     const upload = shard.steps.find(s => s.uses?.startsWith('actions/upload-artifact'));
     assert.equal(upload.with.name, 'final-std-shard-${{ env.PLATFORM }}-${{ matrix.shard }}');
     assert.equal(upload.with.path, '${{ runner.temp }}/stdlib-shard');
@@ -1439,8 +1441,8 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   const bootstrap = jobs['bootstrap-x64'].steps;
   const sdk = jobs['ci-sdk-x64'].steps;
   for (const [steps, id, dir, inputs] of [
-    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'refs.outputs.runtime_layout', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**', 'build/ci/source-keys.mjs']],
-    [runtime, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime_tree', 'pin_hash.outputs.runtime_core', 'build/build-runtime.mjs', 'build/ci/source-keys.mjs']],
+    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/cjselfhost_llvmshim.cpp', 'runtime_shim/third_party/mimalloc/**']],
+    [runtime, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'pin_hash.outputs.runtime_core', 'build/build-runtime.mjs']],
   ]) {
     const cache = steps.find(step => step.id === id);
     assert.equal(cache.uses, id === 'llvm_cache' || id === 'runtime_cache' ? 'actions/cache/restore@v6.1.0' : 'actions/cache@v6.1.0');
@@ -1476,8 +1478,7 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   const archive = sdk.find(s => s.name?.startsWith('Archive host SDK core'));
   assert.match(archive.run, /\.host\/compiler\.ref/);
   assert.match(archive.run, /\.host\/version/);
-  // Native caches are keyed on runtime subtree ids, never the runtime repo HEAD (a stdlib-only commit
-  // must keep both), so a runtime override no longer needs to bypass the LLVM cache.
+  // The Linux GC test pin does not affect the LLVM or seed runtime binaries.
   for (const [steps, id] of [[native, 'llvm_cache'], [runtime, 'runtime_cache']]) {
     const key = steps.find(s => s.id === id).with.key;
     assert.ok(!/refs\.outputs\.runtime }}/.test(key) && !/pin_hash\.outputs\.runtime }}/.test(key), key);
@@ -1486,10 +1487,8 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   assert.equal(native.find(s => s.name === 'Stage built LLVM for caching'), undefined);
   assert.equal(native.find(s => s.name === 'Stage built runtime for caching'), undefined);
   const refs = native.find(s => s.id === 'refs');
-  assert.match(refs.run, /node build\/ci\.mjs source-keys --runtime \.\.\/sources\/runtime --github-output "\$GITHUB_OUTPUT"/);
-  // Exact packed native-base hits must restore before cloning LLVM (~1 GB / 180k files).
-  assert.match(refs.run, /--repos runtime\b/);
-  assert.doesNotMatch(refs.run, /--repos [^\n]*llvm/);
+  assert.match(refs.run, /node build\/ci\.mjs source-keys --llvm-ref "\$LLVM_COMMIT" --runtime-ref "\$RUNTIME_REF"/);
+  assert.doesNotMatch(refs.run, /--repos/);
   const packedCacheIdx = native.findIndex(s => s.id === 'native_base_cache');
   const llvmCacheIdx = native.findIndex(s => s.id === 'llvm_cache');
   const provenanceStep = native.find(s => s.name === 'Record source provenance refs');
@@ -1498,7 +1497,8 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   assert.ok(native.indexOf(refs) < packedCacheIdx && packedCacheIdx < native.indexOf(provenanceStep));
   assert.ok(llvmCacheIdx < native.indexOf(fetchLlvmStep));
   assert.equal(provenanceStep.if, "steps.native_base_cache.outputs.cache-hit != 'true'");
-  assert.match(provenanceStep.run, /git -C \.\.\/sources\/runtime rev-parse HEAD > \.\.\/base\/runtime\.ref/);
+  assert.equal(provenanceStep.env.RUNTIME_COMMIT, '${{ steps.refs.outputs.runtime }}');
+  assert.match(provenanceStep.run, /"\$RUNTIME_COMMIT" > \.\.\/base\/runtime\.ref/);
   assert.equal(fetchLlvmStep.if, "steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'");
   assert.match(fetchLlvmStep.run, /--repos compiler,llvm,bounds,flatbuffers/);
   assert.match(fetchLlvmStep.run, /git -C \.\.\/sources\/llvm rev-parse HEAD > \.\.\/base\/llvm\.ref/);
@@ -1690,6 +1690,8 @@ test('Prepare stages the published seed runtime beside the LLVM shards', () => {
     assert.equal(runs(steps, 'unpack-apple-sdks'), -1);
     assert.match(steps[build].run, /fetch-release-seed --version 0\.0\.7 --platforms "\$PLATFORM".*\n.*unpack-sdk .*release-sdk\.zip".*\n.*stage-seed-runtime --platform "\$PLATFORM" --sdk \.\.\/seed --dir \.\.\/base\/runtime$/);
     const language = steps[runs(steps, '--archive runtime-tests.tar')];
+    assert.equal(language.env.RUNTIME_COMMIT, '${{ steps.refs.outputs.runtime }}');
+    assert.match(language.run, /sources --repos runtime --out \.\.\/sources --override "runtime=\$RUNTIME_COMMIT"/);
     assert.match(language.run, /finalizer_trigger,phase_entry_major.*\n.*--dir \.\.\/language$/);
     assert.equal(language.if, "startsWith(env.PLATFORM, 'linux-') && " + gate);
     assert.match(steps[runs(steps, '--archive native-runtime.tar')].run, /pack .*--dir \.\.\/base\/runtime$/);
@@ -1712,45 +1714,33 @@ test('Prepare stages the published seed runtime beside the LLVM shards', () => {
   }
 });
 
-test('Prepare LLVM probes resolve every cache key without cloning llvm', { skip: process.platform !== 'linux' }, () => {
+test('Prepare only fetches the legacy checkout for deferred Linux GC inputs', () => {
   const { jobs } = workflow('prepare');
-  const refs = steps => steps.find(s => s.id === 'refs');
+  const refs = jobs['llvm-probe-linux-x64'].steps.find(s => s.id === 'refs');
+  assert.doesNotMatch(refs.run, /--repos/);
+  assert.equal(refs.env.LLVM_COMMIT, '${{ needs.plan.outputs.llvm_commit }}');
+  assert.equal(refs.env.RUNTIME_REF, '${{ needs.plan.outputs.runtime_ref }}');
   for (const platform of ALL_PLATFORMS) {
-    for (const lane of ['llvm-probe', 'native-runtime']) {
-      const { steps } = jobs[`${lane}-${platform}`];
-      const step = refs(steps);
-      assert.deepEqual([...JSON.stringify(steps).matchAll(/--repos (\S+)/g)].map(m => m[1]), ['runtime'], `${lane}-${platform}`);
-      assert.match(step.run, /ci\.mjs source-keys --runtime \.\.\/sources\/runtime /);
-      assert.equal(step.env.LLVM_COMMIT, '${{ needs.plan.outputs.llvm_commit }}');
-      assert.doesNotMatch(JSON.stringify(step), /bounds/i);
+    for (const lane of ['llvm-probe', 'native-runtime', 'native-base'])
+      assert.deepEqual(jobs[lane + '-' + platform].steps.find(s => s.id === 'refs'), refs);
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    for (const step of job.steps ?? []) {
+      if (!/--repos (?:\w+,)*runtime\b/.test(step.run ?? '')) continue;
+      assert.match(name, /^native-runtime-/);
+      assert.equal(step.name, 'Archive deferred runtime test inputs');
     }
   }
-  // Run the step with stub tools: only the runtime is fetched and the planned commits are reported.
-  const dir = tmp('probe-refs-');
-  try {
-    const bin = path.join(dir, 'bin');
-    fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, 'node'), '#!/bin/sh\necho "$@" >> "$CALLS"\ncase "$*" in *cjbind-ref*) echo cjbind-pin;; esac\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho ${SHA_C}\n`, { mode: 0o755 });
-    const run = (env) => {
-      const out = path.join(dir, 'out');
-      const calls = path.join(dir, 'calls');
-      for (const file of [out, calls]) fs.writeFileSync(file, '');
-      const result = spawnSync('bash', ['-euo', 'pipefail', '-c', refs(jobs['llvm-probe-linux-x64'].steps).run], {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PLATFORM: 'linux-x64', GITHUB_OUTPUT: out, CALLS: calls, RUNTIME_REF: '', ...env },
-      });
-      return { status: result.status, out: fs.readFileSync(out, 'utf8'), calls: fs.readFileSync(calls, 'utf8') };
-    };
-    const pinned = run({ LLVM_COMMIT: SHA_A });
-    assert.equal(pinned.status, 0);
-    assert.equal(pinned.out, `llvm=${SHA_A}\nruntime=${SHA_C}\ncjbind=cjbind-pin\n`);
-    assert.match(pinned.calls, /^build\/setup\.mjs sources --repos runtime --out \.\.\/sources$/m);
-    assert.match(run({ LLVM_COMMIT: SHA_A, RUNTIME_REF: SHA_C }).calls, new RegExp(`--override runtime=${SHA_C}$`, 'm'));
-    assert.notEqual(run({ LLVM_COMMIT: '' }).status, 0);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('native source keys resolve exact pins and overrides without a checkout', () => {
+  const { repos } = loadPins();
+  for (const runtime of ['', SHA_C]) {
+    const result = cli(['source-keys', '--llvm-ref', SHA_A, '--runtime-ref', runtime]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `llvm=${SHA_A}\nruntime=${runtime || repos.runtime.sha}\n`);
   }
+  assert.notEqual(cli(['source-keys', '--runtime-ref', 'master']).status, 0);
 });
 
 test('Prepare budgets LLVM shards to the 20-runner cap and uses eight stdlib shards per Linux SDK', () => {
@@ -2149,14 +2139,20 @@ test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache ke
   hostPythonBump.toolchains.python['linux-x64'].sha256 = '0'.repeat(64);
   assert.notEqual(componentPinHash('llvm', 'darwin-x64', hostPythonBump), initial.llvm);
 
-  // Mutating runtime.sha MUST NOT invalidate llvm or extras, MUST invalidate runtime/stdlib/cross.
+  // The legacy pin is for GC probes, not the std or cross SDK sources.
   const rtBump = structuredClone(base);
   rtBump.repos.runtime.sha = SHA_B;
   assert.equal(componentPinHash('llvm', 'darwin-x64', rtBump), initial.llvm, 'runtime bump must not invalidate llvm');
   assert.equal(componentPinHash('extras', 'darwin-x64', rtBump), initial.extras, 'runtime bump must not invalidate extras');
   assert.notEqual(componentPinHash('runtime', 'darwin-x64', rtBump), initial.runtime, 'runtime bump must invalidate runtime');
-  assert.notEqual(componentPinHash('stdlib', 'darwin-x64', rtBump), initial.stdlib, 'runtime bump must invalidate stdlib');
-  assert.notEqual(componentPinHash('cross', 'darwin-x64', rtBump), initial.cross, 'runtime bump must invalidate cross');
+  for (const component of ['stdlib', 'cross'])
+    assert.equal(componentPinHash(component, 'darwin-x64', rtBump), initial[component]);
+
+  const stdBump = structuredClone(base);
+  stdBump.repos.std.sha = SHA_B;
+  for (const component of PIN_HASH_COMPONENTS)
+    assert.equal(componentPinHash(component, 'darwin-x64', stdBump) !== initial[component],
+      ['stdlib', 'cross'].includes(component), component);
 
   // The final std overlays compiler AST support and the FlatBuffers schema.
   for (const repo of ['compiler', 'flatbuffers']) {
@@ -2718,64 +2714,7 @@ test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
   assert.ok(workflow('release').jobs.publish['timeout-minutes'] <= 30);
 });
 
-test('native cache keys are subtree-scoped: stdlib-only runtime commits keep runtime and LLVM keys', async () => {
-  const { execFileSync } = await import('node:child_process');
-  const { runtimeSourceKeys, layoutSources } = await import(new URL('../../build/ci/source-keys.mjs', import.meta.url));
-  const { componentPinHash } = await import(new URL('../../build/ci.mjs', import.meta.url));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-source-keys-'));
-  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
-  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
-  const commit = (rel, text) => { write(rel, text); git('add', '-A'); git('commit', '-q', '-m', rel); return runtimeSourceKeys(dir); };
-  try {
-    git('init', '-q');
-    write('runtime/tools/generate-runtime-layout.py', 'import sys\nSOURCES = (\n    "Common/BaseObject.h",\n    "ObjectModel/MClass.cpp",\n)\n');
-    write('runtime/src/Common/BaseObject.h', 'a');
-    write('runtime/src/ObjectModel/MClass.cpp', 'a');
-    write('runtime/src/Heap/Heap.cpp', 'a');
-    write('stdlib/libs/std/posix/native/native.c', 'a');
-    const base = commit('README', 'x');
-    assert.equal(base.runtime_layout_mode, 'sources');
-    assert.match(base.runtime_tree, /^[0-9a-f]{40}$/);
-    // stdlib-only commit: neither the runtime-core nor the LLVM key moves.
-    assert.deepEqual(commit('stdlib/libs/std/posix/native/native.c', 'b'), base);
-    // runtime-core commit outside the layout sources: runtime rebuilds, LLVM stays cached.
-    const heap = commit('runtime/src/Heap/Heap.cpp', 'b');
-    assert.notEqual(heap.runtime_tree, base.runtime_tree);
-    assert.equal(heap.runtime_layout, base.runtime_layout);
-    // A file LLVM's configure-time layout check reads invalidates LLVM too.
-    const layout = commit('runtime/src/ObjectModel/MClass.cpp', 'b');
-    assert.notEqual(layout.runtime_layout, heap.runtime_layout);
-    assert.notEqual(layout.runtime_tree, heap.runtime_tree);
-    // Unresolvable or unparsable SOURCES fall back to the whole runtime/ tree (conservative).
-    const missing = commit('runtime/tools/generate-runtime-layout.py', 'SOURCES = ("Nope/Gone.h",)\n');
-    assert.deepEqual(missing, { runtime_tree: missing.runtime_tree, runtime_layout: `tree-${missing.runtime_tree}`, runtime_layout_mode: 'tree' });
-    assert.equal(commit('runtime/tools/generate-runtime-layout.py', 'print(1)\n').runtime_layout_mode, 'tree');
-    assert.deepEqual(layoutSources("SOURCES = ('a/b.h', \"./c.cpp\")"), ['a/b.h', 'c.cpp']);
-    assert.equal(layoutSources('X = 1'), null);
-    const output = path.join(dir, '.git', 'outputs');
-    const cliLayout = () => {
-      fs.writeFileSync(output, '');
-      execFileSync(process.execPath, [path.join(repo, 'build/ci.mjs'), 'source-keys', '--runtime', dir, '--github-output', output]);
-      return fs.readFileSync(output, 'utf8').match(/^runtime_layout=(.+)$/m)[1];
-    };
-    write('runtime/src/A.h', 'fixed');
-    write('runtime/src/B.h', 'before');
-    const partial = commit('runtime/tools/generate-runtime-layout.py', "EXTRA = 'B.h'\nSOURCES = ('A.h', EXTRA)\n");
-    const before = cliLayout();
-    const changed = commit('runtime/src/B.h', 'after');
-    const after = cliLayout();
-    assert.notEqual(after, before, 'changing only B.h must invalidate the LLVM cache');
-    assert.equal(before, `tree-${partial.runtime_tree}`);
-    assert.equal(after, `tree-${changed.runtime_tree}`);
-    assert.deepEqual(layoutSources("SOURCES = ['A.h', 'B.h',]"), ['A.h', 'B.h']);
-    assert.deepEqual(layoutSources("SOURCES = ('A.h',)\nfor name in SOURCES:\n    pass"), ['A.h']);
-    assert.equal(layoutSources("SOURCES = ['A.h']\nSOURCES.append('B.h')"), null);
-    for (const rhs of ["('A.h',) + EXTRA", "['A.h', *extra]", "('A.h' 'B.h',)", "('A.h', get())", "('A.h',]\n"]) {
-      assert.equal(layoutSources(`SOURCES = ${rhs}`), null, rhs);
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('native cache keys isolate GC probes and compiler bounds inputs', () => {
   // runtime_core drops only repos.runtime.sha from the runtime pin slice.
   const pins = JSON.parse(fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8'));
   const bumped = structuredClone(pins); bumped.repos.runtime.sha = '1'.repeat(40);

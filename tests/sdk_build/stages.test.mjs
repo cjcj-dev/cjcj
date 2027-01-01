@@ -53,38 +53,19 @@ test('Wasm component tools are pinned for every SDK host', () => {
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
-  assert.equal(Object.keys(pins.repos).length,11);
+  assert.equal(Object.keys(pins.repos).length,12);
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
   assert.equal(pins.repos.cjcjRuntime.sha,'685344d25c13007387baad1cff357a7821df6499');
-  assert.equal(pins.repos.tools.sha,'0f9afa2ae1f38835469bf6e3164cf11714a3e811');
+  assert.equal(pins.repos.tools.sha,'6980739cecbcce747560284b8cb2f16a5352c63f');
 });
 
-test('runtime pin supports stdlib builds without external bounds sources',()=>{
-  // Allow the checked_buffer.h migration to land as a one-line pin update.
-  assert.ok([
-    '77e6ec6be593f42d88076b3772d98a5bad6ef683',
-    'e8fd409e49b93b59a68434f355180918cb2403b5',
-    '7ea33dc872607d875da1ee8aa08e8384790b682b',
-    '1a7cd84b4a395d29f9e031bdca657bdd10e009fc',
-    '2973ae472bca1c87a6e445243ce5aaf363c51656',
-    '2b74b429cfa77e0b15bf8c90a78591bc5809f1d5',
-    'c20be898bbaf2d317e02a6bd875afa70ce557d6d',
-    '0d7c0b9497eb6fe3add60da8b6bb431ff2dc7e8c',
-    '87eeeb9761238d31d903b644eec18ce4013129bd',
-    '114939eb29a9d00899ced18572c54f5220076701',
-    '444c95512334ebd294a271bbcfa642655208bee7',
-    '46d54b403971e542b4b195b7a75364a9ee703507',
-    '931bcd90a48d12a71897afc0dde7ee9d049ff8cb',
-    '9343ef9de3e59712a8801f2a0c358f1ba751d395',
-    'a1cef01017457d428a16abdd117b016eadd6aa4d',
-  ].includes(loadPins().repos.runtime.sha));
-});
-
-test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'cc4b1a7f6c6df13abe8a873f2825bb4538e4c63a');
+test('standalone std and stdx source pins select the published commits',()=>{
+  const {std,stdx}=loadPins().repos;
+  assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'640341aa1bf9f66025a3bf926b271c6ddec81494'});
+  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'7f62e3ed5f53a1d96ee832ceca7b0fafe2ee0388'});
 });
 
 test('source pins select the expected LLVM revision',()=>{
@@ -684,7 +665,7 @@ function stdlibFixture(t,tuple,suffix,withAst=false){
     'schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old','third_party/flatbuffers/modules/current'];
   if(withAst)files.push('modules/'+tuple+'/std/std.ast.cjo');
   if(tuple.startsWith('linux_ohos_'))files.push('modules/'+tuple+'/std/std.interop.arkts.cjo',lib+'/libcangjie-std-interop.arkts.a');
-  put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
+  put(src+'/std/build.py',`import json, os, pathlib, sys
 with open('calls.jsonl','a') as f: print(json.dumps(sys.argv[1:]),file=f)
 if sys.argv[1]=='build': pathlib.Path('build.heap').write_text(os.environ.get('cjHeapSize', ''))
 if sys.argv[1]=='install':
@@ -703,8 +684,8 @@ for(const [platform,tuple,suffix,osName,arch] of [
     const {src,sdk,rt,out,lib,run,runtimeLib}=stdlibFixture(t,tuple,suffix);
     cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {cjHeapSize:' ',CJCJ_HEAP_SIZE:''},hardware(path.dirname(src),16,4));
-    assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'3072MB');
-    const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+    assert.equal(fs.readFileSync(src+'/std/build.heap','utf8'),'3072MB');
+    const build=JSON.parse(fs.readFileSync(src+'/std/calls.jsonl','utf8').split('\n')[1]);
     assert.equal(build[build.indexOf('-t')+1],'relwithdebinfo');
     assert.equal(build[build.indexOf('--jobs')+1],'4');
     assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch+'/'+lib+'/rt.a'));
@@ -719,7 +700,7 @@ for(const [platform,tuple,suffix,osName,arch] of [
     const {src,sdk,rt,out,lib}=stdlibFixture(t,tuple,suffix);
     cli('build-stdlib',['--stage','final-stdlib','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       noHeap,hardware(path.dirname(src),16,4));
-    const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+    const build=JSON.parse(fs.readFileSync(src+'/std/calls.jsonl','utf8').split('\n')[1]);
     assert.equal(build[build.indexOf('-t')+1],'release',platform);
     assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_release_'+arch+'/'+lib+'/rt.a'),platform+' release runtime-input');
     assert.equal(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch),false,platform+' stale relwithdebinfo runtime-input');
@@ -732,11 +713,11 @@ test('bootstrap and final std pass the host budget to build.py',linux,t=>{
     for(const [gib,cpus,jobs,heap] of [[7,3,'2','2688MB'],[16,4,'4','3072MB'],[128,32,'32','3072MB']]){
       const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so');
       cli('build-stdlib',['--stage',stage,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],noHeap,hardware(dir,gib,cpus));
-      const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+      const build=JSON.parse(fs.readFileSync(src+'/std/calls.jsonl','utf8').split('\n')[1]);
       assert.equal(build[build.indexOf('-t')+1],expectedType,stage);
       assert.equal(build[build.indexOf('--jobs')+1],jobs,stage);
       assert.ok(fs.existsSync(out+'.work/runtime-input/common/linux_'+expectedType+'_x86_64/lib/'+tuple+'/rt.a'),stage);
-      assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),heap,stage);
+      assert.equal(fs.readFileSync(src+'/std/build.heap','utf8'),heap,stage);
     }
   }
 });
@@ -750,7 +731,7 @@ for(const kind of ['compiler','wire','missing']){
     const child=spawnSync(process.execPath,[path.join(repo,'build/build-stdlib.mjs'),'--stage','final-stdlib',
       '--platform','linux-x64','--sources',src,'--sdk',sdk,'--runtime',rt,'--include','include','--out',out],
       {cwd:dir,encoding:'utf8'});
-    const log=src+'/runtime/stdlib/calls.jsonl';
+    const log=src+'/std/calls.jsonl';
     if(kind==='compiler'){
       assert.equal(child.status,0,child.error?.message||child.stderr);
       const calls=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
@@ -2100,7 +2081,7 @@ test('driver toolchains omit boundscheck link arguments',()=>{
   }
 });
 
-// Expectations from the pinned compiler toolchains and runtime/stdlib/build.py.
+// Expectations from the pinned compiler toolchains and std/build.py.
 const crossRows=[
   ['android-aarch64','linux_android_aarch64_cjnative','aarch64-linux-android23','android_aarch64'],
   ['ohos-aarch64','linux_ohos_aarch64_cjnative','aarch64-linux-ohos','ohos_aarch64_clang'],
@@ -2224,7 +2205,7 @@ test('release fetches cross compiler inputs only for native std targets and stdx
   assert.deepEqual(jobs['cross-std-darwin'].steps,steps);
   assert.deepEqual(jobs['cross-std-linux-from-core'].steps,steps);
   assert.deepEqual(jobs['cross-std-darwin-from-core'].steps,steps);
-  fs.mkdirSync(cwd);put(dir+'/stage2/llvm.ref','selected-llvm');put(dir+'/stage2/runtime.ref','selected-runtime');
+  fs.mkdirSync(cwd);put(dir+'/stage2/llvm.ref','selected-llvm');
   const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||
     ['Install cross SDK','Build cross runtime and stdlib'].includes(s.name)).map(s=>s.run).join('\n');
   for (const target of ['wasm32-wasip2','wasm32-wasip3'])
@@ -2242,8 +2223,8 @@ test('release fetches cross compiler inputs only for native std targets and stdx
     const [sources,...builds]=calls,native=kind!=='wasi';
     assert.equal(sources[1],'sources');
     assert.deepEqual(sources[sources.indexOf('--repos')+1].split(',').sort(),
-      ['runtime','cjcjRuntime','pcre2',...(native?['compiler','llvm','flatbuffers']:['stdx'])].sort());
-    assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),['runtime=selected-runtime',...(native?['llvm=selected-llvm']:[])]);
+      ['std','cjcjRuntime','pcre2',...(native?['compiler','llvm','flatbuffers']:['stdx'])].sort());
+    assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),native?['llvm=selected-llvm']:[]);
     assert.deepEqual(builds,[
       /wasip[23]$/.test(target)
         ? ['build/setup.mjs','cross-sdk','--kind','wasip2','--sdk','../stage2','--out','../cross-sdk']
@@ -2334,7 +2315,7 @@ add_subdirectory(src)
   put(src+'/compiler/src/CMakeLists.txt',`add_custom_target(cangjie-ast-support COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_SOURCE_DIR}/marker" libcangjie-ast-support.a)
 install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/libcangjie-ast-support.a" DESTINATION lib/\${tuple})\n`);
   put(src+'/compiler/src/marker','AST '+target);
-  const stdlib=src+'/runtime/stdlib',link=out+'.work/sdk/modules/'+tuple;
+  const stdlib=src+'/std',link=out+'.work/sdk/modules/'+tuple;
   fs.appendFileSync(stdlib+'/build.py',`if sys.argv[1]=='build':
  link=pathlib.Path(os.environ['CANGJIE_HOME'])/'modules'/'${tuple}'
  pathlib.Path('module-path').write_text(str(link.resolve()) if link.is_dir() and link.is_symlink() else 'missing')
@@ -2409,11 +2390,11 @@ test('cross install rejects a missing std.ast module for each native target',lin
 
 test('manual WASI builds core and package native sources without bounds or compiler sources',linux,t=>{
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out',tuple='wasm32_wasi_cjnative';
-  const core=src+'/runtime/stdlib/libs/std/core',bin=sdk+'/third_party/llvm/bin';
+  const core=src+'/std/libs/std/core',bin=sdk+'/third_party/llvm/bin';
   put(core+'/core.cj','package std.core');put(core+'/native/typetemplate.c');
   put(core+'/native/string.c');put(src+'/pcre2/p.h');
-  put(src+'/runtime/stdlib/libs/std/convert/convert.cj','package std.convert');
-  put(src+'/runtime/stdlib/libs/std/convert/native/format.c');
+  put(src+'/std/libs/std/convert/convert.cj','package std.convert');
+  put(src+'/std/libs/std/convert/native/format.c');
   put(dir+'/sysroot/marker');put(rt+'/runtime/lib/'+tuple+'/libcangjie-runtime.a','runtime');
   put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 3072MB/4 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
   put(bin+'/clang','#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; echo obj > "$2"\n',0o755);
@@ -2440,7 +2421,7 @@ exec "$@"
 for(const os of ['wasi','js']){
   test('Wasm std stage installs the '+os+' default and threaded libraries',linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out';
-    const profile='wasm32-'+os,tuple='wasm32_'+os+'_cjnative',stdlib=src+'/runtime/stdlib';
+    const profile='wasm32-'+os,tuple='wasm32_'+os+'_cjnative',stdlib=src+'/std';
     put(src+'/pcre2/p.h');
     put(stdlib+'/cmake/wasm32_toolchain.cmake','set(CMAKE_SYSTEM_NAME Generic)\n');
     put(stdlib+'/CMakeLists.txt',[
@@ -2553,7 +2534,7 @@ function macInputs(dir) {
 test('ARM64 final std consumes prepared Intel AST, installs the target macros and budgets Ninja',linux,t=>{
   for(const [localApi,bad] of [[false,false],[true,false],[true,true]]){
     const dir=fixture(t),{parent,src,native,rt,out}=macInputs(dir);
-    put(src+'/pcre2/p');put(src+'/runtime/stdlib/build.py');
+    put(src+'/pcre2/p');put(src+'/std/build.py');
     const files=['lib/libstdFFI.dylib','modules/'+macTuple+'/std/std.core.cjo','modules/'+macTuple+'/std/std.ast.cjo',
       'lib/'+macTuple+'/libcangjie-std-core.a',...['core',...macros].map(n=>'runtime/lib/'+macTuple+'/libcangjie-std-'+n+'.dylib'),
       ...macros.map(n=>'modules/'+macTuple+'/std/std.'+n+'.cjo')];
@@ -3097,7 +3078,7 @@ test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include t
   const files=['modules/'+winTuple+'/std/std.core.cjo','modules/'+winTuple+'/std/std.ast.cjo',lib+'/libcangjie-std-core.a',
     run+'/libcangjie-std-core.dll','lib/libstdFFI.dll',lib+'/libcangjie-ast-support.a',
     'third_party/flatbuffers/modules/current'];
-  put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
+  put(src+'/std/build.py',`import json, os, pathlib, sys
 with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME','')}),file=f)
 if sys.argv[1]=='install':
  for rel in ${JSON.stringify(files)}:
@@ -3105,7 +3086,7 @@ if sys.argv[1]=='install':
 `);
   cli('build-stdlib',['--stage','final-stdlib','--platform','windows-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--include',inc,'--out',out],
     noHeap,hardware(dir,16,4));
-  const calls=fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
+  const calls=fs.readFileSync(src+'/std/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
   const buildCall=calls.find(c=>c.argv[0]==='build');
   assert.ok(buildCall,'expected build invocation');
   assert.equal(buildCall.home.includes('\\'),false,'CANGJIE_HOME must not contain backslashes: '+buildCall.home);
@@ -3128,7 +3109,7 @@ test('native Darwin stdlib passes --target-toolchain /usr/bin while Linux does n
     const {src,sdk,rt,out}=stdlibFixture(t,winTuple,suffix);
     cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       noHeap,hardware(path.dirname(src),16,4));
-    const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+    const build=JSON.parse(fs.readFileSync(src+'/std/calls.jsonl','utf8').split('\n')[1]);
     const idx=build.indexOf('--target-toolchain');
     if(expectAppleToolchain){
       assert.ok(idx>=0,'expected --target-toolchain for '+platform+': '+JSON.stringify(build));
@@ -3148,9 +3129,9 @@ test('stdlib helpers normalize Windows drive paths for CMake and select Apple /u
   // cleanSdkEnvironment stays untouched for non-stdlib callers.
   assert.equal(cleanSdkEnvironment('D:\\a\\cjcj\\stage1','windows-x64',{PATH:'C:\\Windows'}).CANGJIE_HOME,'D:\\a\\cjcj\\stage1');
 
-  const winArgs=stdlibNativeTargetArgs({os:'win32',stdlib:'D:\\a\\cjcj\\src\\runtime\\stdlib',snap:'D:\\a\\cjcj\\out.work\\runtime-input'});
+  const winArgs=stdlibNativeTargetArgs({os:'win32',stdlib:'D:\\a\\cjcj\\src\\std',snap:'D:\\a\\cjcj\\out.work\\runtime-input'});
   assert.deepEqual(winArgs,[
-    '--target-lib=D:/a/cjcj/src/runtime/stdlib/build/build/lib',
+    '--target-lib=D:/a/cjcj/src/std/build/build/lib',
     '--target-lib=D:/a/cjcj/out.work/runtime-input',
   ]);
   assert.equal(stdlibCmakePath('D:\\a\\cjcj\\include','win32'),'D:/a/cjcj/include');
