@@ -214,7 +214,10 @@ extend StructInheritanceChecker {
     }
 
     internal func CheckMutModifierCompatible(parent: MemberSignature, child: Decl): Unit {
-        let parentDecl = parent.decl ?? return ()
+        var parentDecl = parent.decl ?? return ()
+        if (parentDecl.TestAttr(Attribute.MUT) == child.TestAttr(Attribute.MUT)) {
+            parentDecl = parent.conflictingMutFunc ?? parentDecl
+        }
         if (!parentDecl.IsFunc()) {
             return
         }

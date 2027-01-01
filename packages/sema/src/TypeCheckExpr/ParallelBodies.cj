@@ -255,6 +255,7 @@ extend TypeChecker {
             impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
             if (!pkg.TestAttr(Attribute.IMPORTED)) { ctx.AssignPackageNodeIds(pkg) }
             for (decl in decls) { TypeCheckTopLevelDecl(ctx, decl) }
+            impl.CheckPendingConstructorCalls()
             return
         }
 
@@ -270,6 +271,7 @@ extend TypeChecker {
                     planner.TypeCheckTopLevelDecl(ctx, decl)
                 }
             }
+            planner.AfterPackageBodies({ => planner.impl.CheckPendingConstructorCalls() })
             plan.FlushDiagnostics()
         } finally {
             SetBodyTrashBuffer(None)

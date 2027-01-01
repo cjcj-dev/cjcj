@@ -102,9 +102,11 @@ public class OverrideFunctionResolver {
             }
         }
         let allExtendFuncs = MemberFuncsWithInstTys()
+        let actualArgs = typeManager.GetTypeArgs(instBaseTy)
         for (entry in extendDecls) {
             let ed = entry
-            if (ed.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
+            if (ed.TestAttr(Attribute.GENERIC_INSTANTIATED) ||
+                !typeManager.CheckGenericDeclInstantiation(Some(ed), actualArgs)) {
                 continue
             }
             let extendFuncs = MemberFuncsWithInstTys()

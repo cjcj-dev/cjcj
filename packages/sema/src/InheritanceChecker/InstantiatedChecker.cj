@@ -30,18 +30,21 @@ class InstantiatedMemberDiagnosticPair {
     }
 }
 
-// Key equality follows the identity of both the declaration and the instantiated types.
+// Extension visibility is file-scoped; never replay one file's conflicts in a sibling file.
 public class DeclTySeqKey <: Hashable & Equatable<DeclTySeqKey> {
     public let decl: Decl
     public let tys: Array<Ty>
 
-    public init(decl: Decl, tys: Array<Ty>) {
+    let fileId: Int64
+
+    public init(decl: Decl, tys: Array<Ty>, file!: Option<File> = None) {
         this.decl = decl
         this.tys = tys
+        fileId = file?.objectId ?? 0
     }
 
     public operator func ==(right: DeclTySeqKey): Bool {
-        if (decl.objectId != right.decl.objectId || tys.size != right.tys.size) {
+        if (decl.objectId != right.decl.objectId || tys.size != right.tys.size || fileId != right.fileId) {
             return false
         }
         for (idx in 0..tys.size) {
@@ -58,7 +61,7 @@ public class DeclTySeqKey <: Hashable & Equatable<DeclTySeqKey> {
 
     @OverflowWrapping
     public func hashCode(): Int64 {
-        var out = decl.objectId.hashCode()
+        var out = decl.objectId.hashCode() ^ fileId
         for (ty in tys) {
             out = out * 131 + ty.objectId.hashCode()
         }
@@ -96,7 +99,9 @@ private func IsVisibleGenericExtendForInstantiation(
     extendDecl: ExtendDecl,
     instTys: ArrayList<Ty>
 ): Bool {
-    if (!checker.IsExtendVisibleInCurpkg(extendDecl)) {
+    if (let Some(file) <- checker.CurrentInstantiationTrigger().flatMap({ trigger => trigger.node.curFile })) {
+        if (!checker.importManager.IsExtendAccessible(file, extendDecl, None)) { return false }
+    } else if (!checker.IsExtendVisibleInCurpkg(extendDecl)) {
         return false
     }
     return extendDecl.TestAttr(Attribute.GENERIC) && checker.typeManager.CheckGenericDeclInstantiation(extendDecl, instTys)
@@ -250,18 +255,79 @@ extend StructInheritanceChecker {
     }
 }
 
+private func DefaultPairConflicts(checker: StructInheritanceChecker, previous: MemberSignature,
+    candidate: MemberSignature): Bool {
+    let left = previous.decl.getOrThrow()
+    let right = candidate.decl.getOrThrow()
+    let a = previous.structTy.getOrThrow()
+    let b = candidate.structTy.getOrThrow()
+    let tm = checker.typeManager
+    if (previous.extendDecl == candidate.extendDecl || SameDecl(left, right) || left.astKind != right.astKind ||
+        left.TestAttr(Attribute.STATIC) != right.TestAttr(Attribute.STATIC) ||
+        left.TestAttr(Attribute.GENERIC) != right.TestAttr(Attribute.GENERIC) ||
+        tm.IsSubtype(a, b) || tm.IsSubtype(b, a)) { return false }
+    if (left is PropDecl) { return true }
+    let parent = previous.Clone()
+    if (left.TestAttr(Attribute.GENERIC)) {
+        parent.ty = tm.GetInstantiatedTy(previous.ty.getOrThrow(), tm.GenerateGenericMappingFromGeneric(left, right))
+    }
+    return HasInstantiatedMemberConflict(checker, parent, candidate)
+}
+
+// Only defaults left after merging each extension with its concrete implementations can compete.
+private func CheckExtensionDefaults(checker: StructInheritanceChecker, key: DeclTySeqKey,
+    args: ArrayList<Ty>, header!: Option<Node> = None): Bool {
+    let extensions = GetVisibleExtendsForInstantiation(checker, key, args)
+    if (extensions.size < 2) { return false }
+    for (ext in extensions) {
+        if (let Some(node) <- header && let Some(t) <- ext.extendedType && refEq(t, node)) { return false }
+    }
+    var conflict = false
+    let defaults = HashMap<String, ArrayList<MemberSignature>>()
+    for (ext in extensions) {
+        checker.CheckMembersWithInheritedDecls(ext)
+        let mapping = GenerateTypeMapping(ext, args)
+        let members = checker.GetStoredMembersForDecl(ext)
+        for (name in members.Names()) {
+            for (entry in members.GetEntries(name)) {
+                let sig = entry.signature
+                let member = sig.decl ?? continue
+                if (sig.shouldBeImplemented || !member.IsFuncOrProp() || !HasDefaultImpl(member)) { continue }
+                let candidate = MemberSignature(decl: member, extendDecl: ext,
+                    ty: checker.typeManager.GetInstantiatedTy(sig.ty ?? continue, mapping),
+                    structTy: checker.typeManager.GetInstantiatedTy(sig.structTy ?? continue, mapping))
+                let earlier = defaults.get(name) ?? ArrayList<MemberSignature>()
+                for (other in earlier where DefaultPairConflicts(checker, other, candidate)) {
+                    let parent = other.decl.getOrThrow()
+                    EmitInstantiatedMemberConflictDiagnostic(checker, parent, member)
+                    if (header.isNone()) { checker.RecordInstantiatedMemberDiagnostic(key, parent, member) }
+                    conflict = true
+                    break
+                }
+                earlier.add(candidate)
+                defaults[name] = earlier
+            }
+        }
+    }
+    return conflict
+}
+
 func CheckInstMemberSignatures(
     checker: StructInheritanceChecker,
     decl: InheritableDecl,
     instTys: ArrayList<Ty>
 ): Unit {
     if (!checker.HasInstantiationTrigger()) { return }
-    let key = DeclTySeqKey(decl, instTys.toArray())
+    let trigger = checker.CurrentInstantiationTrigger().getOrThrow()
+    let key = DeclTySeqKey(decl, instTys.toArray(), file: trigger.node.curFile)
     if (checker.checkedInstantiatedMemberKeys.contains(key)) {
         checker.ReplayInstantiatedMemberDiagnostics(key)
         return
     }
     let groups = GetInstantiatedOverloads(checker, decl)
+    if (decl.IsNominalDecl() && !instTys.iterator().any({ ty => !Ty.IsTyCorrect(ty) || ty.HasGeneric() })) {
+        CheckExtensionDefaults(checker, key, instTys)
+    }
     if (!groups.isEmpty()) {
         let typeMapping = GenerateTypeMapping(decl, instTys)
         let instantiatedTypes = HashMap<Ptr<Ty>, Ty>()
@@ -372,7 +438,13 @@ private func WillCauseInfiniteInstantiation(
         return false
     }
     let currentMapping = checker.CurrentInstantiationTypeMap()
-    let triggeredInside = InstantiationTriggeredInside(checker, decl)
+    var triggeredInside = InstantiationTriggeredInside(checker, decl)
+    if (let Some(ext) <- checker.activeExtensions.get(decl)) {
+        let actual = ArrayList<Ty>(instTys)
+        ApplyCurrentInstantiationMap(checker, actual)
+        triggeredInside = triggeredInside && checker.signatureTarget != Some(decl) &&
+            checker.typeManager.CheckGenericDeclInstantiation(ext, actual)
+    }
     for (idx in 0..instTys.size) {
         if (let Some(genericTy) <- generic.typeParameters[idx].GetTy()) {
             if (HasSelfRecursiveInstantiation(checker, genericTy, instTys[idx], currentMapping, triggeredInside)) {
@@ -409,7 +481,7 @@ private func BuildInstantiationTypeMap(decl: Decl, instTys: ArrayList<Ty>): Type
             if (extendTy.IsNominal()) {
                 if (let Some(targetDecl) <- Ty.GetDeclPtrOfTy(extendTy)) {
                     let typeMapping = GenerateTypeMapping(targetDecl, instTys)
-                    MergeTypeSubstForInstantiation(typeMapping, GenerateTypeMapping(decl, extendTy.typeArgs))
+                    MergeTypeSubstForInstantiation(typeMapping, GenerateTypeMapping(decl, instTys))
                     return typeMapping
                 }
             }
@@ -590,36 +662,66 @@ private func CheckGenericTarget(checker: StructInheritanceChecker, cache: Instan
     }
 }
 
+private func HasBoundConflict(checker: StructInheritanceChecker, node: Node, target: Decl, args: ArrayList<Ty>): Bool {
+    if (!target.IsNominalDecl() || !args.iterator().any({ ty => ty.HasGeneric() })) { return false }
+    if (let Some(found) <- checker.checkedBounds.get(node)) { return found }
+    for (ty in args) {
+        if (!Ty.IsTyCorrect(ty)) { return false }
+        for (param in GetAllGenericTys(ty) where param.isAliasParam || param.isPlaceholder) { return false }
+    }
+    checker.PushInstantiationTrigger(node, target, args)
+    let key = DeclTySeqKey(target, args.toArray(), file: node.curFile)
+    let conflict = CheckExtensionDefaults(checker, key, args, header: node)
+    checker.PopInstantiationTrigger()
+    checker.checkedBounds[node] = conflict
+    return conflict
+}
+
 private func CheckSite(checker: StructInheritanceChecker, cache: InstantiationNodeCache,
     node: Node, target: Decl, baseTy: Ty, args: ArrayList<Ty>, typeMapping: TypeSubst): VisitAction {
     if (WillCauseInfiniteInstantiation(checker, node, target, args, typeMapping)) {
         return VisitAction.STOP_NOW
     }
+    if (HasBoundConflict(checker, node, target, args)) { return VisitAction.WALK_CHILDREN }
     // The same site can be revisited with a different outer mapping.
     let instTys = if (checker.HasInstantiationTypeMap()) { ArrayList<Ty>(args) } else { args }
     ApplyCurrentInstantiationMap(checker, instTys)
     // Repeated keys still need cycle and C argument checks above. A
     // completed signature scan without conflicts has nothing to replay.
-    let targetKey = DeclTySeqKey(target, instTys.toArray())
+    let shouldUpdateTrigger = !baseTy.HasGeneric() || !checker.HasInstantiationTypeMap()
+    let file = if (shouldUpdateTrigger) { node.curFile } else {
+        checker.CurrentInstantiationTrigger().flatMap({ trigger => trigger.node.curFile })
+    }
+    let targetKey = DeclTySeqKey(target, instTys.toArray(), file: file)
     if (checker.instantiatedMemberDiagnostics.isEmpty() && checker.HasInstantiatedKey(targetKey)) {
         return VisitAction.WALK_CHILDREN
     }
-    let shouldUpdateTrigger = !baseTy.HasGeneric() || !checker.HasInstantiationTypeMap()
     if (shouldUpdateTrigger) {
         checker.PushInstantiationTrigger(node, target, instTys)
     }
     if (let Some(inheritable) <- (target as InheritableDecl)) {
         CheckInstMemberSignatures(checker, inheritable, instTys)
     }
-    for (extendDecl in GetVisibleExtendsForInstantiation(checker, targetKey, instTys)) {
+    let extensions = GetVisibleExtendsForInstantiation(checker, targetKey, instTys)
+    for (extendDecl in extensions) {
         CheckInstMemberSignatures(checker, extendDecl, instTys)
-        if (!checker.HasInstantiatedKey(targetKey)) {
-            checker.AddInstantiatedKey(targetKey)
-        }
     }
     if (!checker.HasInstantiatedKey(targetKey)) {
         checker.AddInstantiatedKey(targetKey)
-        CheckInstantiatedDecl(checker, cache, target, instTys)
+        if (extensions.isEmpty() || !target.TestAttr(Attribute.IMPORTED)) {
+            CheckInstantiatedDecl(checker, cache, target, instTys)
+        }
+    }
+    if (!checker.activeExtensions.contains(target) &&
+        !instTys.iterator().any({ ty => !Ty.IsTyCorrect(ty) || ty.HasGeneric() })) {
+        for (ext in extensions where !ext.TestAttr(Attribute.IMPORTED)) {
+            let extKey = DeclTySeqKey(ext, instTys.toArray(), file: file)
+            if (checker.HasInstantiatedKey(extKey)) { continue }
+            checker.AddInstantiatedKey(extKey)
+            checker.activeExtensions[target] = ext
+            CheckInstantiatedDecl(checker, cache, ext, instTys)
+            checker.activeExtensions.remove(target)
+        }
     }
     if (shouldUpdateTrigger) {
         checker.PopInstantiationTrigger()
@@ -634,7 +736,21 @@ func CheckInstantiatedDecl(checker: StructInheritanceChecker, cache: Instantiati
     }
     let typeMapping = BuildInstantiationTypeMap(decl, instTys)
     checker.PushInstantiationTypeMap(typeMapping)
-    cache.Check(checker, decl, record: true)
+    let previous = checker.signatureTarget
+    checker.signatureTarget = None
+    if (decl is ExtendDecl) {
+        checker.signatureTarget = Ty.GetDeclPtrOfTy(decl.GetTy())
+        // Method bodies are instantiated separately, on use. Never revisit the extend header here.
+        for (member in decl.GetMemberDecls()) {
+            Walker(member, localVisits: true, visitPre: { node =>
+                if (node is Block) { return VisitAction.SKIP_CHILDREN }
+                CheckInstDupFuncsRecursively(checker, cache, node)
+            }).Walk()
+        }
+    } else {
+        cache.Check(checker, decl, record: true)
+    }
+    checker.signatureTarget = previous
     checker.PopInstantiationTypeMap()
 }
 
@@ -771,6 +887,11 @@ private func HasInstantiatedMemberConflict(
 func EmitInstantiatedMemberConflictDiagnostic(checker: StructInheritanceChecker, parentDecl: Decl, childDecl: Decl): Unit {
     let trigger = checker.CurrentInstantiationTrigger().getOrThrow()
     let triggeredDeclType = trigger.decl.identifier.Val() + "<" + Ty.GetTypesToStr(trigger.instTys, ", ") + ">"
+    if (childDecl is PropDecl) {
+        DiagnoseRefactor(checker.diag, DiagKindRefactor.sema_interface_member_must_be_implemented,
+            trigger.node, arguments: ["property", childDecl.identifier.Val(), triggeredDeclType]).Emit()
+        return
+    }
     let builder = DiagnoseRefactor(checker.diag,
         DiagKindRefactor.sema_generic_instantiation_causes_ambiguous_functions,
         trigger.node,

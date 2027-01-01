@@ -41,121 +41,6 @@ private func GetCycleOnPath(root: Decl, path: ArrayList<Decl>): ArrayList<Decl> 
     return cycle
 }
 
-private func IsInitRef(node: Node): Bool {
-    if (let Some(target) <- node.GetTarget()) {
-        return IsInstanceConstructor(target)
-    }
-    return false
-}
-
-private func CollectInitRefsInVar(decls: ArrayList<Decl>): ArrayList<Node> {
-    let initRefsInVar = ArrayList<Node>()
-    for (decl in decls) {
-        if ((decl as VarDeclAbstract).isSome() && !decl.TestAttr(Attribute.STATIC)) {
-            if (let Some(initializer) <- (decl as VarDeclAbstract).getOrThrow().initializer) {
-                let _ = Walker(initializer, visitPre: { node: Node =>
-                    if (IsInitRef(node)) {
-                        initRefsInVar.add(node)
-                    }
-                    VisitAction.WALK_CHILDREN
-                }).Walk()
-            }
-        }
-    }
-    return initRefsInVar
-}
-
-private func CollectInitRefsInVar(typeDecl: Decl): ArrayList<Node> {
-    if (let Some(structDecl) <- (typeDecl as StructDecl)) {
-        return CollectInitRefsInVar(structDecl.body.getOrThrow().decls)
-    } else if (let Some(classDecl) <- (typeDecl as ClassDecl)) {
-        return CollectInitRefsInVar(classDecl.body.getOrThrow().decls)
-    }
-    return ArrayList<Node>()
-}
-
-private class RecursiveCtorCtx {
-    let finished = HashSet<Node>()
-    let visited = HashSet<Node>()
-    let ignored = HashSet<Node>()
-    let typeDeclToInitRefsInVar = HashMap<Decl, ArrayList<Node>>()
-    let path = ArrayList<Node>()
-    var foundCycle = false
-
-    func GetDependencies(initDecl: Decl): ArrayList<Node> {
-        let typeDecl = initDecl.outerDecl.getOrThrow()
-        if (!typeDeclToInitRefsInVar.contains(typeDecl)) {
-            typeDeclToInitRefsInVar[typeDecl] = CollectInitRefsInVar(typeDecl)
-        }
-        return typeDeclToInitRefsInVar[typeDecl]
-    }
-}
-
-private func VisitRecursiveCtorCtx(ctx: RecursiveCtorCtx, node: Node): VisitAction {
-    ctx.path.add(node)
-    if (ctx.finished.contains(node)) {
-        return VisitAction.SKIP_CHILDREN
-    }
-    if (ctx.visited.contains(node)) {
-        ctx.foundCycle = true
-        return VisitAction.STOP_NOW
-    }
-    ctx.visited.add(node)
-    return VisitAction.WALK_CHILDREN
-}
-
-private func CheckRecursiveCtorFoundCycle(ctx: RecursiveCtorCtx, decl: Node): Bool {
-    let postVisit = { node: Node =>
-        if (IsInstanceConstructor(node) || IsInitRef(node)) {
-            ctx.path.remove(at: ctx.path.size - 1)
-            ctx.finished.add(node)
-        }
-        VisitAction.SKIP_CHILDREN
-    }
-    let preVisit = { node: Node =>
-        if (ctx.ignored.contains(node)) {
-            return VisitAction.SKIP_CHILDREN
-        }
-        if (let Some(nodeDecl) <- (node as Decl)) {
-            if (let Some(annotationsArray) <- nodeDecl.annotationsArray) {
-                ctx.ignored.add(annotationsArray)
-                if (let Some(annotations) <- nodeDecl.GetAnnotationsOrNone()) {
-                    for (annotation in annotations) {
-                        ctx.ignored.add(annotation)
-                    }
-                }
-            }
-        }
-        if (IsInstanceConstructor(node)) {
-            let initDecl = (node as Decl).getOrThrow()
-            if (initDecl.outerDecl.isNone()) {
-                return VisitAction.STOP_NOW
-            }
-            let action = VisitRecursiveCtorCtx(ctx, initDecl)
-            if (!action.isWalkChildren()) {
-                return action
-            }
-            for (refNode in ctx.GetDependencies(initDecl)) {
-                if (CheckRecursiveCtorFoundCycle(ctx, refNode)) {
-                    return VisitAction.STOP_NOW
-                }
-            }
-        } else if (IsInitRef(node)) {
-            let action = VisitRecursiveCtorCtx(ctx, node)
-            if (!action.isWalkChildren()) {
-                return action
-            }
-            let target = node.GetTarget().getOrThrow()
-            if (CheckRecursiveCtorFoundCycle(ctx, target)) {
-                return VisitAction.STOP_NOW
-            }
-        }
-        return VisitAction.WALK_CHILDREN
-    }
-    let _ = Walker(decl, visitPre: preVisit, visitPost: postVisit).Walk()
-    return ctx.foundCycle
-}
-
 private func MakeRangeForRecursiveConstructorCall(node: Node): BasicRange {
     if (let Some(funcDecl) <- (node as FuncDecl)) {
         return MakeRangeForDeclIdentifier(funcDecl)
@@ -163,7 +48,7 @@ private func MakeRangeForRecursiveConstructorCall(node: Node): BasicRange {
     return MakeRange(node.begin, node.end)
 }
 
-private func DiagRecursiveConstructorCall(diag: BasicDiagnosticEngine, path: ArrayList<Node>): Unit {
+internal func DiagRecursiveConstructorCall(diag: BasicDiagnosticEngine, path: ArrayList<Node>): Unit {
     let head = path[path.size - 1]
     let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_recursive_constructor_call,
         head, MakeRangeForRecursiveConstructorCall(head))
@@ -542,24 +427,5 @@ extend TypeCheckerImpl {
             VisitAction.WALK_CHILDREN
         })
         walker.Walk()
-    }
-
-    public func CheckRecursiveConstructorCall(decls: ArrayList<Decl>): Unit {
-        if (decls.isEmpty()) {
-            return
-        }
-        let _ = decls[0].outerDecl.getOrThrow()
-        let ctx = RecursiveCtorCtx()
-        for (decl in decls) {
-            if ((decl.astKind == ASTKind.VAR_DECL && !decl.TestAttr(Attribute.STATIC)) ||
-                IsInstanceConstructor(decl)) {
-                if (CheckRecursiveCtorFoundCycle(ctx, decl)) {
-                    if (let Some(diagValue) <- diag) {
-                        DiagRecursiveConstructorCall(diagValue, ctx.path)
-                    }
-                    return
-                }
-            }
-        }
     }
 }
