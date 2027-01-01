@@ -4,16 +4,20 @@ import cjcj::chir.IntrinsicKind
 import cjcj::option.{GlobalOptions, OSType}
 import std.collection.{ArrayList, HashMap}
 
+private func HasNativeRuntimeABI(options: GlobalOptions): Bool {
+    return options.IsCangjieRuntimeABI() && options.SupportsNativeRuntimeABI()
+}
+
 // Every supported native 64-bit runtime supplies the sync_live scheduler hooks.
 internal func HasLiveRuntimeABI(options: GlobalOptions): Bool {
-    return options.IsCangjieRuntimeABI() && options.SupportsNativeRuntimeABI()
+    return HasNativeRuntimeABI(options)
 }
 
 // Direct metadata entry points use the native 64-bit TypeInfo layout. Keep a
 // module marker for the LLVM lowering pass so it can distinguish these calls
 // from legacy-C modules without guessing from symbol names alone.
 internal func HasDirectRuntimeABI(options: GlobalOptions): Bool {
-    return options.IsCangjieRuntimeABI() && options.SupportsNativeRuntimeABI()
+    return HasNativeRuntimeABI(options)
 }
 
 // The ELF runtime exports _CN* and Mach-O links the package definitions.

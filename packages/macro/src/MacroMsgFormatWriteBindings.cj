@@ -3,9 +3,8 @@ package cjcj::macro_pkg
 import std.collection.ArrayList
 import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset}
 
-// MacroMsgFormat_generated.h:329-1242. Empty struct byte lists and zero
-// offsets represent C++ nullptr. The self-hosted worker also accepts optional
-// trailing fields for single quotes and qualified macro names.
+// Empty struct byte lists and zero offsets represent absent fields.
+// The worker also accepts optional trailing fields for single quotes and qualified macro names.
 
 public func CreateToken(builder: FlatBufferBuilder, kind: UInt8, value: FlatBufferOffset,
     begin: ArrayList<UInt8>, end: ArrayList<UInt8>, delimiterNum: UInt32, singleQuote!: Bool = false): FlatBufferOffset {

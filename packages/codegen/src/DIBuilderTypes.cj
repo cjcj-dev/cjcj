@@ -250,7 +250,7 @@ extend DIBuilder {
         let elemTy = arrTy.GetElementType()
         let elemType = GetOrCreateType(elemTy)
         let arrayLayout = cgMod.GetArenaCGType(arrTy).GetLayoutType()
-        // when arrayLayout is nullptr, means this rawArray is not sized.
+        // An unsized RawArray has no layout type.
         let arrayLayoutSize = if (arrayLayout.isNull()) { 64u64 } else { GetTypeSize(arrayLayout) }
         // %ArrayBase describes the payload after the object header.
         let totalSize = RuntimeLayout.ObjectHeaderSize * 8u64 + arrayLayoutSize + GetSizeInBits(elemType)
