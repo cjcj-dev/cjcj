@@ -1273,7 +1273,7 @@ jobs:
       if: steps.seed_cjpm.outputs.reused != 'true'
       run: |-
         node build/setup.mjs sources --out ../src --repos tools,stdx --parallel
-        node build/build-extras.mjs --only cjpm --sdk ../host-sdk --include ../base/native/include --sources ../src
+        node build/build-extras.mjs --only cjpm --sdk ../host-sdk --host-sdk ../base/host --include ../base/native/include --sources ../src
     - name: Pack incremental stage 3 target (PAX)
       if: failure() && steps.stage3_build.outcome == 'success'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target

@@ -552,7 +552,7 @@ export function startStage(
   std,
   out,
   platform,
-  { winToolchain = windowsToolchain(), preserveTimestamps = false } = {},
+  { winToolchain = windowsToolchain(), preserveTimestamps = false, preferHostCjpm = false } = {},
 ) {
   const toolchain = typeof winToolchain === 'string' ? winToolchain.trim() : '';
   installNative(native, out, platform, toolchain);
@@ -586,14 +586,26 @@ export function startStage(
     'bin/cjc-stage1' + platform.exe,
     'bin/cjc-frontend' + platform.exe,
     'tools/bin/chir-dis' + platform.exe,
-    // Native runtime, stdlib and extras builds still need the runnable seed
-    // package manager until the tools workspace installs its replacement.
-    'tools/bin/cjpm' + platform.exe,
-    'tools/config/cangjie-repo.toml',
   ]) {
     if (sync.lstatSync(path.join(parent, rel), { throwIfNoEntry: false })) {
       rmrf(path.join(out, rel));
       copyTree(path.join(parent, rel), path.join(out, rel), { preserveTimestamps });
+    }
+  }
+  // Native runtime, stdlib and extras builds still need a runnable package
+  // manager until the tools workspace installs its replacement. Full-bootstrap
+  // stage 2 inherits an older seed cjpm from stage 1, so prefer host's cjpm.
+  const cjpmRoots = preferHostCjpm ? [host, parent] : [parent, host];
+  for (const rel of [
+    'tools/bin/cjpm' + platform.exe,
+    'tools/config/cangjie-repo.toml',
+  ]) {
+    const srcRoot = cjpmRoots.find((root) =>
+      sync.lstatSync(path.join(root, rel), { throwIfNoEntry: false }),
+    );
+    if (srcRoot) {
+      rmrf(path.join(out, rel));
+      copyTree(path.join(srcRoot, rel), path.join(out, rel), { preserveTimestamps });
     }
   }
   if (platform.os === 'win32' && isDirectory(path.join(parent, 'bin'))) {
@@ -831,7 +843,9 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       copyTree(legalSrc + '/' + file, out + '/' + file);
   } else if (std) {
     startStage(parent, host, native, std, out, platform, {
-      winToolchain: mingw, preserveTimestamps: incremental,
+      winToolchain: mingw,
+      preserveTimestamps: incremental,
+      preferHostCjpm: options.stage === 'stage2',
     });
   }
   const commit = runCapture('git', ['-C', source, 'rev-parse', 'HEAD']).trim();

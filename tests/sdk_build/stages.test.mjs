@@ -3730,6 +3730,18 @@ test('native stages retain the seed package manager for subsequent SDK builds',t
   assert.equal(fs.existsSync(path.join(out,'tools/bin/LSPServer')),false);
 });
 
+test('startStage with preferHostCjpm refreshes cjpm from host for full-bootstrap stage 2',t=>{
+  const {parent,host,native,std,out,p}=startStageFixture(t,'linux-x64');
+  for(const file of ['tools/bin/cjpm','tools/config/cangjie-repo.toml']){
+    put(path.join(parent,file),'stale-0.0.7');
+    put(path.join(host,file),'pinned-host');
+  }
+  startStage(parent,host,native,std,out,p,{preferHostCjpm:true});
+  for(const file of ['tools/bin/cjpm','tools/config/cangjie-repo.toml'])
+    assert.equal(fs.readFileSync(path.join(out,file),'utf8'),'pinned-host');
+  assert.equal(fs.readFileSync(path.join(out,'bin/cjc'),'utf8'),'prev compiler');
+});
+
 test('startStage takes cjdb libraries from the native compiler without importing its runtime',t=>{
   for(const platform of ['linux-x64','linux-aarch64','darwin-x64','darwin-arm64','windows-x64']){
     const {parent,host,native,std,out,p}=startStageFixture(t,platform);

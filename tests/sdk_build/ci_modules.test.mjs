@@ -1547,6 +1547,7 @@ test('Prepare reuses runnable seed cjpm only with matching build inputs and roll
   assert.equal(workflow('prepare').jobs['ci-sdk-x64'].env.SEED_SHA, '${{ fromJSON(needs.plan.outputs.seed).sha }}');
   assert.equal(fallback.if, "steps.seed_cjpm.outputs.reused != 'true'");
   assert.match(fallback.run, /--repos tools,stdx/);
+  assert.match(fallback.run, /--sdk \.\.\/host-sdk --host-sdk \.\.\/base\/host\b/);
 
   const dir = tmp('prepare-cjpm-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
