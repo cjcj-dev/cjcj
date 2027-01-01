@@ -71,22 +71,22 @@ function checkInvocation(dir, { cwd, args, target, env }, sdk = dir + '/sdk') {
   assert.ok(path.isAbsolute(target) && env.OUT_DIR.startsWith(target + path.sep));
 }
 
-test('optional cjcjLibs fetch uses an explicit commit until pinned', linux, t => {
+test('cjcjLibs is pinned and fetched at its commit', linux, t => {
   const { dir, run, put, read } = fixture(t);
   assert.deepEqual(checkPins(loadPins(), ALL_PLATFORMS), []);
+  assert.deepEqual(loadPins().repos.cjcjLibs, {
+    url: 'https://github.com/cjcj-dev/cjcj-libs.git', sha: 'c9c72385abd9c3afd14e7c7ffc4033d354c9a2fa',
+  });
   assert.equal(repoCheckoutDir(dir, 'cjcjLibs'), dir + '/cjcj-libs');
   const args = ['sources', '--out', 'src', '--repos', 'cjcjLibs'];
   put('bin/git', '#!/bin/sh\necho "$@" >> "$LOG"\n');
-  if (!loadPins().repos.cjcjLibs?.sha) {
-    const missing = run('setup', args);
-    assert.notEqual(missing.status, 0);
-    assert.match(missing.stderr, /--override cjcjLibs=/);
-  }
-  const sha = 'a'.repeat(40);
-  ok(run('setup', [...args, '--override', 'cjcjLibs=' + sha]));
+  ok(run('setup', args));
   const log = read('calls');
   assert.ok(log.includes(dir + '/src/cjcj-libs config remote.origin.url https://github.com/cjcj-dev/cjcj-libs.git'));
-  assert.ok(log.includes('fetch --depth=1 origin ' + sha));
+  assert.ok(log.includes('fetch --depth=1 origin c9c72385abd9c3afd14e7c7ffc4033d354c9a2fa'));
+  const sha = 'a'.repeat(40);
+  ok(run('setup', [...args, '--override', 'cjcjLibs=' + sha]));
+  assert.ok(read('calls').includes('fetch --depth=1 origin ' + sha));
 });
 
 test('stdx distinguishes the legacy Python bridge from native manifests without patching', t => {

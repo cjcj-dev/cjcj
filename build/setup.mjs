@@ -37,12 +37,7 @@ import { downloadFile, gitFetchCommit } from './lib/download.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { checkDarwinArch, checkDarwinX64, darwinOnLinux, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
 
-const { toolchains, hostSdk, crossSdks, repos: pinnedRepos } = loadPins();
-// Before the first pin, opt in with --repos cjcjLibs --override cjcjLibs=<commit>.
-const repos = {
-  cjcjLibs: { url: 'https://github.com/cjcj-dev/cjcj-libs.git' },
-  ...pinnedRepos,
-};
+const { toolchains, hostSdk, crossSdks, repos } = loadPins();
 
 export function cjbindCacheRef(platform, pins = { toolchains, hostSdk }) {
   const { cjbind } = pins.toolchains;

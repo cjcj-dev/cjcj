@@ -40,6 +40,10 @@
     "flatbuffers": {
       "url": "https://gitcode.com/openharmony/third_party_flatbuffers.git",
       "sha": "c3e4d69cbd5950e43f775ba76eadb30750d6e0b7"
+    },
+    "cjcjLibs": {
+      "url": "https://github.com/cjcj-dev/cjcj-libs.git",
+      "sha": "c9c72385abd9c3afd14e7c7ffc4033d354c9a2fa"
     }
   },
   "hostSdk": {

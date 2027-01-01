@@ -53,7 +53,7 @@ test('Wasm component tools are pinned for every SDK host', () => {
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
-  assert.equal(Object.keys(pins.repos).length,10);
+  assert.equal(Object.keys(pins.repos).length,11);
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
