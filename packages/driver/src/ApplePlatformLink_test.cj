@@ -82,7 +82,7 @@ class ApplePlatformLink {
             @Expect(AppleCountSuffix(args, "/libcangjie-std-ast.a"), 1)
             @Expect(AppleCountSuffix(args, "/libcangjie-std-core.a"), 1)
             @Expect(AppleHasArg(args, "-lcangjie-std-astFFI"))
-            @Expect(AppleCountSuffix(args, "-lc++"), 1)
+            @Expect(!AppleHasArg(args, "-lc++"))
             @Expect(!AppleHasArg(args, "-l:libcangjie-std-astFFI.a"))
             @Expect(AppleHasArg(args, "ios-simulator"))
             @Expect(AppleHasArg(args, "-S"))
@@ -118,7 +118,7 @@ class ApplePlatformLink {
         let allStatic = AppleLinkArgs(OSType.DARWIN, OutputMode.EXECUTABLE, None, staticRuntime: true, debug: true)
         @Expect(AppleCountSuffix(allStatic, "/libcangjie-std-ast.a"), 1)
         @Expect(AppleHasArg(allStatic, "-lcangjie-std-astFFI"))
-        @Expect(AppleCountSuffix(allStatic, "-lc++"), 1)
+        @Expect(!AppleHasArg(allStatic, "-lc++"))
         @Expect(!AppleHasArg(allStatic, "-S"))
     }
 }

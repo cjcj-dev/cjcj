@@ -104,7 +104,7 @@ private func BuildGnuLinkArgs(os: OSType, env: EnvironmentType, mode: OutputMode
 }
 
 private func BuildAppleLinkArgs(os: OSType, mode: OutputMode, freestanding: Bool,
-    staticRuntime!: Bool = false): Array<String> {
+    staticRuntime!: Bool = false, ffi!: Bool = false): Array<String> {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
@@ -120,6 +120,7 @@ private func BuildAppleLinkArgs(os: OSType, mode: OutputMode, freestanding: Bool
     options.sysroot = root
     options.freestanding = freestanding
     options.linkStatic = staticRuntime
+    if (ffi) { options.inputLibraryOrder.add(FreestandingOrderedInput("foreign", 1u64)) }
     options.directBuiltinDependencies.add("std.core.cjo")
     options.directBuiltinDependencies.add("std.ast.cjo")
     File.writeTo(FileUtil.JoinPath(root, "SDKSettings.json"), "{\"Version\": \"15.0\"}".toArray())
@@ -180,17 +181,27 @@ private func BuildWasmLinkArgs(os: OSType, freestanding: Bool): Array<String> {
 @Test
 class FreestandingDriverTest {
     @TestCase
-    func StaticHostedLinksRetainCxxForAstForeignLibrariesAndLegacyRuntime(): Unit {
+    func StaticHostedLinksOmitCxxForPureAstAndRetainCxxForForeignOrLegacyRuntime(): Unit {
         for ((os, lib) in [(OSType.LINUX, "-lstdc++"), (OSType.WINDOWS, "-l:libc++.a")]) {
-            for ((ast, ffi, legacy) in [(true, false, false), (false, true, false),
-                (false, false, true), (true, true, true)]) {
+            for ((ast, ffi, legacy, expectCxx) in [
+                (true, false, false, 0),
+                (false, true, false, 1),
+                (false, false, true, 1),
+                (true, true, true, 1)
+            ]) {
                 let args = BuildGnuLinkArgs(os, EnvironmentType.GNU, OutputMode.EXECUTABLE, false,
                     staticLink: true, ast: ast, ffi: ffi, legacy: legacy)
-                @Expect(CountExactArg(args, lib), 1)
+                @Expect(CountExactArg(args, lib), expectCxx)
                 if (ast) { @Expect(CountSubstringArg(args, "std-astFFI"), 1) }
                 if (ffi) { @Expect(CountExactArg(args, "-lforeign"), 1) }
             }
         }
+        let androidAst = BuildGnuLinkArgs(OSType.LINUX, EnvironmentType.ANDROID, OutputMode.EXECUTABLE, false,
+            staticLink: true, ast: true)
+        @Expect(CountSubstringArg(androidAst, "std-astFFI"), 1)
+        @Expect(CountExactArg(androidAst, "-lc++"), 0)
+        @Expect(CountExactArg(androidAst, "-lunwind"), 0)
+        @Expect(CountExactArg(androidAst, "-lgcc_s"), 0)
     }
 
     @TestCase
@@ -251,11 +262,14 @@ class FreestandingDriverTest {
             @Expect(CountSubstringArg(hosted, "cjstart.o"), 1)
             @Expect(CountSubstringArg(hosted, "cangjie-runtime") >= 1)
             @Expect(CountSubstringArg(hosted, "cangjie-std-core") >= 1)
-            @Expect(CountExactArg(hosted, "-lc++") >= 1)
+            @Expect(CountSubstringArg(hosted, "std-astFFI"), 1)
+            @Expect(CountExactArg(hosted, "-lc++"), 0)
 
-            let fs = BuildAppleLinkArgs(os, OutputMode.EXECUTABLE, true, staticRuntime: true)
+            let fs = BuildAppleLinkArgs(os, OutputMode.EXECUTABLE, true, staticRuntime: true, ffi: true)
             AssertZeroHostedLinkDeps(fs)
         }
+        let darwinFfi = BuildAppleLinkArgs(OSType.DARWIN, OutputMode.EXECUTABLE, false, staticRuntime: true, ffi: true)
+        @Expect(CountExactArg(darwinFfi, "-lc++"), 1)
     }
 
     @TestCase

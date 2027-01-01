@@ -282,30 +282,17 @@ public open class ToolChain {
         } else if (libName == "libcangjie-std-ast.a") {
             if (driverOptions.target.os == OSType.DARWIN || driverOptions.target.os == OSType.IOS) {
                 AddLinkOrderedSetValue(staticLibraries, "-lcangjie-std-astFFI")
-                if (driverOptions.target.os == OSType.IOS || !NeedsStaticCxxSupport()) {
-                    AddLinkOrderedSetValue(dynamicLibraries, "-lc++")
-                }
             } else {
                 AddLinkOrderedSetValue(staticLibraries, "-l:libcangjie-std-astFFI.a")
-                if (!NeedsStaticCxxSupport()) {
-                    if (driverOptions.target.IsMinGW()) {
-                        AddLinkOrderedSetValue(staticLibraries, "-l:libc++.a")
-                    } else if (driverOptions.target.os == OSType.LINUX &&
-                        driverOptions.target.env == EnvironmentType.GNU) {
-                        AddLinkOrderedSetValue(dynamicLibraries, "-lstdc++")
-                    }
-                }
             }
             if (driverOptions.target.arch != ArchType.AARCH64 && driverOptions.target.os == OSType.LINUX &&
                 driverOptions.target.env != EnvironmentType.OHOS &&
                 driverOptions.target.env != EnvironmentType.ANDROID) {
                 AddLinkOrderedSetValue(staticLibraries, "-lclang_rt-builtins")
             }
-            if (driverOptions.target.os == OSType.LINUX &&
-                driverOptions.target.env == EnvironmentType.ANDROID) {
-                AddLinkOrderedSetValue(staticLibraries, "-lc++")
-                AddLinkOrderedSetValue(staticLibraries, "-lunwind")
-            } else if (!driverOptions.target.IsMacOS() && !driverOptions.target.IsMinGW()) {
+            if (!driverOptions.target.IsMacOS() && !driverOptions.target.IsMinGW() &&
+                !(driverOptions.target.os == OSType.LINUX &&
+                  driverOptions.target.env == EnvironmentType.ANDROID)) {
                 AddLinkOrderedSetValue(dynamicLibraries, "-lgcc_s")
             }
         }
