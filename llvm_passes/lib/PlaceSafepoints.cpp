@@ -49,7 +49,6 @@
 
 #include "cjcj/Transforms/Scalar/PlaceSafepoints.h"
 
-#include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 
 #include "llvm/ADT/SetVector.h"
@@ -253,56 +252,7 @@ static void removeGCSafepointPoll(Module &M) {
 static bool placeSafepoint(Function &F, const TargetLibraryInfo &TLI,
                            unsigned TripWidth);
 
-namespace {
-class PlaceSafepointsLegacyPass : public ModulePass {
-public:
-  static char ID; // Pass identification, replacement for typeid
-
-  explicit PlaceSafepointsLegacyPass(unsigned TripWidth = 0)
-      : ModulePass(ID), TripWidth(TripWidth) {
-  }
-  ~PlaceSafepointsLegacyPass() = default;
-
-  bool runOnModule(Module &M) override {
-    bool Changed = false;
-
-    if (DisableGCSupport || EnableBarrierOnly)
-      return Changed;
-    // See PlaceSafepoints::run.
-    if (Triple(M.getTargetTriple()).isWasm())
-      return Changed;
-
-    // create gc.safepoint_poll for PlaceSafepoints pass.
-    bool IsCreated = createGCSafepointPoll(M);
-    for (auto &F : M) {
-      const TargetLibraryInfo &TLI =
-          getAnalysis<TargetLibraryInfoWrapperPass>().getTLI(F);
-      Changed |= placeSafepoint(F, TLI, TripWidth);
-    }
-    if (IsCreated) {
-      removeGCSafepointPoll(M);
-      Changed = true;
-    }
-    return Changed;
-  }
-
-  void getAnalysisUsage(AnalysisUsage &AU) const override {
-    // We modify the graph wholesale (inlining, block insertion, etc).  We
-    // preserve nothing at the moment.  We could potentially preserve dom tree
-    // if that was worth doing
-    AU.addRequired<TargetLibraryInfoWrapperPass>();
-  }
-
-private:
-  unsigned TripWidth;
-};
-} // namespace
-
-// Insert a safepoint poll immediately before the given instruction.  Does
-// not handle the parsability of state at the runtime call, that's the
-// callers job.
 char PlaceBackedgeSafepointsImpl::ID = 0;
-char PlaceSafepointsLegacyPass::ID = 0;
 
 static void
 InsertSafepointPoll(Instruction *InsertBefore,
@@ -1851,32 +1801,6 @@ PreservedAnalyses PlaceSafepoints::run(Module &M,
 
   return PreservedAnalyses::all();
 }
-
-#if 0
-char PlaceBackedgeSafepointsImpl::ID = 0;
-char PlaceSafepointsLegacyPass::ID = 0;
-
-ModulePass *llvm::createPlaceSafepointsLegacyPass(unsigned TripWidth) {
-  return new PlaceSafepointsLegacyPass(TripWidth);
-}
-
-INITIALIZE_PASS_BEGIN(PlaceBackedgeSafepointsImpl,
-                      "place-backedge-safepoints-impl",
-                      "Place Backedge Safepoints", false, false)
-INITIALIZE_PASS_DEPENDENCY(ScalarEvolutionWrapperPass)
-INITIALIZE_PASS_DEPENDENCY(DominatorTreeWrapperPass)
-INITIALIZE_PASS_DEPENDENCY(LoopInfoWrapperPass)
-INITIALIZE_PASS_END(PlaceBackedgeSafepointsImpl,
-                    "place-backedge-safepoints-impl",
-                    "Place Backedge Safepoints", false, false)
-
-INITIALIZE_PASS_BEGIN(PlaceSafepointsLegacyPass, "place-safepoints",
-                      "Place Safepoints", false, false)
-INITIALIZE_PASS_DEPENDENCY(TargetLibraryInfoWrapperPass)
-INITIALIZE_PASS_END(PlaceSafepointsLegacyPass, "place-safepoints",
-                    "Place Safepoints", false, false)
-
-#endif
 
 static void
 InsertSafepointPoll(Instruction *InsertBefore,

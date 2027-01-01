@@ -64,8 +64,6 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
-#include "llvm/InitializePasses.h"
-#include "llvm/Pass.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Transforms/Scalar.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -462,31 +460,6 @@ bool LocalFinalizerRemover::run() {
   return true;
 }
 
-/* legacy entry point omitted from the out-of-tree new-PM plugin */
-#if 0
-class CJInsertRemoveLocalFinalizerLegacyPass : public FunctionPass {
-public:
-  static char ID;
-
-  explicit CJInsertRemoveLocalFinalizerLegacyPass() : FunctionPass(ID) {
-    initializeCJInsertRemoveLocalFinalizerLegacyPassPass(
-        *PassRegistry::getPassRegistry());
-  }
-  ~CJInsertRemoveLocalFinalizerLegacyPass() = default;
-
-  bool runOnFunction(Function &F) override {
-    if (F.isDeclaration())
-      return false;
-    auto &DT = getAnalysis<DominatorTreeWrapperPass>().getDomTree();
-    return LocalFinalizerRemover(F, DT).run();
-  }
-
-  void getAnalysisUsage(AnalysisUsage &AU) const override {
-    AU.addRequired<DominatorTreeWrapperPass>();
-  }
-};
-#endif
-
 } // namespace
 
 PreservedAnalyses
@@ -499,19 +472,3 @@ CJInsertRemoveLocalFinalizer::run(Function &F, FunctionAnalysisManager &AM) {
   // Splitting critical edges changes the CFG.
   return PreservedAnalyses::none();
 }
-
-#if 0
-char CJInsertRemoveLocalFinalizerLegacyPass::ID = 0;
-
-FunctionPass *llvm::createCJInsertRemoveLocalFinalizerLegacyPass() {
-  return new CJInsertRemoveLocalFinalizerLegacyPass();
-}
-
-INITIALIZE_PASS_BEGIN(CJInsertRemoveLocalFinalizerLegacyPass,
-                      "cj-insert-remove-local-finalizer",
-                      "Cangjie Insert Remove Local Finalizer", false, false)
-INITIALIZE_PASS_DEPENDENCY(DominatorTreeWrapperPass)
-INITIALIZE_PASS_END(CJInsertRemoveLocalFinalizerLegacyPass,
-                    "cj-insert-remove-local-finalizer",
-                    "Cangjie Insert Remove Local Finalizer", false, false)
-#endif

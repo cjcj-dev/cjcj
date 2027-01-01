@@ -44,8 +44,6 @@
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/SafepointIRVerifier.h"
-#include "llvm/InitializePasses.h"
-#include "llvm/Pass.h"
 #include "llvm/Support/Alignment.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
@@ -3433,53 +3431,3 @@ PreservedAnalyses CJRuntimeLowering::run(Module &M,
   PA.preserve<TargetLibraryAnalysis>();
   return PA;
 }
-
-#if 0
-namespace {
-class CJRuntimeLoweringLegacyPass : public ModulePass {
-public:
-  static char ID;
-
-  explicit CJRuntimeLoweringLegacyPass() : ModulePass(ID) {
-    initializeCJRuntimeLoweringLegacyPassPass(*PassRegistry::getPassRegistry());
-  }
-  ~CJRuntimeLoweringLegacyPass() = default;
-
-  bool runOnModule(Module &M) override {
-    // declareRuntimeFunc also normalizes existing registration attributes.
-    bool Changed = true;
-    // Declaring MCC Functions for Backend Processing.
-    declareRuntimeFunc(M);
-    CJIntrinsicLowering CJLowering(M);
-
-    // traversal Function-Instruction to lower intrinsic
-    for (Function &F : M) {
-      // Insert a gv for native Func
-      if (F.hasFnAttribute("cj2c") || F.hasFnAttribute("c2cj")) {
-        insertGVForNativeFunc(M, F);
-        Changed = true;
-      }
-
-      if (!CJLTOOpt && !F.isDeclaration()) {
-        Changed |= runtimeLoweringFunc(F, CJLowering);
-      }
-    }
-    return Changed;
-  }
-
-  void getAnalysisUsage(AnalysisUsage &AU) const override {
-    AU.addRequired<TargetLibraryInfoWrapperPass>();
-  }
-};
-} // namespace
-
-char CJRuntimeLoweringLegacyPass::ID = 0;
-
-ModulePass *llvm::createCJRuntimeLoweringLegacyPass() {
-  return new CJRuntimeLoweringLegacyPass();
-}
-
-INITIALIZE_PASS(CJRuntimeLoweringLegacyPass, "cj-runtime-lowering",
-                "CJ Runtime Lowering", false, false)
-
-#endif
