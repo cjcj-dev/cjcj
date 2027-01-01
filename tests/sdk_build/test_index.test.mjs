@@ -17,7 +17,7 @@ test('test index covers each tracked suite, fixture directory and gate script', 
     if (['fixtures', 'integration'].includes(name) && grandchild) entries.add(child);
     if (['gates', 'soundness'].includes(name)) entries.add(child);
   }
-  for (const name of ['Driver', 'primitive_loop_codegen', 'bcgate.py', 'check_invariants.py']) {
+  for (const name of ['Driver', 'primitive_loop_codegen', 'objc_preamble_unit.py', 'generic_tuple_payload']) {
     assert.ok(entries.has(name), name);
   }
   const referenced = new Set([...index.matchAll(/`([^`\n]+)`/g)]
@@ -48,7 +48,7 @@ test('unified runner resolves suites from every test tree and forwards arguments
     if (name === 'host' || name === 'sdk_build' || name.startsWith('codegen ')) continue;
     assert.ok(fs.statSync(path.join(repo, entry)).isFile(), name);
   }
-  for (const name of ['primitive_loop_codegen', 'fresh_array_fill', 'native_programs', 'bcgate.py']) {
+  for (const name of ['primitive_loop_codegen', 'fresh_array_fill', 'generic_tuple_payload', 'objc_preamble_unit.py']) {
     assert.ok(list.includes(name + '\t'), name);
     const help = execFileSync(python, [runner, name, '--help'], { encoding: 'utf8' });
     assert.match(help, /usage:/);

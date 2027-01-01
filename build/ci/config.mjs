@@ -171,7 +171,7 @@ export const CI_TEST_SHARDS = Object.freeze([
       'ObjCPreambleTest', 'OverrideFunctionResolverTest', 'ParseIncrTest',
       'ReadOnlyAstDesugarTest', 'SemaHotspotContractsTest', 'TempFileManagerTest', 'ToStringTest',
       'TokenSerializationTest', 'UpstreamInferenceTest', 'UpstreamSemaFixesTest', 'WasmConditionsTest',
-      'WaveFrontierDeterminismTest',
+      'InstantiationFrontierDeterminismTest',
     ]),
   }),
   Object.freeze({
@@ -180,7 +180,7 @@ export const CI_TEST_SHARDS = Object.freeze([
     member: 'packages/compiler_unittest',
     classes: Object.freeze([
       'APILevelVersionTest', 'ASTToSourceTest', 'ArkTSInteropTest', 'ArrayCloneMetadataTest',
-      'BackportCore1129Test', 'BackportJava1129', 'CanonicalizationOrderTest', 'CatchUnitAnyTest',
+      'DeclarationScopesAndInferenceTest', 'JavaSetterDispatch', 'CanonicalizationOrderTest', 'CatchUnitAnyTest',
       'CfgAPILevelTest', 'ConditionalCompilationFixtureTest', 'CreateTest', 'DriverTest',
       'ErrorMessageTest', 'FrozenModalInstantiationTest', 'GetTopOverriddenFuncDeclTest',
       'ImportSearchPathTest', 'InstantiatedMemberDiagnosticsTest', 'MacroMsgFormatBindingsTest',
