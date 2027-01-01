@@ -510,7 +510,7 @@ async function buildExtras(options, darwinToolsSdk) {
   ensureDir(work);
   const darwinCross = linuxCross ? darwinCrossConfig(platform, work) : null;
   const checkTarget = (file) => checkDarwinArch(file, appleArch, { thin: true, lipo: darwinCross?.lipo });
-  installEnvsetup(sdk, src + '/compiler', platform);
+  installEnvsetup(sdk, platform);
   Object.assign(env, { CANGJIE_BUILD_JOBS: jobCount, STDX_HOST_CANGJIE_HOME: sdk });
   for (const key of ['CFLAGS', 'CXXFLAGS'])
     env[key] = [env[key], '-ffile-prefix-map=' + src + '=.', '-fdebug-compilation-dir=.']

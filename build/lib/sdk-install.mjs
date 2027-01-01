@@ -558,8 +558,7 @@ export function patchEnvsetupContent(ext, content, platform) {
   return ext === 'sh' ? script : script.replaceAll('\n', '\r\n');
 }
 
-// Older extras and packaging callers pass a compiler source path before the platform.
-export function installEnvsetup(sdk, platformOrSource, platform = platformOrSource) {
+export function installEnvsetup(sdk, platform) {
   for (const ext of platform.os === 'win32' ? ['sh', 'bat', 'ps1'] : ['sh']) {
     const name = 'envsetup.' + ext;
     const dst = path.join(sdk, name);
