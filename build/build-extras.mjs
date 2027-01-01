@@ -18,7 +18,7 @@ import {
   runCapture,
   withDarwinWorkSdk,
 } from './common.mjs';
-import { prepareCjpmBuild, hasCjpmManifest } from './lib/cjpm.mjs';
+import { prepareCjpmBuild, hasCjpmManifest, targetTriple } from './lib/cjpm.mjs';
 import { jobs, parallelCompilerBudget } from './lib/budget.mjs';
 import {
   darwinBuildPyArgs,
@@ -322,23 +322,38 @@ export function nativeStdx(dir) {
   return !fs.existsSync(script) || !fs.readFileSync(script, 'utf8').includes('cjpm_build.py');
 }
 
+// stdx's build.cj takes the target and C tools from STDX_*. Its post-build step stages
+// <target dir>/<tuple>/{static,dynamic}/stdx. It has no reduced package set, so callers that
+// need only the minimal stdx get a full one.
 async function buildCjpmStdx({ options, sdk, cwd, env, tuple, work, dest, minimal, java }) {
   const wasm = Boolean(options.target);
-  const local = wasm ? 'off' : 'on';
+  const key = options.target || sdkPlatform(options.platform).key;
+  const targetDir = path.join(work, 'cjpm-stdx-' + tuple);
   const build = prepareCjpmBuild({
-    options, cwd, sdk, key: options.target || sdkPlatform(options.platform).key, tuple,
-    targetDir: path.join(work, 'cjpm-stdx-' + tuple),
-    env: { ...env, CJCJ_STDX_SUBSET: minimal ? 'minimal' : 'full', CJCJ_LOCAL_MODE_API: local },
-    args: ['--override-compile-option', '--experimental --enable-local-mode --cfg local_mode_api=' + local],
+    options, cwd, sdk, key, tuple, targetDir,
+    env: { ...env, STDX_TARGET: targetTriple(key), STDX_TARGET_DIR: targetDir },
+    // stdx.encoding.json picks its local-mode API with this cfg, which cjpm.toml does not set.
+    args: ['--override-compile-option', '--cfg local_mode_api=' + (wasm ? 'off' : 'on')],
   });
   if (java) await buildStagedExtras(java.cmd, [build.command, java]);
   else build.run();
-  const root = [build.prefix, path.join(build.prefix, 'stdx'), build.targetDir, build.release]
-    .find(dir => fs.existsSync(path.join(dir, tuple, 'static/stdx')));
-  if (!root) throw Error('missing cjpm stdx install for ' + tuple + ' under ' + build.targetDir);
-  if (wasm) assertWasmStdxInstall(root, [tuple]);
-  else if (!minimal) assertStdxInstall(root, tuple);
-  copyTree(path.join(root, tuple), path.join(dest, 'stdx', tuple));
+  const install = path.join(targetDir, tuple);
+  if (!fs.existsSync(path.join(install, 'static/stdx')))
+    throw Error('missing cjpm stdx install for ' + tuple + ' under ' + targetDir);
+  // build.py installed this version record. build.cj does not.
+  const record = path.join(install, 'package.json');
+  if (!fs.existsSync(record)) {
+    const { opts } = build.command;
+    const version = /\d+\.\d+\.\d+/.exec(runCapture(opts.env.CJPM_CJC, ['--version'], opts))?.[0];
+    if (!version) throw Error('cannot read the version of ' + opts.env.CJPM_CJC);
+    const source = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
+    fs.writeFileSync(record, JSON.stringify({
+      cjc_version: version, version: version + '.' + source.version, description: '',
+    }, null, 4) + '\n');
+  }
+  if (wasm) assertWasmStdxInstall(targetDir, [tuple]);
+  else if (!minimal) assertStdxInstall(targetDir, tuple);
+  copyTree(install, path.join(dest, 'stdx', tuple));
 }
 
 /**
@@ -370,8 +385,13 @@ async function buildWasmStdx(options) {
       STDX_HOST_CANGJIE_HOME: sdk,
     });
     const opts = { cwd: path.resolve(options.sources) + '/stdx', env };
+    const llvm = sdk + '/third_party/llvm/bin/';
     if (nativeStdx(opts.cwd)) return buildCjpmStdx({
-      options, sdk, ...opts, tuple, work: path.resolve(options.work || out + '.stdx-work'), dest: out,
+      options, sdk, cwd: opts.cwd, tuple,
+      env: {
+        ...env, STDX_CC: llvm + 'clang' + platform.exe, STDX_CXX: llvm + 'clang++' + platform.exe,
+        STDX_AR: llvm + 'llvm-ar' + platform.exe, STDX_SYSROOT: sysroot,
+      }, work: path.resolve(options.work || out + '.stdx-work'), dest: out,
     });
     const args = wasmStdxBuildArgs({ target, sdk, sysroot, jobs: budget.jobs });
     const py = await resolveHostPython(parent);
@@ -387,6 +407,15 @@ async function buildWasmStdx(options) {
     });
   assertWasmStdxInstall(out + '/stdx', [tuple]);
 }
+
+// Files that each tool's build.mjs installs beside its binary: [source, path under tools/].
+const WORKSPACE_TOOL_DATA = {
+  cjpm: [['config/cangjie-repo.toml', 'config/cangjie-repo.toml']],
+  cjfmt: [['config/cangjie-format.toml', 'config/cangjie-format.toml']],
+  cjlint: [['config', 'config']],
+  cjhead: ['LICENSE', 'COPYRIGHT', 'COPYRIGHT_EN', 'user_guide.md'].map(name => ['doc/' + name, 'share/cjhead/' + name]),
+  'cjtrace-recover': ['LICENSE', 'COPYRIGHT'].map(name => ['doc/' + name, 'share/cjtrace-recover/' + name]),
+};
 
 async function buildExtras(options, darwinToolsSdk) {
   if (options.target !== undefined) return buildWasmStdx(options);
@@ -413,7 +442,9 @@ async function buildExtras(options, darwinToolsSdk) {
   const appleArch = platform.arch === 'arm64' ? 'arm64' : 'x86_64';
   let env = cleanSdkEnvironment(sdk, platform.key);
   const cjpmStdx = nativeStdx(path.join(src, 'stdx'));
-  const cjpmTools = hasCjpmManifest(src + '/tools');
+  // The workspace builds native Linux and macOS tools. Windows and cross builds
+  // still go through the tools repository's own build.mjs.
+  const cjpmTools = platform.os !== 'win32' && !crossHost && hasCjpmManifest(src + '/tools');
   const py = steps.includes('java-interop') || (!cjpmStdx && (steps.includes('stdx') || steps.includes('cjpm')))
     ? await resolveHostPython(sdk) : undefined;
   const jobCount = options.jobs || jobs;
@@ -472,7 +503,7 @@ async function buildExtras(options, darwinToolsSdk) {
       platform.os === 'win32'
         ? stageWindowsOpenSslPrefix(opensslRaw, work + '/openssl-win')
         : opensslRaw;
-    const compilerInclude = requireCompilerInclude(options.include ?? (cjpmStdx ? sdk + '/include' : undefined));
+    const compilerInclude = cjpmStdx ? undefined : requireCompilerInclude(options.include);
     const cross = crossHost;
     const buildStdX = async (stage2) => {
       // The private stage2 copy must contain both tuples for host macros and target imports.
@@ -491,10 +522,19 @@ async function buildExtras(options, darwinToolsSdk) {
       Object.assign(stdEnv, { CANGJIE_BUILD_JOBS: budget.jobs, cjHeapSize: budget.cjHeapSize });
       const opts = { cwd: src + '/stdx', env: stdEnv };
       if (cjpmStdx) {
+        // Linux uses the CC and CXX set above. build.cj ignores those for cross Windows builds.
+        const mingw = env.CJCJ_WINDOWS_TOOLCHAIN;
+        const tools = darwinCross
+          ? { STDX_CC: darwinCross.cc, STDX_CXX: darwinCross.cxx, STDX_AR: darwinCross.ar, STDX_SYSROOT: darwinCross.sdk }
+          : platform.os === 'darwin' ? { STDX_CC: '/usr/bin/clang', STDX_CXX: '/usr/bin/clang++' }
+            : platform.os === 'win32' && mingw
+              ? { STDX_CC: mingw + '/bin/clang.exe', STDX_CXX: mingw + '/bin/clang++.exe' } : {};
+        // Linux takes OpenSSL's headers from the system. The others have a prefix of their own.
+        if (platform.os !== 'linux') tools.OPENSSL_ROOT_DIR = path.dirname(openssl);
         await buildCjpmStdx({
           options, sdk: stage2, cwd: opts.cwd, tuple: platform.tuple, work, dest: sdk,
           minimal: minimalStdx, java: parallelJava ? java : undefined,
-          env: { ...stdEnv, CJCJ_COMPILER_INCLUDE: compilerInclude, OPENSSL_LIB_DIR: openssl },
+          env: { ...stdEnv, ...tools },
         });
       } else {
         // Keep the launcher environment for build.py's fresh CMake configure.
@@ -557,22 +597,18 @@ async function buildExtras(options, darwinToolsSdk) {
     // use the staged compiler and both tuples, and link against the final target frontend.
     // The stdx step above already overlaid the target tuple onto this same SDK copy.
     if (!(cjpmOnly || steps.includes('stdx'))) overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
-    if (!cjpmTools) {
-      copyTree(toolsSource, tools, {
-        filter: (file) => path.basename(file) !== '.git',
-        mode: fs.constants.COPYFILE_FICLONE,
-      });
-      run('git', ['init', '-q'], { cwd: tools });
-      run('git', ['apply', repo + '/build/extras/darwin-x64-tools.patch'], { cwd: tools });
-    }
+    copyTree(toolsSource, tools, {
+      filter: (file) => path.basename(file) !== '.git',
+      mode: fs.constants.COPYFILE_FICLONE,
+    });
+    run('git', ['init', '-q'], { cwd: tools });
+    run('git', ['apply', repo + '/build/extras/darwin-x64-tools.patch'], { cwd: tools });
     env = cleanSdkEnvironment(buildSdk, hostKey, env);
     if (darwinCross) env = darwinCrossEnvironment(darwinCross, env);
     env.CJCJ_DARWIN_TOOL_TARGET = darwinTarget;
-    if (!cjpmTools) {
-      // cjtrace-recover's CMake project already supports a cross-toolchain file.
-      env.CMAKE_TOOLCHAIN_FILE = work + '/cjtrace-' + platform.key + '.cmake';
-      fs.writeFileSync(env.CMAKE_TOOLCHAIN_FILE, cjtraceToolchain(platform, darwinTarget, darwinCross, env));
-    }
+    // cjtrace-recover's CMake project already supports a cross-toolchain file.
+    env.CMAKE_TOOLCHAIN_FILE = work + '/cjtrace-' + platform.key + '.cmake';
+    fs.writeFileSync(env.CMAKE_TOOLCHAIN_FILE, cjtraceToolchain(platform, darwinTarget, darwinCross, env));
   }
   const origin = platform.os === 'darwin' ? '@loader_path' : '$ORIGIN';
   env.CANGJIE_STDX_PATH = sdk + '/stdx/' + platform.tuple + '/static/stdx';
@@ -584,7 +620,8 @@ async function buildExtras(options, darwinToolsSdk) {
   function installToolBinary(name, roots) {
     const binary = name === 'lsp' ? 'cangjie-lsp' : name;
     const publicName = name === 'lsp' ? 'LSPServer' : name;
-    const candidates = name === 'lsp' ? [binary, 'lsp', publicName] : name === 'hle' ? [binary, 'main'] : [binary];
+    // cjpm names a binary after its package, so the workspace names use underscores.
+    const candidates = [binary, binary.replaceAll('-', '_'), ...(name === 'hle' ? ['main'] : [])];
     const installed = roots.flatMap(root => candidates.map(candidate => path.join(root, 'bin', candidate + platform.exe)))
       .find((file) => fs.existsSync(file));
     if (!installed) throw Error('missing installed ' + name + ' binary under ' + roots.join(', '));
@@ -600,32 +637,28 @@ async function buildExtras(options, darwinToolsSdk) {
   }
 
   function installToolData(prefix) {
-    for (const part of ['config', 'share'])
+    for (const part of ['config', 'share', 'dtsparser'])
       if (fs.existsSync(prefix + '/' + part))
         copyTree(prefix + '/' + part, sdk + '/tools/' + part);
     installToolLibraries(prefix + '/lib', sdk, platform);
   }
 
-  function buildToolsWorkspace(names, extraEnv = {}) {
+  function buildToolsWorkspace(names) {
     const build = prepareCjpmBuild({
       options, cwd: tools, sdk: buildSdk, key: platform.key, tuple: platform.tuple,
       targetDir: path.join(work, 'cjpm-tools-' + platform.key),
-      env: {
-        ...env, ...extraEnv, CANGJIE_BUILD_JOBS: budget.jobs, cjHeapSize: budget.cjHeapSize,
-        CJCJ_TARGET_SDK: sdk, CJCJ_COMPILER_SOURCE: repo,
-        CJCJ_MANGLE_SOURCE: path.join(repo, 'packages/mangle/src'),
-      },
+      env: { ...env, CANGJIE_BUILD_JOBS: budget.jobs, cjHeapSize: budget.cjHeapSize },
     });
     // Non-extended platforms omit the Java and analysis tools. cjpm owns
     // compilation concurrency and resolves dependencies for each selected member.
     if (!cjpmOnly && hasExtendedTools(platform)) build.run();
-    else for (const name of names) build.run('--member', 'packages/' + name);
-    const roots = [path.join(build.prefix, 'tools'), build.prefix, build.release];
-    for (const name of names) installToolBinary(name, roots);
-    for (const root of roots) installToolData(root);
-    const config = 'config/cangjie-repo.toml';
-    if (!roots.some(root => fs.existsSync(path.join(root, config))))
-      copyTree(path.join(tools, 'packages/cjpm', config), path.join(sdk, 'tools', config));
+    else for (const name of names) build.run('--member', 'packages/' + (name === 'lsp' ? 'lsp/server' : name));
+    // The workspace builds binaries only. Their data files come from the sources.
+    for (const name of names) {
+      installToolBinary(name, [build.release]);
+      for (const [from, to] of WORKSPACE_TOOL_DATA[name] ?? [])
+        copyTree(path.join(tools, 'packages', name, from), path.join(sdk, 'tools', to));
+    }
   }
 
   function toolCommandArgs(name, phase, prefix, extra) {
@@ -686,6 +719,9 @@ async function buildExtras(options, darwinToolsSdk) {
       CJFMT_FRONTEND_NATIVE: rc,
       CJFMT_FRONTEND_REF: sha,
       CJFMT_SOURCE_REF: tsha,
+      // cjpm.toml in the tools repository names its compiler inputs by these.
+      CANGJIE_FRONTEND_PATH: cjo,
+      CANGJIE_FRONTEND_SHIM_PATH: path.dirname(shim),
     });
     if (platform.os === 'win32')
       Object.assign(env, {
@@ -704,15 +740,17 @@ async function buildExtras(options, darwinToolsSdk) {
       hle: ['-t', 'release'],
       cjcov: ['-t', 'release'],
       'cjtrace-recover': [
-        '-t',
-        'release',
-        '--cangjie-sdk',
-        buildSdk,
-        '--mangle-source',
-        repo + '/packages/mangle/src',
-        ...(platform.os !== 'win32'
-          ? ['--set-rpath', origin + '/../../runtime/lib/' + platform.tuple]
-          : []),
+        '-t', 'release',
+        // Only its CMake build takes these. The cjpm one reads CANGJIE_*.
+        ...(fs.existsSync(tools + '/packages/cjtrace-recover/CMakeLists.txt') ? [
+          '--cangjie-sdk',
+          buildSdk,
+          '--mangle-source',
+          repo + '/packages/mangle/src',
+          ...(platform.os !== 'win32'
+            ? ['--set-rpath', origin + '/../../runtime/lib/' + platform.tuple]
+            : []),
+        ] : []),
       ],
       cjcompat: [
         '--type',
@@ -859,10 +897,10 @@ async function buildExtras(options, darwinToolsSdk) {
       }),
     );
     if (cjpmTools) {
-      buildToolsWorkspace(Object.keys(flags), {
-        CJCJ_FRONTEND_CJO: toolCjo, CJCJ_RUNTIME_CONFIG: rc, CJCJ_LLVM_SHIM: shim,
-        CJCJ_LLVM_LIBRARY: llvm, CJCJ_RUNTIME_LIB: runtime,
-      });
+      // cjprof also installs shared libraries and a Java bridge, which only its build.mjs makes.
+      buildToolsWorkspace(Object.keys(flags).filter(name => name !== 'cjprof'));
+      if (flags.cjprof) buildTool('cjprof', flags.cjprof);
+      copyTree(parser, sdk + '/tools/dtsparser');
     } else {
       const toolBudget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
       const canSpawnAsync = fs.existsSync(tools + '/build.mjs');

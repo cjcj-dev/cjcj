@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { copyTree, ensureDir, main, run, runCapture } from '../common.mjs';
+import { ensureDir, main, run, runCapture } from '../common.mjs';
 
 export const STDLIB_SHARDS = Object.freeze([1, 2, 3]);
 // The fan-out PACKAGE_WEIGHTS is tuned for: std.unittest alone, the rest level over seven shards.
@@ -110,83 +110,6 @@ function parseShard(shard) {
   const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
   if (!match) throw Error('invalid --package-shard ' + shard);
   return [Number(match[2]), Number(match[1])];
-}
-
-// cjpm takes a single workspace path per --member. Distribute the declared
-// members across CI jobs, keeping each job's dependency cache private.
-export function stdlibMembers(stdlib) {
-  const manifest = fs.readFileSync(path.join(stdlib, 'cjpm.toml'), 'utf8');
-  const workspace = manifest.split(/^\s*\[workspace\]\s*(?:#.*)?$/m)[1]?.split(/^\s*\[/m)[0];
-  if (workspace === undefined) return null;
-  const list = /^\s*members\s*=\s*\[([^\]]*)\]/m.exec(workspace)?.[1];
-  const members = new Map();
-  for (const item of (list ?? '').replace(/#.*$/gm, '').split(',')) {
-    if (!item.trim()) continue;
-    const member = /^(["'])([\w./-]+)\1$/.exec(item.trim())?.[2];
-    if (!member || member.split('/').includes('..') || member.startsWith('/'))
-      throw Error('invalid stdlib workspace member ' + item);
-    // Both libs/std/math/numeric and packages/std.math.numeric denote std.math.numeric.
-    const relative = member.replace(/^\.\//, '').replace(/^(?:packages|libs)\//, '').replaceAll('/', '.');
-    const stem = relative === 'std' || relative.startsWith('std.') ? relative : 'std.' + relative;
-    if (members.has(stem)) throw Error('duplicate stdlib package ' + stem);
-    members.set(stem, member);
-  }
-  if (!members.size) throw Error('no stdlib workspace members in ' + stdlib + '/cjpm.toml');
-  return members;
-}
-
-// A workspace member stages SDK files, including its dependencies. Export only
-// the files owned by this member. Common files travel with the owning package.
-function copyMember(root, out, tuple, stem, shared) {
-  const modules = 'modules/' + tuple + (stem === 'std' ? '/' : '/std/');
-  const lib = 'lib/' + tuple + '/libcangjie-' + stem.replace('std.', 'std-');
-  const required = [modules + stem + '.cjo', lib + '.a', 'runtime/' + lib + shared];
-  const optional = [modules + stem + '.a', lib + 'FFI.a', 'runtime/' + lib + '.dll.a'];
-  if (stem === 'std.core') {
-    required.push('lib/libstdFFI' + shared);
-    optional.push('lib/libstdFFI.dll.a');
-  }
-  const bitcode = modules + 'lib' + stem + '.bc';
-  if (stem === 'std.core' && tuple.startsWith('linux_')) required.push(bitcode);
-  else optional.push(bitcode);
-  if (stem === 'std.ast') optional.push('third_party/flatbuffers/modules');
-  if (stem === 'std.regex') optional.push('runtime/lib/' + tuple + '/pcre2');
-  if (!required.every(file => isNonemptyFile(path.join(root, file)))) return false;
-  for (const file of [...required, ...optional]) {
-    const source = path.join(root, file);
-    if (fs.existsSync(source)) copyTree(source, path.join(out, file));
-  }
-  return true;
-}
-
-export function buildStdlibMembers({ members, build, tuple, shared, shard, shards, out }) {
-  if (shard === undefined && shards === undefined) {
-    build.run();
-    return build.prefix;
-  }
-  const packages = [...members.keys()];
-  const stems = shard === undefined ? packages : partitionStdlibTargets(packages, ...parseShard(shard));
-  // Keep the merge separate from cjpm's staging directory. Building a missing
-  // member can regenerate its dependencies and overwrite a previous shard.
-  const dest = shard === undefined ? path.join(build.targetDir, 'merged') : out;
-  const missing = stems.filter(stem => !shards || !copyMember(shards, dest, tuple, stem, shared));
-  // A single [package] named std has subpackages, not workspace members.
-  // Invoke it once and apply the same ownership rules to its staged files.
-  if (missing.some(stem => members.get(stem) === null)) build.run();
-  for (const stem of missing) {
-    const member = members.get(stem);
-    if (member) build.run('--member', member);
-    if (!copyMember(build.prefix, dest, tuple, stem, shared))
-      throw Error('missing cjpm stdlib package output for ' + stem);
-  }
-  return dest;
-}
-
-export function exportStdlibMembers({ members, build, tuple, shared, out }) {
-  for (const stem of members.keys()) {
-    if (!copyMember(build.prefix, out, tuple, stem, shared))
-      throw Error('missing cjpm stdlib package output for ' + stem);
-  }
 }
 
 function stdlibNinjaTargets(build) {

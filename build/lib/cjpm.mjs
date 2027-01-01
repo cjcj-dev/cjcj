@@ -23,14 +23,18 @@ export function targetTriple(key) {
 
 // The package manager and build scripts run on the host. Only the compiler
 // and imports come from the SDK under construction (possibly a private overlay).
-export function prepareCjpmBuild({ options, cwd, sdk, key, tuple, targetDir, env, args = [], optLevel = '2' }) {
+// `passTarget: false` is for packages whose own module is a host stub and whose
+// build script picks the target from CJCJ_TARGET_PLATFORM.
+export function prepareCjpmBuild({
+  options, cwd, sdk, key, tuple, targetDir, env, args = [], passTarget = true,
+}) {
   const host = sdkPlatform();
   const seed = path.resolve(options['cjpm-sdk'] || env.CJCJ_CJPM_SDK ||
     options['host-sdk'] || options['seed-sdk'] || options.sdk);
   const cmd = path.join(seed, 'tools/bin/cjpm' + host.exe);
   const cjc = path.join(sdk, 'bin/cjc' + host.exe);
   const target = targetTriple(key);
-  const cross = target !== host.triple;
+  const cross = passTarget && target !== host.triple;
   const jobs = String(env.CANGJIE_BUILD_JOBS);
   const prefix = path.join(targetDir, 'sdk');
   const release = path.join(targetDir, ...(cross ? [target] : []), 'release');
@@ -51,7 +55,6 @@ export function prepareCjpmBuild({ options, cwd, sdk, key, tuple, targetDir, env
     NUM_JOBS: jobs,
     PROFILE: 'release',
     DEBUG: 'false',
-    OPT_LEVEL: optLevel,
     CJPM_TARGET_DIR: targetDir,
     CJPM_MANIFEST_DIR: cwd,
     CJPM_CJC: cjc,
@@ -61,8 +64,9 @@ export function prepareCjpmBuild({ options, cwd, sdk, key, tuple, targetDir, env
   if (env.AR || fs.existsSync(ar)) buildEnv.CJPM_AR = env.AR || ar;
   const command = {
     cmd,
+    // Each cjpm.toml owns its optimization level. --opt-level would override it for every package.
     args: ['build', '--cjc', cjc, '--target-dir', targetDir, '--jobs', jobs,
-      '--opt-level', optLevel, ...(cross ? ['--target', target] : []), ...args],
+      ...(cross ? ['--target', target] : []), ...args],
     opts: { cwd, env: buildEnv },
   };
   return {

@@ -105,7 +105,7 @@ function nmTool(sdk) {
 
 const SAFEPOINT = 'CJ_MCC_HandleReturnSafepoint';
 // Check both families of direct calls emitted by CangjieRuntimeABI.cj.
-const ABI_EXPORTS = [SAFEPOINT, '_CN6rt_obj16rtObjGetObjClassHPu', '_CN7rt_sync18syncLiveFutureInitHm'];
+export const ABI_EXPORTS = [SAFEPOINT, '_CN6rt_obj16rtObjGetObjClassHPu', '_CN7rt_sync18syncLiveFutureInitHm'];
 
 function checkSymbols(file, listing) {
   const definitions = new Set();
@@ -228,23 +228,25 @@ function targetPlan(platform, cross) {
   return { key, wasm, tuple, installTuple, suffix };
 }
 
+// Selects the cross tools. Both build files read these names, except that
+// CMake calls the compiler _cjcj_clang.
 function configureTarget(plan, work, options, env) {
   const { key } = plan;
-  const args = [];
   if (process.platform === 'linux' && plan.suffix === '.dylib') {
     const ios = key.startsWith('ios-');
     const config = ios ? iosCrossConfig(key, work, env) : darwinCrossConfig(sdkPlatform(key), work, env);
     if (ios) setIosCrossEnvironment(config, env);
     else Object.assign(env, darwinCrossEnvironment(config, env));
     plan.apple = config;
-    args.push('-D_cjcj_clang=' + config.cc, '-DCJCJ_AR=' + config.ar,
-      '-DCJCJ_NM=' + config.nm, '-DCJCJ_OBJCOPY=' + config.prefix + '/bin/llvm-objcopy');
+    return {
+      CJCJ_CLANG: config.cc, CJCJ_AR: config.ar, CJCJ_NM: config.nm,
+      CJCJ_OBJCOPY: config.prefix + '/bin/llvm-objcopy',
+    };
   } else if (key === 'windows-x64' && process.platform === 'linux') {
     const config = windowsCrossConfig(options['windows-toolchain'] || requireWindowsToolchain('Windows runtime'));
     plan.windows = config;
     env.PATH = config.bin + path.delimiter + env.PATH;
-    args.push('-DCJCJ_AR=' + config.ar, '-DCJCJ_NM=' + config.nm, '-DCJCJ_OBJCOPY=' + config.objcopy,
-      '-D_cjcj_clang=' + config.cc);
+    return { CJCJ_CLANG: config.cc, CJCJ_AR: config.ar, CJCJ_NM: config.nm, CJCJ_OBJCOPY: config.objcopy };
   } else if (/^(android|ohos)-/.test(key)) {
     const android = key.startsWith('android-');
     const variable = android ? 'ANDROID_NDK_ROOT' : 'OHOS_SDK_HOME';
@@ -257,9 +259,9 @@ function configureTarget(plan, work, options, env) {
     fs.writeFileSync(wrapper, '#!/bin/sh\nexec "$RT_CLANG" --sysroot="$RT_SYSROOT" "$@"\n', { mode: 0o755 });
     env.RT_CLANG = path.join(bin, 'clang');
     env.RT_SYSROOT = path.join(root, 'sysroot');
-    args.push('-D_cjcj_clang=' + wrapper);
+    return { CJCJ_CLANG: wrapper };
   }
-  return args;
+  return {};
 }
 
 async function verifyNativeRuntime(plan, root, env, sdk) {
@@ -357,32 +359,29 @@ async function runBuildRuntime(options) {
   const parallel = String(options.jobs || jobs);
   const env = { ...nativeBuildEnvironment(platform), CANGJIE_BUILD_JOBS: parallel };
   configureSelfhostRuntimeEnv({ platform, cross, sdk, sources, cjcjRuntime, selfhostRuntime: options['selfhost-runtime'], env });
-  const targetArgs = configureTarget(plan, work, options, env);
+  const targetTools = configureTarget(plan, work, options, env);
+  const targetArgs = Object.entries(targetTools)
+    .map(([name, tool]) => '-D' + (name === 'CJCJ_CLANG' ? '_cjcj_clang' : name) + '=' + tool);
   const native = hasCjpmManifest(cjcjRuntime);
   const threaded = ['wasm32-wasi', 'wasm32-js'].includes(plan.key);
   for (const mode of threaded ? ['OFF', 'ON'] : ['OFF']) {
     const id = plan.key + '-' + mode;
     const dest = mode === 'ON' ? path.join(out, 'install-ON') : out;
     if (native) {
-      const toolchain = plan.apple || plan.windows;
+      // build.cj compiles the runtime packages itself and takes every setting from
+      // the environment. It adds --freestanding and --wasm-threads to its own cjc calls.
       const build = prepareCjpmBuild({
         options, cwd: cjcjRuntime, sdk, key: plan.key, tuple: plan.tuple,
         targetDir: path.join(work, 'cjpm-' + id),
-        args: ['--freestanding', ...(mode === 'ON' ? ['--wasm-threads'] : [])],
-        env: {
-          ...env, CJW_THREADS: mode,
-          CJCJ_BUILD_NATIVE: plan.wasm ? 'OFF' : 'ON',
-          CJCJ_BUILD_WASM: plan.wasm ? 'ON' : 'OFF',
-          ...(toolchain ? { CC: toolchain.cc, AR: toolchain.ar, NM: toolchain.nm } : {}),
-          ...(env.RT_CLANG ? { CC: path.join(work, 'target-clang') } : {}),
-        },
+        passTarget: false,
+        env: { ...env, ...targetTools, CJW_THREADS: mode },
       });
       build.run();
       assertPureCangjieCompileGuard(cjcjRuntime, build.targetDir);
       const stage = [build.prefix, path.join(build.release, 'runtime'), build.release]
-        .find(root => fs.existsSync(path.join(root, 'lib', plan.tuple, 'libcangjie-runtime.a')));
+        .find(root => fs.existsSync(path.join(root, 'lib', plan.installTuple, 'libcangjie-runtime.a')));
       if (!stage) throw Error('missing cjpm runtime install under ' + build.targetDir);
-      await normalizeArtifacts(stage, dest, { ...plan, installTuple: plan.tuple }, sdk, env);
+      await normalizeArtifacts(stage, dest, plan, sdk, env);
       continue;
     }
     const prefix = path.join(work, 'install-' + id);
