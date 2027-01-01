@@ -96,7 +96,6 @@ extend TypeChecker {
         return ret
     }
 
-    // C++ TypeChecker.cpp:1489-1502 SynthesizeAndCache for a FuncArg node.
     private func SynthesizeAndCache(ctx: ASTContext, _: SynPos, arg: FuncArg, key: CacheKey): Ty {
         let dc = DiagnosticCache()
         if (let Some(diagValue) <- impl.diag) {
@@ -160,7 +159,6 @@ extend TypeChecker {
         return SynthesizeAndCache(ctx, pos, expr, key)
     }
 
-    // C++ TypeChecker.cpp:1383-1397 SynthesizeWithCache for a FuncArg node.
     internal func SynthesizeWithCache(ctx: ASTContext, pos: SynPos, arg: FuncArg): Ty {
         if (!impl.typeManager.GetUnsolvedTyVars().isEmpty()) {
             return SynthesizeFuncArg(ctx, arg)

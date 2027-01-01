@@ -4,26 +4,14 @@ import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
-private func invalidTypeConvExpr(tce: TypeConvExpr): Ty {
-    let invalidTy = TypeManager.GetInvalidTy()
-    tce.SetTy(invalidTy)
-    return invalidTy
-}
-
 extend TypeChecker {
-    private func SynNumTypeConvExpr(tce: TypeConvExpr): Ty {
-        if ((let None <- tce.typeNode) || (let None <- tce.expr) ||
-            (tce.typeNode.getOrThrow() as PrimitiveType).isNone()) {
-            return invalidTypeConvExpr(tce)
-        }
-        let primitiveType = (tce.typeNode.getOrThrow() as PrimitiveType).getOrThrow()
+    private func SynNumTypeConvExpr(tce: TypeConvExpr, expr: Expr, primitiveType: PrimitiveType): Ty {
         let targetTy = TypeManager.GetPrimitiveTy(primitiveType.kind)
         tce.SetTy(targetTy)
-        let expr = tce.expr.getOrThrow()
-        if (!Ty.IsTyCorrect(expr.GetTy()) || !Ty.IsTyCorrect(tce.GetTy())) {
-            return invalidTypeConvExpr(tce)
+        let exprTy = expr.GetTy() ?? return TcInvalid(tce)
+        if (!Ty.IsTyCorrect(exprTy) || !Ty.IsTyCorrect(targetTy)) {
+            return TcInvalid(tce)
         }
-        let exprTy = expr.GetTy().getOrThrow()
         let isExprNothing = (targetTy.IsRune() || targetTy.IsNumeric()) && exprTy.IsNothing()
         let isRuneToUInt32 = targetTy.kind == TypeKind.TYPE_UINT32 && exprTy.kind == TypeKind.TYPE_RUNE
         let isIntegerToRune = targetTy.kind == TypeKind.TYPE_RUNE && exprTy.IsInteger()
@@ -36,31 +24,29 @@ extend TypeChecker {
                 DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_numeric_convert_must_be_numeric, expr).Emit()
             }
         }
-        return invalidTypeConvExpr(tce)
+        return TcInvalid(tce)
     }
 
     func SynTypeConvExpr(ctx: ASTContext, tce: TypeConvExpr): Ty {
-        if ((let None <- tce.expr) || (let None <- tce.typeNode)) {
-            return invalidTypeConvExpr(tce)
-        }
-        let expr = tce.expr.getOrThrow()
+        let expr = tce.expr ?? return TcInvalid(tce)
+        let node = tce.typeNode ?? return TcInvalid(tce)
         let _ = Synthesize(ctx, SynPos.EXPR_ARG, expr)
         let _ = ReplaceIdealTy(impl.typeManager, expr, diag: impl.diag)
-        if (tce.typeNode.getOrThrow().astKind == ASTKind.PRIMITIVE_TYPE) {
-            return SynNumTypeConvExpr(tce)
+        if (node.astKind == ASTKind.PRIMITIVE_TYPE && let Some(primitive) <- (node as PrimitiveType)) {
+            return SynNumTypeConvExpr(tce, expr, primitive)
         }
-        return invalidTypeConvExpr(tce)
+        return TcInvalid(tce)
     }
 
     func ChkTypeConvExpr(ctx: ASTContext, targetTy: Ty, tce: TypeConvExpr): Bool {
-        if (Ty.IsTyCorrect(SynTypeConvExpr(ctx, tce)) &&
-            impl.typeManager.IsSubtype(tce.GetTy().getOrThrow(), targetTy)) {
+        let ty = SynTypeConvExpr(ctx, tce)
+        if (Ty.IsTyCorrect(ty) && impl.typeManager.IsSubtype(ty, targetTy)) {
             return true
         }
         if (!CanSkipDiag(tce)) {
             if (let Some(diag) <- impl.diag) { DiagMismatchedTypes(diag, tce, targetTy) }
         }
-        let _ = invalidTypeConvExpr(tce)
+        let _ = TcInvalid(tce)
         return false
     }
 }

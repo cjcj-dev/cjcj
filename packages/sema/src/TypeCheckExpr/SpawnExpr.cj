@@ -120,7 +120,6 @@ public func SynSpawnExpr(typeManager: TypeManager, se: SpawnExpr,
     return TypeManager.GetInvalidTy()
 }
 
-// C++ ChkSpawnExprSimple (SpawnExpr.cpp:70-82): IsSubtype(synTy, target).
 public func ChkSpawnExpr(typeManager: TypeManager, target: Ty, se: SpawnExpr,
     futureClass!: Option<ClassDecl> = None, threadContextTy!: Option<Ty> = None): Bool {
     let synTy = SynSpawnExpr(typeManager, se, futureClass: futureClass, threadContextTy: threadContextTy)
@@ -128,7 +127,6 @@ public func ChkSpawnExpr(typeManager: TypeManager, target: Ty, se: SpawnExpr,
         se.SetTy(TypeManager.GetInvalidTy())
         return false
     }
-    // C++ ChkSpawnExprSimple (SpawnExpr.cpp:70-82): IsSubtype(synTy, target).
     if (!typeManager.IsSubtype(synTy, target)) {
         se.SetTy(TypeManager.GetInvalidTy())
         return false
@@ -233,8 +231,7 @@ extend TypeChecker {
                 return false
             }
         }
-        // C++ ChkSpawnExprSimple: IsSubtype(se.GetTy(), &tgtTy) — leaf=syn, root=target
-        // (SpawnExpr.cpp:70-82). Wrong order blocks Option-box of Future (WarmupCache).
+        // Check the synthesized type against the target to allow Option boxing of Future.
         let synTy = SynthesizeSpawnExpr(ctx, expr)
         if (Ty.IsTyCorrect(synTy)) {
             if (impl.typeManager.IsSubtype(synTy, target)) {

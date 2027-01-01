@@ -13,13 +13,15 @@ import cjcj::utils.CJC_ASSERT
 private func DiagCannotAssignToSubscript(diag: BasicDiagnosticEngine,
     se: SubscriptExpr, rightValue: Expr): Unit {
     let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cannot_assign_to_subscript, se)
-    CJC_ASSERT(se.baseExpr.isSome() && Ty.IsTyCorrect(se.baseExpr.getOrThrow().GetTy()))
-    let baseTy = se.baseExpr.getOrThrow().GetTy().getOrThrow()
+    let receiverTy = se.baseExpr.flatMap({ expr => expr.GetTy() })
+    CJC_ASSERT(Ty.IsTyCorrect(receiverTy))
+    let baseTy = receiverTy.getOrThrow()
     if (baseTy.IsExtendable()) {
         let indexParams = StringBuilder()
         for (idx in 0..se.indexExprs.size) {
-            CJC_ASSERT(Ty.IsTyCorrect(se.indexExprs[idx].GetTy()))
-            indexParams.append("index${idx}: ${se.indexExprs[idx].GetTy().getOrThrow().String()}, ")
+            let ty = se.indexExprs[idx].GetTy()
+            CJC_ASSERT(Ty.IsTyCorrect(ty))
+            indexParams.append("index${idx}: ${ty.getOrThrow().String()}, ")
         }
         builder.AddNote("you may want to implement 'operator func[](${indexParams.toString()}" +
             "value!: ${rightValue.GetTy().getOrThrow().String()})' for type '" +
@@ -29,14 +31,14 @@ private func DiagCannotAssignToSubscript(diag: BasicDiagnosticEngine,
 }
 
 private func MaySubscriptAssignOnlyBeOverload(baseExpr: Expr): Bool {
-    return Ty.IsTyCorrect(baseExpr.GetTy()) && !baseExpr.GetTy().getOrThrow().IsBuiltin() &&
-        !baseExpr.GetTy().getOrThrow().IsRange() && !baseExpr.GetTy().getOrThrow().IsTuple()
+    let ty = baseExpr.GetTy() ?? return false
+    return Ty.IsTyCorrect(ty) && !ty.IsBuiltin() && !ty.IsRange() && !ty.IsTuple()
 }
 
 private func IsAssignableSubScriptExpr(se: SubscriptExpr, isCompound: Bool,
     diags: Array<Diagnostic>, diag: BasicDiagnosticEngine): Bool {
     let isOperatorOverload = se.desugarExpr.isSome()
-    if (se.desugarExpr.isSome()) {
+    if (isOperatorOverload) {
         RecoverToSubscriptExpr(se)
     }
     if (se.isTupleAccess) {
@@ -130,11 +132,10 @@ func IsAssignable(e: Expr, isCompound: Bool,
 }
 
 private func DiagnoseForSubscriptAssignExpr(typeManager: TypeManager, _: ASTContext,
-    ae: AssignExpr, diags: Array<Diagnostic>, synthesizer: (SynPos, Expr) -> Ty,
+    ae: AssignExpr, se: SubscriptExpr, diags: Array<Diagnostic>, synthesizer: (SynPos, Expr) -> Ty,
     diag: BasicDiagnosticEngine): Unit {
     CJC_ASSERT(ae.leftValue.isSome())
     CJC_ASSERT(ae.rightExpr.isSome())
-    let se = (ae.leftValue.getOrThrow() as SubscriptExpr).getOrThrow()
     let baseTarget = se.baseExpr.getOrThrow().GetTarget()
     var hasError = false
     for (diagnostic in diags) {
@@ -169,31 +170,30 @@ private func CheckMatchOfDimensionAndTypes(diag: BasicDiagnosticEngine, typeMana
             "the tuple has ${tupleLit.children.size}-elements, found one with ${tupleTy.typeArgs.size}-elements")
         return false
     }
-    var indexOfRightTy: Int64 = 0
-    for (leftValue in tupleLit.children) {
-        let rightTy = tupleTy.typeArgs[indexOfRightTy]
-        indexOfRightTy++
-        let leftDiagInfo = if (Ty.IsTyCorrect(leftValue.GetTy()) && !leftValue.IsInvalid()) {
-            "'${leftValue.GetTy().getOrThrow().String()}'"
+    for (idx in 0..tupleLit.children.size) {
+        let leftValue = tupleLit.children[idx]
+        let rightTy = tupleTy.typeArgs[idx]
+        let leftTy = leftValue.GetTy()
+        let leftDiagInfo = if (let Some(ty) <- leftTy && Ty.IsTyCorrect(ty) && !leftValue.IsInvalid()) {
+            "'${ty.String()}'"
         } else {
             "it"
         }
         if (let Some(nestedTupleLit) <- (leftValue as TupleLit)) {
-            if (let None <- (rightTy as TupleTy)) {
+            let nestedTy = if (let Some(ty) <- (rightTy as TupleTy)) { ty } else {
                 DiagInvalidMultipleAssignExpr(diag, leftValue, rightExpr,
                     "can not assign ${leftDiagInfo} with '${rightExpr.GetTy().getOrThrow().String()}'")
                 return false
             }
             let success = CheckMatchOfDimensionAndTypes(diag, typeManager, tysOfExpr, indexOfExprTys,
-                nestedTupleLit, (rightTy as TupleTy).getOrThrow(), rightExpr)
+                nestedTupleLit, nestedTy, rightExpr)
             if (!success) {
                 return false
             }
             continue
         }
         CJC_ASSERT(indexOfExprTys.value < tysOfExpr.size)
-        let typeMatch = (Ty.IsTyCorrect(leftValue.GetTy()) &&
-            typeManager.IsSubtype(rightTy, leftValue.GetTy().getOrThrow())) ||
+        let typeMatch = (leftTy.map({ ty => Ty.IsTyCorrect(ty) && typeManager.IsSubtype(rightTy, ty) }) ?? false) ||
             Ty.IsTyCorrect(tysOfExpr[indexOfExprTys.value])
         indexOfExprTys.value++
         if (!typeMatch) {
@@ -205,33 +205,34 @@ private func CheckMatchOfDimensionAndTypes(diag: BasicDiagnosticEngine, typeMana
     return true
 }
 
-func CheckMultipleAssignExpr(diag: BasicDiagnosticEngine, typeManager: TypeManager,
-    assignExpr: AssignExpr): Unit {
-    let tupleLit = (assignExpr.leftValue.getOrThrow() as TupleLit).getOrThrow()
+private func CheckMultipleAssignExpr(diag: BasicDiagnosticEngine, typeManager: TypeManager,
+    assignExpr: AssignExpr, tupleLit: TupleLit): Unit {
     let rightExpr = assignExpr.rightExpr.getOrThrow()
     CJC_ASSERT(Ty.IsTyCorrect(rightExpr.GetTy()))
     let tysOfDesugarExpr = ArrayList<Option<Ty>>()
     let indexOfDesugaredTys = Box<Int64>(0)
-    let block = (assignExpr.desugarExpr.getOrThrow() as Block).getOrThrow()
+    let block = assignExpr.desugarExpr.flatMap({ expr => expr as Block }) ??
+        throw NoneValueException("Expected a desugared tuple assignment block")
     for (node in block.body) {
         if (node.astKind == ASTKind.VAR_DECL) {
             continue
         }
         tysOfDesugarExpr.add(node.GetTy())
     }
-    if (let None <- (rightExpr.GetTy().getOrThrow() as TupleTy)) {
-        let leftDiagInfo = if (Ty.IsTyCorrect(tupleLit.GetTy()) && !tupleLit.IsInvalid()) {
-            "'${tupleLit.GetTy().getOrThrow().String()}'"
+    let rightTy = rightExpr.GetTy().getOrThrow()
+    let tupleTy = if (let Some(ty) <- (rightTy as TupleTy)) { ty } else {
+        let leftDiagInfo = if (let Some(ty) <- tupleLit.GetTy() && Ty.IsTyCorrect(ty) && !tupleLit.IsInvalid()) {
+            "'${ty.String()}'"
         } else {
             "it"
         }
         DiagInvalidMultipleAssignExpr(diag, tupleLit, rightExpr,
-            "can not assign ${leftDiagInfo} with '${rightExpr.GetTy().getOrThrow().String()}'")
+            "can not assign ${leftDiagInfo} with '${rightTy.String()}'")
         assignExpr.SetTy(TypeManager.GetInvalidTy())
         return
     }
     let success = CheckMatchOfDimensionAndTypes(diag, typeManager, tysOfDesugarExpr, indexOfDesugaredTys,
-        tupleLit, (rightExpr.GetTy().getOrThrow() as TupleTy).getOrThrow(), rightExpr)
+        tupleLit, tupleTy, rightExpr)
     if (!success) {
         assignExpr.SetTy(TypeManager.GetInvalidTy())
     }
@@ -302,21 +303,15 @@ func InferAssignExprCheckCaseOverloading(typeManager: TypeManager, ctx: ASTConte
             DesugarSubscriptOverloadExpr(ctx, ae)
             if (Ty.IsTyCorrect(synthesizer(SynPos.UNUSED, ae.desugarExpr.getOrThrow()))) {
                 ds.ReportDiag()
-                let desugar = ae.desugarExpr.getOrThrow()
+                let desugar = RequireDesugaredCall(ae)
                 ae.SetTy(desugar.GetTy().getOrThrow())
-                CJC_ASSERT((desugar as CallExpr).isSome())
-                ReplaceTarget(ae, if (let Some(resolvedFunction) <-
-                    (desugar as CallExpr).getOrThrow().resolvedFunction) {
-                    Some(resolvedFunction)
-                } else {
-                    None
-                })
+                SetOperatorTarget(ae, desugar)
                 return Some(ae.GetTy().getOrThrow())
             }
             RecoverToAssignExpr(ae)
             if ((let Some(baseExpr) <- se.baseExpr) && MaySubscriptAssignOnlyBeOverload(baseExpr)) {
                 let stashedDiags = ds.GetSuppressedDiag()
-                DiagnoseForSubscriptAssignExpr(typeManager, ctx, ae, stashedDiags, synthesizer, diag)
+                DiagnoseForSubscriptAssignExpr(typeManager, ctx, ae, se, stashedDiags, synthesizer, diag)
                 ds.ReportDiag()
                 return Some(TcTyOrInvalid(ae))
             }
@@ -325,22 +320,18 @@ func InferAssignExprCheckCaseOverloading(typeManager: TypeManager, ctx: ASTConte
             DesugarOperatorOverloadExpr(ctx, ae)
             if (Ty.IsTyCorrect(synthesizer(SynPos.UNUSED, ae.desugarExpr.getOrThrow()))) {
                 ds.ReportDiag()
-                let desugarAssign = (ae.desugarExpr.getOrThrow() as AssignExpr).getOrThrow()
+                let desugarAssign = ae.desugarExpr.flatMap({ expr => expr as AssignExpr }) ??
+                    throw NoneValueException("Expected a lowered compound assignment")
                 ae.SetTy(desugarAssign.GetTy().getOrThrow())
-                let callExpr = (desugarAssign.rightExpr.getOrThrow() as CallExpr).getOrThrow()
-                ReplaceTarget(ae, if (let Some(resolvedFunction) <- callExpr.resolvedFunction) {
-                    Some(resolvedFunction)
-                } else {
-                    None
-                })
-                let memberAccess = (callExpr.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
-                CJC_ASSERT(memberAccess.baseExpr.isSome() &&
-                    Ty.IsTyCorrect(memberAccess.baseExpr.getOrThrow().GetTy()) && !callExpr.args.isEmpty() &&
-                    callExpr.args[0].expr.isSome() && Ty.IsTyCorrect(callExpr.args[0].expr.getOrThrow().GetTy()))
+                let callExpr = desugarAssign.rightExpr.flatMap({ expr => expr as CallExpr }) ??
+                    throw NoneValueException("Expected a compound assignment operator call")
+                SetOperatorTarget(ae, callExpr)
+                CJC_ASSERT(!callExpr.args.isEmpty())
+                let (leftTy, rightTy) = BinaryOperatorTypes(callExpr)
+                CJC_ASSERT(Ty.IsTyCorrect(leftTy) && Ty.IsTyCorrect(rightTy))
                 let baseOp = GetCompoundAssignBaseOp(ae.op)
                 CJC_ASSERT(baseOp != TokenKind.ILLEGAL)
-                if (IsBuiltinBinaryExpr(baseOp, memberAccess.baseExpr.getOrThrow().GetTy().getOrThrow(),
-                    callExpr.args[0].expr.getOrThrow().GetTy().getOrThrow())) {
+                if (IsBuiltinBinaryExpr(baseOp, leftTy, rightTy)) {
                     RecoverToAssignExpr(ae)
                 }
                 return Some(ae.GetTy().getOrThrow())
@@ -357,9 +348,8 @@ func InferAssignExprCheckCaseOverloading(typeManager: TypeManager, ctx: ASTConte
 }
 
 extend TypeChecker {
-    private func SynMultipleAssignExpr(ctx: ASTContext, ae: AssignExpr): Ty {
-        CJC_ASSERT(ae.desugarExpr.isSome() && ae.rightExpr.isSome() && ae.leftValue.isSome())
-        let desugar = ae.desugarExpr.getOrThrow()
+    private func SynMultipleAssignExpr(ctx: ASTContext, ae: AssignExpr, left: TupleLit, desugar: Expr): Ty {
+        CJC_ASSERT(ae.rightExpr.isSome())
         let _ = Synthesize(ctx, SynPos.UNUSED, desugar)
         ae.SetTy(desugar.GetTy().getOrThrow())
         let rightExpr = ae.rightExpr.getOrThrow()
@@ -368,17 +358,18 @@ extend TypeChecker {
             return ae.GetTy().getOrThrow()
         }
         rightExpr.SetTy(TcReplaceIdeal(impl.typeManager, rightExpr))
-        try (ds = DiagSuppressor(impl.diag.getOrThrow())) {
-            let _ = Synthesize(ctx, SynPos.LEFT_VALUE, ae.leftValue.getOrThrow())
+        try (ds = DiagSuppressor(requiredDiag)) {
+            let _ = Synthesize(ctx, SynPos.LEFT_VALUE, left)
         }
-        CheckMultipleAssignExpr(impl.diag.getOrThrow(), impl.typeManager, ae)
+        CheckMultipleAssignExpr(requiredDiag, impl.typeManager, ae, left)
         return ae.GetTy().getOrThrow()
     }
 
     internal func SynAssignExpr(ctx: ASTContext, ae: AssignExpr): Ty {
         if (let Some(desugar) <- ae.desugarExpr) {
-            if ((let Some(leftValue) <- ae.leftValue) && leftValue.astKind == ASTKind.TUPLE_LIT) {
-                return SynMultipleAssignExpr(ctx, ae)
+            if (let Some(leftValue) <- ae.leftValue && leftValue.astKind == ASTKind.TUPLE_LIT &&
+                let Some(tuple) <- (leftValue as TupleLit)) {
+                return SynMultipleAssignExpr(ctx, ae, tuple, desugar)
             }
             return desugar.GetTy().getOrThrow()
         }
@@ -386,7 +377,7 @@ extend TypeChecker {
         let diagsForOverload = ArrayList<Diagnostic>()
         if (let Some(overloadTy) <- InferAssignExprCheckCaseOverloading(impl.typeManager, ctx, ae,
             diagsForOverload, { pos: SynPos, expr: Expr => Synthesize(ctx, pos, expr) },
-            impl.diag.getOrThrow())) {
+            requiredDiag)) {
             return overloadTy
         }
         CJC_ASSERT(ae.leftValue.isSome() && ae.rightExpr.isSome())
@@ -415,11 +406,11 @@ extend TypeChecker {
             }
         }
         let concreteLeftTy = Ty.GetPrimitiveUpperBound(TcReplaceIdeal(impl.typeManager, leftExpr))
-        if (!IsAssignable(leftExpr, ae.isCompound, diagsForOverload.toArray(), impl.diag.getOrThrow())) {
+        if (!IsAssignable(leftExpr, ae.isCompound, diagsForOverload.toArray(), requiredDiag)) {
             return TypeManager.GetInvalidTy()
         }
         if (!PreCheckCompoundAssign(ae, concreteLeftTy, diagsForOverload.toArray(),
-            { pos2: SynPos, expr2: Expr => Synthesize(ctx, pos2, expr2) }, impl.diag.getOrThrow())) {
+            { pos2: SynPos, expr2: Expr => Synthesize(ctx, pos2, expr2) }, requiredDiag)) {
             return TypeManager.GetInvalidTy()
         }
         if (ae.op == TokenKind.EXP_ASSIGN) {
@@ -428,25 +419,26 @@ extend TypeChecker {
                 checker: Some({ targetTy: Ty, operand2: Expr => Check(ctx, targetTy, operand2) }),
                 diag: impl.diag)) {
                 if (ae.ShouldDiagnose()) {
-                    DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_type_incompatible, ae, arguments: ["assignment"]).Emit()
+                    DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_type_incompatible, ae, arguments: ["assignment"]).Emit()
                 }
                 ae.SetTy(TypeManager.GetInvalidTy())
             }
             return ae.GetTy().getOrThrow()
         }
-        if (!ae.isCompound && leftExpr.GetTy().getOrThrow().IsRune() && IsSingleRuneStringLiteral(rightExpr)) {
-            rightExpr.SetTy(leftExpr.GetTy().getOrThrow())
-        } else if (!ae.isCompound && leftExpr.TyKind() == TypeKind.TYPE_UINT8 &&
-            IsSingleByteStringLiteral(rightExpr)) {
-            rightExpr.SetTy(leftExpr.GetTy().getOrThrow())
-            let _ = ChkLitConstExprRange((rightExpr as LitConstExpr).getOrThrow())
+        let literalTarget: Option<Ty> = if (ae.isCompound) { None } else { leftExpr.GetTy() }
+        if (let Some(ty) <- literalTarget && ty.IsRune() && IsSingleRuneStringLiteral(rightExpr)) {
+            rightExpr.SetTy(ty)
+        } else if (let Some(ty) <- literalTarget && ty.kind == TypeKind.TYPE_UINT8 &&
+            IsSingleByteStringLiteral(rightExpr) && let Some(lit) <- (rightExpr as LitConstExpr)) {
+            rightExpr.SetTy(ty)
+            let _ = ChkLitConstExprRange(lit)
         } else if (!Check(ctx, concreteLeftTy, rightExpr)) {
             if (ae.ShouldDiagnose() && !CanSkipDiag(rightExpr)) {
-                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_type_incompatible, ae, arguments: ["assignment"]).Emit()
+                DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_type_incompatible, ae, arguments: ["assignment"]).Emit()
             }
             return TypeManager.GetInvalidTy()
         }
-        if (!IsShiftAssignValid(ae, concreteLeftTy, impl.diag.getOrThrow())) {
+        if (!IsShiftAssignValid(ae, concreteLeftTy, requiredDiag)) {
             return TypeManager.GetInvalidTy()
         }
         return ae.GetTy().getOrThrow()
@@ -460,7 +452,7 @@ extend TypeChecker {
         if (impl.typeManager.IsSubtype(ae.GetTy().getOrThrow(), target)) {
             return true
         }
-        DiagMismatchedTypesWithFoundTy(impl.diag.getOrThrow(), ae, target, unitTy,
+        DiagMismatchedTypesWithFoundTy(requiredDiag, ae, target, unitTy,
             note: "the type of an assignment expression is always 'Unit'")
         ae.SetTy(TypeManager.GetInvalidTy())
         return false

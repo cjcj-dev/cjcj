@@ -63,23 +63,23 @@ extend TypeChecker {
     internal func CheckBodyRetType(ctx: ASTContext, fb: FuncBody): Bool {
         let retType = fb.retType.getOrThrow()
         let retTy = retType.GetTy().getOrThrow()
-        if (let None <- fb.body) {
+        let body = if (let Some(block) <- fb.body) { block } else {
             if (retTy.HasQuestTy()) {
                 retType.SetTy(TypeManager.GetInvalidTy())
                 return false
             }
             return true
         }
-        let body = fb.body.getOrThrow()
         if (retTy.IsQuest()) {
             let ret = Synthesize(ctx, SynPos.NONE, body)
             if ((let None <- fb.funcDecl) && !Ty.IsTyCorrect(ret)) {
                 retType.SetTy(TypeManager.GetInvalidTy())
                 return false
             }
-            retType.SetTy(CalcFuncRetTyFromBody(fb))
-            var isWellTyped = Ty.IsTyCorrect(retType.GetTy())
-            if (retType.GetTy().getOrThrow().HasQuestTy()) {
+            let inferred = CalcFuncRetTyFromBody(fb)
+            retType.SetTy(inferred)
+            var isWellTyped = Ty.IsTyCorrect(inferred)
+            if (inferred.HasQuestTy()) {
                 isWellTyped = false
                 retType.SetTy(TypeManager.GetInvalidTy())
                 if (!CanSkipDiag(fb)) {
@@ -90,9 +90,9 @@ extend TypeChecker {
             }
             if (isWellTyped) {
                 if (CheckReturnThisInFuncBody(fb)) {
-                    ReplaceFuncRetTyWithThis(fb, retType.GetTy().getOrThrow())
-                } else if (let Some(classThisTy) <- (retType.GetTy().getOrThrow() as ClassThisTy)) {
-                    retType.SetTy(classThisTy.declPtr.getOrThrow().GetTy().getOrThrow())
+                    ReplaceFuncRetTyWithThis(fb, inferred)
+                } else if (let Some(classThisTy) <- (inferred as ClassThisTy)) {
+                    retType.SetTy(classThisTy.declPtr.flatMap({ decl => decl.GetTy() }).getOrThrow())
                 }
             }
             return isWellTyped
@@ -108,16 +108,10 @@ extend TypeChecker {
                         DiagMismatchedTypes(diagValue2, body, retType, because: "return type")
                     }
                 }
-                if (isWellTyped && (retType.GetTy().getOrThrow() as ClassThisTy).isSome()) {
+                if (isWellTyped && retType.GetTy().getOrThrow() is ClassThisTy) {
                     var node = body.body[body.body.size - 1]
-                    while (true) {
-                        if (let Some(expr) <- (node as Expr)) {
-                            if (let Some(desugarExpr) <- expr.desugarExpr) {
-                                node = desugarExpr
-                                continue
-                            }
-                        }
-                        break
+                    while (let Some(expr) <- (node as Expr) && let Some(desugarExpr) <- expr.desugarExpr) {
+                        node = desugarExpr
                     }
                     let kind = node.astKind
                     if (kind != ASTKind.CALL_EXPR && kind != ASTKind.MEMBER_ACCESS && kind != ASTKind.REF_EXPR &&
@@ -200,7 +194,6 @@ extend TypeChecker {
         return true
     }
 
-    // Mirrors C++ TypeCheckDecl.cpp:65-96 TypeCheckerImpl::CheckFuncDecl.
     internal func CheckFuncDecl(ctx: ASTContext, fd: FuncDecl): Unit {
         let body = fd.funcBody.getOrThrow()
         if (fd.TestAttr(Attribute.IS_CHECK_VISITED)) {
@@ -225,8 +218,8 @@ extend TypeChecker {
             let _ = PrepareFuncBodySignature(ctx, body)
         }
         let _ = SynthesizeFuncBody(ctx, body)
-        if (Ty.IsTyCorrect(fd.GetTy()) && fd.GetTy().getOrThrow().HasQuestTy()) {
-            let funcTy = (fd.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        if (let Some(ty) <- fd.GetTy() && Ty.IsTyCorrect(ty) && ty.HasQuestTy() &&
+            let Some(funcTy) <- (ty as FuncTy)) {
             fd.SetTy(impl.typeManager.GetFunctionTy(
                 funcTy.paramTys.toArray(), TypeManager.GetInvalidTy()))
         }
@@ -243,7 +236,8 @@ extend TypeChecker {
         let body = fd.funcBody.getOrThrow()
         if (body.retType.isNone()) {
             // PreCheck sets the constructor's FuncTy without creating its AST return node.
-            let ty = (fd.GetTy().getOrThrow() as FuncTy).getOrThrow()
+            let ty = fd.GetTy().flatMap({ value => value as FuncTy }) ??
+                throw NoneValueException("Expected a prechecked constructor signature")
             AddRetTypeNode(body)
             let retNode = body.retType.getOrThrow()
             retNode.SetTy(ty.retTy)
@@ -310,7 +304,7 @@ extend TypeChecker {
         if (bodyPlan.isSome() && SchedulePreparedBlock(ctx, fb)) { return true }
         if (!CheckBodyRetType(ctx, fb)) {
             fb.SetTy(impl.typeManager.GetFunctionTy(
-                paramTys.toArray(), fb.retType.getOrThrow().GetTy().getOrThrow(), cfg: cfg))
+                paramTys.toArray(), fb.retType.flatMap({ node => node.GetTy() }).getOrThrow(), cfg: cfg))
             return false
         }
 
@@ -319,7 +313,7 @@ extend TypeChecker {
         }
 
         funcTy = impl.typeManager.GetFunctionTy(
-            paramTys.toArray(), fb.retType.getOrThrow().GetTy().getOrThrow(), cfg: cfg)
+            paramTys.toArray(), fb.retType.flatMap({ node => node.GetTy() }).getOrThrow(), cfg: cfg)
         if (let Some(funcDecl4) <- fb.funcDecl) {
             SetCheckedFunctionTy(funcDecl4, funcTy)
         }
@@ -340,7 +334,7 @@ extend TypeChecker {
                 if (let Some(resolvedFunction) <- callExpr.resolvedFunction) {
                     var isMemberCall = false
                     if (let Some(baseFunc) <- callExpr.baseFunc) {
-                        isMemberCall = (baseFunc as RefExpr).isSome()
+                        isMemberCall = (baseFunc is RefExpr)
                         if (let Some(memberAccess) <- (baseFunc as MemberAccess)) {
                             if (let Some(baseExpr) <- memberAccess.baseExpr) {
                                 isMemberCall = IsThisOrSuper(baseExpr)
@@ -355,12 +349,11 @@ extend TypeChecker {
 
             let returnThis = Box<Bool>(false)
             let walker = Walker(curExpr, visitPre: { node: Node =>
-                if (node.astKind != ASTKind.RETURN_EXPR) {
-                    return VisitAction.WALK_CHILDREN
+                if (node.astKind == ASTKind.RETURN_EXPR && let Some(ret) <- (node as ReturnExpr)) {
+                    returnThis.value = checkExprType.value(ret.expr.getOrThrow())
+                    return VisitAction.SKIP_CHILDREN
                 }
-                let returnExpr = (node as ReturnExpr).getOrThrow()
-                returnThis.value = checkExprType.value(returnExpr.expr.getOrThrow())
-                VisitAction.SKIP_CHILDREN
+                VisitAction.WALK_CHILDREN
             })
             let _ = walker.Walk()
             return returnThis.value
@@ -374,7 +367,7 @@ extend TypeChecker {
                         expr = desugarExpr
                     }
                     if (let Some(parentClassLike) <- fb.parentClassLike) {
-                        return checkExprType.value(expr) && (parentClassLike as ClassDecl).isSome()
+                        return checkExprType.value(expr) && (parentClassLike is ClassDecl)
                     }
                 }
             }
@@ -429,7 +422,7 @@ extend TypeChecker {
                             GetFuncBodyRange(fb, retType))
                         builder.AddNote("return type is " + retTy.String())
                         builder.Emit()
-                    } else if ((retTy as VArrayTy).isSome()) {
+                    } else if ((retTy is VArrayTy)) {
                         let builder = diagValue.DiagnoseRefactor(
                             BasicDiagKindRefactor.sema_varray_in_cfunc,
                             GetFuncBodyRange(fb, retType))
@@ -517,18 +510,17 @@ extend TypeChecker {
     }
 
     internal func ChkFuncParam(ctx: ASTContext, target: Ty, fp: FuncParam): Bool {
-        if (let Some(fpTy) <- fp.GetTy()) {
-            if (Ptr<Ty>(fpTy) == Ptr<Ty>(target)) {
-                return true
-            }
+        if (let Some(fpTy) <- fp.GetTy() && refEq(fpTy, target)) {
+            return true
         }
         if (let Some(typeNode) <- fp.typeNode) {
             let _ = SynthesizeNode(ctx, SynPos.NONE, typeNode)
-            if (!Ty.IsTyCorrect(typeNode.GetTy())) {
+            let declaredTy = typeNode.GetTy() ?? return false
+            if (!Ty.IsTyCorrect(declaredTy)) {
                 return false
             }
-            fp.SetTy(typeNode.GetTy().getOrThrow())
-            if (!impl.typeManager.IsSubtype(target, typeNode.GetTy().getOrThrow())) {
+            fp.SetTy(declaredTy)
+            if (!impl.typeManager.IsSubtype(target, declaredTy)) {
                 if (let Some(diagValue) <- impl.diag) {
                     DiagMismatchedTypes(diagValue, fp, target)
                 }
@@ -536,7 +528,7 @@ extend TypeChecker {
             }
             if (let Some(assignment) <- fp.assignment) {
                 SetExpectedResultMode(assignment, typeNode.modal.map({ m => m.local }) ?? typeNode.resolvedMode)
-                if (!Check(ctx, fp.GetTy().getOrThrow(), assignment)) {
+                if (!Check(ctx, declaredTy, assignment)) {
                     return false
                 }
                 if (let Some(desugarDecl) <- fp.desugarDecl) {
@@ -550,11 +542,11 @@ extend TypeChecker {
     }
 
     internal func SynthesizeFuncBody(ctx: ASTContext, fb: FuncBody): Ty {
-        if ((fb.funcDecl).isSome()) {
+        if (let Some(fd) <- fb.funcDecl) {
             let previousFuncBody = currentFuncBody
             currentFuncBody = Some(fb)
             let _ = CheckFuncBody(ctx, fb)
-            ApplyArkTSHasThisType(fb.funcDecl.getOrThrow(), impl.diag.getOrThrow())
+            ApplyArkTSHasThisType(fd, requiredDiag)
             currentFuncBody = previousFuncBody
             return fb.GetTy() ?? TypeManager.GetInvalidTy()
         }
@@ -610,22 +602,17 @@ extend TypeChecker {
             if (node.astKind == ASTKind.FUNC_DECL || node.astKind == ASTKind.LAMBDA_EXPR) {
                 return VisitAction.SKIP_CHILDREN
             }
-            if (let Some(returnExpr) <- (node as ReturnExpr)) {
-                if (let Some(expr) <- returnExpr.expr) {
-                    if (Ty.IsTyCorrect(expr.GetTy())) {
-                        retTys.Add(expr.GetTy().getOrThrow())
-                    }
-                }
+            if (let Some(ret) <- (node as ReturnExpr) && let Some(expr) <- ret.expr &&
+                let Some(ty) <- expr.GetTy() && Ty.IsTyCorrect(ty)) {
+                retTys.Add(ty)
             }
             VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()
 
-        let returnUnit = Ty.IsTyCorrect(fb.retType.getOrThrow().GetTy()) &&
-            fb.retType.getOrThrow().GetTy().getOrThrow().IsUnit()
-        if (returnUnit) {
+        if (let Some(ty) <- fb.retType.getOrThrow().GetTy() && Ty.IsTyCorrect(ty) && ty.IsUnit()) {
             if (retTys.values.isEmpty()) {
-                return fb.retType.getOrThrow().GetTy().getOrThrow()
+                return ty
             }
         } else {
             retTys.Add(bodyTy)

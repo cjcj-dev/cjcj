@@ -85,27 +85,22 @@ private class IfAvailableCheckState {
 }
 
 private func ChkLevelArgument(diag: BasicDiagnosticEngine, importManager: SemaImportManager,
-    iae: IfAvailableExpr, desugaredIf: IfExpr, state: IfAvailableCheckState): Unit {
+    iae: IfAvailableExpr, arg: FuncArg, condition: Expr, state: IfAvailableCheckState): Unit {
     let hasDeviceInfoImport = ChkIfImportDeviceInfo(diag, importManager, iae)
     state.res = hasDeviceInfoImport && state.res
     state.hasHardError = !hasDeviceInfoImport || state.hasHardError
-    let arg = iae.GetArg().getOrThrow()
     let argExpr = arg.expr.getOrThrow()
     if (!IsValidIfAvailableLevelLiteral(argExpr)) {
-        if (let Some(lit) <- (argExpr as LitConstExpr)) {
-            if (lit.kind == LitConstKind.STRING) {
-                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_apilevel_invalid_version_format, arg,
-                    arguments: [lit.stringValue]).Emit()
-            } else {
-                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ifavailable_arg_not_literal, arg).Emit()
-            }
+        if (let Some(lit) <- (argExpr as LitConstExpr) && lit.kind == LitConstKind.STRING) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_apilevel_invalid_version_format, arg,
+                arguments: [lit.stringValue]).Emit()
         } else {
             DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ifavailable_arg_not_literal, arg).Emit()
         }
         state.hasHardError = true
         state.res = false
     }
-    if (!IsLiteralLevelCondition(desugaredIf.condExpr.getOrThrow())) {
+    if (!IsLiteralLevelCondition(condition)) {
         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ifavailable_arg_not_literal, arg).Emit()
         state.res = false
         state.hasHardError = true
@@ -113,17 +108,15 @@ private func ChkLevelArgument(diag: BasicDiagnosticEngine, importManager: SemaIm
 }
 
 private func ChkSyscapArgument(diag: BasicDiagnosticEngine, importManager: SemaImportManager,
-    iae: IfAvailableExpr, desugaredIf: IfExpr, state: IfAvailableCheckState): Unit {
+    iae: IfAvailableExpr, arg: FuncArg, condExpr: Expr, state: IfAvailableCheckState): Unit {
     let hasBaseImport = ChkIfImportBase(diag, importManager, iae)
     state.res = hasBaseImport && state.res
     state.hasHardError = !hasBaseImport || state.hasHardError
-    let condExpr = desugaredIf.condExpr.getOrThrow()
     CJC_ASSERT(condExpr.astKind == ASTKind.CALL_EXPR)
-    let callExpr = (condExpr as CallExpr).getOrThrow()
+    let callExpr = (condExpr as CallExpr) ?? throw NoneValueException("Expected a syscap condition call")
     CJC_ASSERT(callExpr.args.size == 1)
     if (callExpr.args[0].expr.getOrThrow().astKind != ASTKind.LIT_CONST_EXPR) {
-        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ifavailable_arg_not_literal,
-            iae.GetArg().getOrThrow()).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ifavailable_arg_not_literal, arg).Emit()
         state.res = false
         state.hasHardError = true
     }
@@ -140,16 +133,16 @@ extend TypeChecker {
         let arg = iae.GetArg().getOrThrow()
         let argName = arg.name
         if (argName.Empty()) {
-            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_ifavailable_arg_no_name, arg).Emit()
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_ifavailable_arg_no_name, arg).Emit()
             state.res = false
             state.hasHardError = true
         }
-        if (argName.Val() == LEVEL_IDENTIFIER && desugaredIf.condExpr.isSome()) {
-            ChkLevelArgument(impl.diag.getOrThrow(), impl.importManager.getOrThrow(), iae, desugaredIf, state)
-        } else if (argName.Val() == SYSCAP_IDENTIFIER && desugaredIf.condExpr.isSome()) {
-            ChkSyscapArgument(impl.diag.getOrThrow(), impl.importManager.getOrThrow(), iae, desugaredIf, state)
+        if (argName.Val() == LEVEL_IDENTIFIER && let Some(condition) <- desugaredIf.condExpr) {
+            ChkLevelArgument(requiredDiag, requiredImports, iae, arg, condition, state)
+        } else if (argName.Val() == SYSCAP_IDENTIFIER && let Some(condition) <- desugaredIf.condExpr) {
+            ChkSyscapArgument(requiredDiag, requiredImports, iae, arg, condition, state)
         } else {
-            impl.diag.getOrThrow().DiagnoseRefactor(BasicDiagKindRefactor.sema_ifavailable_unknow_arg_name,
+            requiredDiag.DiagnoseRefactor(BasicDiagKindRefactor.sema_ifavailable_unknow_arg_name,
                 BasicMakeRange(argName.Begin(), argName.End()), argName.Val()).Emit()
             state.res = false
             state.hasHardError = true
@@ -157,12 +150,9 @@ extend TypeChecker {
         let targetTy = impl.typeManager.GetFunctionTy(Array<Ty>(), TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))
         state.res = Check(ctx, targetTy, iae.GetLambda1().getOrThrow()) && state.res
         state.res = Check(ctx, targetTy, iae.GetLambda2().getOrThrow()) && state.res
-        if (!state.res) {
-            iae.SetTy(TypeManager.GetInvalidTy())
-            return iae.GetTy().getOrThrow()
-        }
-        iae.SetTy(Synthesize(ctx, SynPos.EXPR_ARG, desugaredIf))
-        return iae.GetTy().getOrThrow()
+        let ty = if (state.res) { Synthesize(ctx, SynPos.EXPR_ARG, desugaredIf) } else { TypeManager.GetInvalidTy() }
+        iae.SetTy(ty)
+        return ty
     }
 
     public func ChkIfAvailableExpr(ctx: ASTContext, target: Ty, iae: IfAvailableExpr): Bool {
@@ -171,7 +161,7 @@ extend TypeChecker {
             return false
         }
         if (!impl.typeManager.IsSubtype(actualTy, target)) {
-            DiagMismatchedTypes(impl.diag.getOrThrow(), iae, target)
+            DiagMismatchedTypes(requiredDiag, iae, target)
             return false
         }
         return true

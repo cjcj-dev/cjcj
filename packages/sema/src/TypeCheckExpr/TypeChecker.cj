@@ -3,6 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BodyDiagnosticEngine
+import cjcj::modules.SemaImportManager
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::sema.*
 import cjcj::sema.CJMP.*
@@ -47,6 +48,10 @@ public class TypeChecker {
     internal let activeEnumConstructorRegistrations: ArrayList<EnumDecl> = ArrayList<EnumDecl>()
     internal var deferredCaptureMarks: Option<(File, ArrayList<Decl>)> = None
     internal var mpImpl: MPTypeCheckerImpl = MPTypeCheckerImpl(impl.typeManager)
+
+    // Detached checkers can omit these services. Resolve them only on paths that require them.
+    internal prop requiredDiag: BodyDiagnosticEngine { get() { impl.diag.getOrThrow() } }
+    internal prop requiredImports: SemaImportManager { get() { impl.importManager.getOrThrow() } }
 
     internal init(parent: TypeChecker, tm: TypeManager, diag: BodyDiagnosticEngine) {
         packageDeclIndex = parent.packageDeclIndex
@@ -169,7 +174,7 @@ extend TypeChecker {
         ctx.ClearTypeCheckCache(node)
         ctx.SkipSynForCorrectTyRec(node)
         let ret = SynthesizeNode(ctx, pos, node)
-        DesugarCheckedProperties(impl.typeManager, node, impl.diag.getOrThrow())
+        DesugarCheckedProperties(impl.typeManager, node, requiredDiag)
         return ret
     }
 
@@ -177,7 +182,6 @@ extend TypeChecker {
         return SynthesizeNode(ctx, SynPos.NONE, node)
     }
 
-    // C++ src/Sema/TypeChecker.cpp:741-750.
     private func IsChecked(ctx: ASTContext, node: Node): Bool {
         let decl = node as Decl
         let typeNode = node as Type
@@ -197,7 +201,6 @@ extend TypeChecker {
             (visitedExpr || visitedDecl || visitedType)
     }
 
-    // C++ src/Sema/TypeChecker.cpp:752-770.
     internal func PerformBasicChecksForSynthesize(ctx: ASTContext, node: Option<Node>): Option<Ty> {
         let nodeValue = match (node) {
             case Some(value) => value
@@ -210,7 +213,7 @@ extend TypeChecker {
         if (IsChecked(ctx, nodeValue)) {
             return nodeValue.GetTy()
         }
-        if ((nodeValue as Decl).isSome() && nodeValue.symbol.isNone()) {
+        if ((nodeValue is Decl) && nodeValue.symbol.isNone()) {
             return nodeValue.GetTy()
         }
         return None
@@ -371,7 +374,7 @@ extend TypeChecker {
             case ASTKind.LAMBDA_EXPR =>
                 if (let Some(lambdaExpr) <- (expr as LambdaExpr)) {
                     let lambdaTy = SynLamExpr(ctx, lambdaExpr)
-                    // C++ src/Sema/TypeChecker.cpp:814-817 returns immediately after a rejected SynLamExpr;
+                    // Return immediately after a rejected SynLamExpr;
                     // do not let the selfhost recursive-refresh compatibility path enter its disabled body.
                     if (!Ty.IsTyCorrect(lambdaTy)) {
                         return lambdaTy
@@ -413,7 +416,7 @@ extend TypeChecker {
                     return FinishSynthesize(ctx, subscript, SynSubscriptExpr(impl.typeManager, ctx, subscript,
                         { subscriptPos: SynPos, child: Expr => Synthesize(ctx, subscriptPos, child) },
                         { subscriptTarget: Ty, child2: Expr => Check(ctx, subscriptTarget, child2) },
-                        impl.diag.getOrThrow()))
+                        requiredDiag))
                 }
             case ASTKind.ASSIGN_EXPR =>
                 if (let Some(assign) <- (expr as AssignExpr)) {
@@ -499,11 +502,11 @@ extend TypeChecker {
                             diag: impl.diag))
                     }
                     return FinishSynthesize(ctx, arrayExpr, SynArrayExpr(impl.typeManager, arrayExpr,
-                        impl.importManager.getOrThrow(),
+                        requiredImports,
                         { targetTy: Ty, arg: FuncArg => CheckBuiltinCallArg(ctx, targetTy, arg) },
                         { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
                         { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
-                        { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
+                        { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, requiredDiag))
                 }
             case ASTKind.POINTER_EXPR =>
                 if (let Some(pointerExpr) <- (expr as PointerExpr)) {
@@ -590,8 +593,8 @@ extend TypeChecker {
         if (IsCoreExternType(realTarget) && !(expr is Block)) {
             return FinishCheck(ctx, expr, CheckExternConversion(ctx, realTarget, expr))
         }
-        if (realTarget.IsPlaceholder() && !AcceptPlaceholderTarget(expr)) {
-            let placeholder = (realTarget as GenericsTy).getOrThrow()
+        if (realTarget.IsPlaceholder() && !AcceptPlaceholderTarget(expr) &&
+            let Some(placeholder) <- (realTarget as GenericsTy)) {
             let upperBounds = impl.typeManager.constraints.GetOrCreate(placeholder).ubs
             var lub: Option<Ty> = None
             if (!upperBounds.IsEmpty()) {
@@ -634,7 +637,7 @@ extend TypeChecker {
                     return FinishCheck(ctx, subscript, ChkSubscriptExpr(impl.typeManager, ctx, Some(realTarget), subscript,
                         { subscriptPos: SynPos, child: Expr => Synthesize(ctx, subscriptPos, child) },
                         { subscriptTarget: Ty, child2: Expr => Check(ctx, subscriptTarget, child2) },
-                        impl.diag.getOrThrow()))
+                        requiredDiag))
                 }
             case ASTKind.ASSIGN_EXPR =>
                 if (let Some(assign) <- (expr as AssignExpr)) {
@@ -802,11 +805,11 @@ extend TypeChecker {
                             diag: impl.diag))
                     }
                     return FinishCheck(ctx, arrayExpr, ChkArrayExpr(impl.typeManager, realTarget, arrayExpr,
-                        impl.importManager.getOrThrow(),
+                        requiredImports,
                         { targetTy: Ty, arg: FuncArg => CheckBuiltinCallArg(ctx, targetTy, arg) },
                         { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
                         { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
-                        { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
+                        { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, requiredDiag))
                 }
             case ASTKind.POINTER_EXPR =>
                 if (let Some(pointerExpr) <- (expr as PointerExpr)) {

@@ -42,10 +42,8 @@ private func IsOverloadableOperator(op: TokenKind): Bool {
 
 private func IndexParameterString(indexTys: ArrayList<Ty>): String {
     let parts = ArrayList<String>()
-    var idx: Int64 = 0
-    while (idx < indexTys.size) {
+    for (idx in 0..indexTys.size) {
         parts.add("index${idx}: " + indexTys[idx].String())
-        idx++
     }
     return JoinStrings(parts, ", ")
 }

@@ -132,7 +132,7 @@ extend TypeChecker {
             } else {
                 0u64
             }
-            // C++ src/Sema/PreCheck.cpp:1926-1936 MemDecl2Sig uses GetGeneric so enum constructors
+            // MemDecl2Sig uses GetGeneric so enum constructors
             // inherit their parent enum's generic parameter list.
             let genArity = if (let Some(generic) <- funcDecl.GetGeneric()) {
                 UInt64(generic.typeParameters.size)

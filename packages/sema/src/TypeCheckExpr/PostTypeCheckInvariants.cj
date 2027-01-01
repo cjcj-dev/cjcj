@@ -119,8 +119,8 @@ private func ownsMemberByIdentity(members: ArrayList<Decl>, needle: Decl): Bool 
 
 private func formatDeclSummary(decl: Decl): String {
     let kindStr = DeclKindToString(decl)
-    let rawName = if (let Some(pd) <- (decl as FuncDecl).flatMap({ fd => fd.propDecl })) {
-        let acc = if ((decl as FuncDecl).getOrThrow().isGetter) { "get" } else { "set" }
+    let rawName = if (let Some(fd) <- (decl as FuncDecl) && let Some(pd) <- fd.propDecl) {
+        let acc = if (fd.isGetter) { "get" } else { "set" }
         "${pd.identifier.Val()}.${acc}"
     } else if (decl.identifier.Val().isEmpty()) {
         "<anonymous>"
@@ -214,8 +214,7 @@ private class PostTypeCheckInvariantCollector {
         if (leftTy.paramTys.size != rightTy.paramTys.size) {
             return false
         }
-        var idx: Int64 = 0
-        while (idx < leftTy.paramTys.size) {
+        for (idx in 0..leftTy.paramTys.size) {
             if (LocalParameterMode(left, idx) != LocalParameterMode(right, idx)) {
                 return false
             }
@@ -224,7 +223,6 @@ private class PostTypeCheckInvariantCollector {
             if (!SameTy(p1, p2)) {
                 return false
             }
-            idx++
         }
         return true
     }
@@ -301,11 +299,9 @@ private class PostTypeCheckInvariantCollector {
             }
         }
 
-        var i: Int64 = 0
-        while (i < activeFuncs.size) {
+        for (i in 0..activeFuncs.size) {
             let current = activeFuncs[i]
-            var j: Int64 = 0
-            while (j < i) {
+            for (j in 0..i) {
                 let previous = activeFuncs[j]
                 if ((isSynthesizedFunc(current) || isSynthesizedFunc(previous)) &&
                     sameSynthesizedOverloadIdentity(current, previous)) {
@@ -319,9 +315,7 @@ private class PostTypeCheckInvariantCollector {
                         "duplicate synthesized ${label} in ${ownerKind} '${ownerName}' without distinct overload")
                     break
                 }
-                j++
             }
-            i++
         }
     }
 

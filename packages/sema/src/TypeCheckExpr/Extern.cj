@@ -37,12 +37,12 @@ extend TypeChecker {
             return !IsCoreExternType(value) || impl.typeManager.IsSubtype(value, target)
         }
         return value.IsNothing() || impl.typeManager.IsSubtype(value, target) ||
-            CheckExternRuntime(impl.diag.getOrThrow(), expr, target)
+            CheckExternRuntime(requiredDiag, expr, target)
     }
 
     internal func CheckExternCall(ctx: ASTContext, target: Option<Ty>, ce: CallExpr): Bool {
         let ty = ce.baseFunc.getOrThrow().GetTy().getOrThrow()
-        let diag = impl.diag.getOrThrow()
+        let diag = requiredDiag
         var ok = CheckExternRuntime(diag, ce, ty)
         for (arg in ce.args) {
             if (!arg.name.Empty()) {
@@ -81,7 +81,7 @@ extend TypeChecker {
         }
         if (!IsExternValue(receiver)) { return None }
         let ty = receiver.GetTy().getOrThrow()
-        let diag = impl.diag.getOrThrow()
+        let diag = requiredDiag
         var ok = CheckExternRuntime(diag, ae, ty)
         if (ae.op == TokenKind.AND_ASSIGN || ae.op == TokenKind.OR_ASSIGN) {
             DiagnoseRefactor(diag, Diag.sema_type_incompatible, ae, arguments: ["compound assignment"]).Emit()

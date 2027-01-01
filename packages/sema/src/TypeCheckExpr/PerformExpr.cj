@@ -5,7 +5,6 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
 
-// C++ src/Sema/TypeCheckExpr/TryExpr.cpp:129-147.
 public func PromoteToCommandTy(typeManager: TypeManager, cause: Node, cmdTy: Ty, commandTy: Option<Ty>,
     diag: Option<BasicDiagnosticEngine>): Option<ClassTy> {
     if (cmdTy.IsInvalid()) {
@@ -25,7 +24,6 @@ public func PromoteToCommandTy(typeManager: TypeManager, cause: Node, cmdTy: Ty,
     return None
 }
 
-// C++ src/Sema/TypeCheckExpr/PerformExpr.cpp:15-30.
 public func SynPerformExpr(typeManager: TypeManager, pe: PerformExpr, commandTy!: Option<Ty> = None,
     synthesizer!: Option<(Expr) -> Ty> = None, diag!: Option<BasicDiagnosticEngine> = None): Ty {
     if (let Some(innerExpr) <- pe.expr) {

@@ -5,7 +5,6 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 import cjcj::sema.Desugar.*
 
-// C++ src/Sema/TypeCheckMatchExpr.cpp:45-56 CheckMatchExprSetTy.
 private func CheckMatchExprSetTy(me: MatchExpr, target: Ty, typeManager: TypeManager,
     matchCaseTys: TySet): Unit {
     if (matchCaseTys.Contains(target)) {
@@ -20,7 +19,6 @@ private func CheckMatchExprSetTy(me: MatchExpr, target: Ty, typeManager: TypeMan
 }
 
 extend TypeChecker {
-    // C++ src/Sema/TypeCheckMatchExpr.cpp:60-66 SynMatchExpr.
     func SynMatchExpr(ctx: ASTContext, me: MatchExpr): Ty {
         if (let Some(selector) <- me.selector) {
             let _ = Synthesize(ctx, SynPos.NONE, selector)
@@ -34,7 +32,6 @@ extend TypeChecker {
         return SynMatchExprNoSelector(ctx, me)
     }
 
-    // C++ src/Sema/TypeCheckMatchExpr.cpp:68-74 ChkMatchExpr.
     func ChkMatchExpr(ctx: ASTContext, target: Ty, me: MatchExpr): Bool {
         if (let Some(selector) <- me.selector) {
             let _ = Synthesize(ctx, SynPos.EXPR_ARG, selector)
@@ -46,7 +43,6 @@ extend TypeChecker {
         return ChkMatchExprNoSelector(ctx, target, me)
     }
 
-    // C++ src/Sema/TypeCheckMatchExpr.cpp:285-299 SynMatchCaseNoSelector.
     func SynMatchCaseNoSelector(ctx: ASTContext, mco: MatchCaseOther): Ty {
         let matchExpr = mco.matchExpr.getOrThrow()
         if (let Some(wildcard) <- (matchExpr as WildcardExpr)) {
@@ -55,11 +51,11 @@ extend TypeChecker {
             matchExpr.SetTy(TypeManager.GetInvalidTy())
         }
 
-        mco.SetTy(Synthesize(ctx, SynPos.EXPR_ARG, mco.exprOrDecls.getOrThrow()))
-        return mco.GetTy().getOrThrow()
+        let ty = Synthesize(ctx, SynPos.EXPR_ARG, mco.exprOrDecls.getOrThrow())
+        mco.SetTy(ty)
+        return ty
     }
 
-    // C++ src/Sema/TypeCheckMatchExpr.cpp:423-445 ChkMatchCaseNoSelector.
     func ChkMatchCaseNoSelector(ctx: ASTContext, target: Ty, mco: MatchCaseOther): Bool {
         var ret = true
         let matchExpr = mco.matchExpr.getOrThrow()
@@ -80,20 +76,19 @@ extend TypeChecker {
         return ret
     }
 
-    // C++ src/Sema/TypeCheckMatchExpr.cpp:189-222 SynMatchExprNoSelector.
     func SynMatchExprNoSelector(ctx: ASTContext, me: MatchExpr): Ty {
         let matchCaseTys = TySet()
         var hasInvalidCase = false
         for (mco in me.matchCaseOthers) {
-            if (!Ty.IsTyCorrect(SynMatchCaseNoSelector(ctx, mco))) {
+            let ty = SynMatchCaseNoSelector(ctx, mco)
+            if (!Ty.IsTyCorrect(ty)) {
                 hasInvalidCase = true
             } else {
-                matchCaseTys.Add(mco.GetTy().getOrThrow())
+                matchCaseTys.Add(ty)
             }
         }
         if (hasInvalidCase) {
-            me.SetTy(TypeManager.GetInvalidTy())
-            return me.GetTy().getOrThrow()
+            return TcInvalid(me)
         }
 
         let joinRes = JoinAsVisibleTy(impl.typeManager, matchCaseTys, curFile: me.curFile)
@@ -108,13 +103,11 @@ extend TypeChecker {
         }
 
         if (!CheckMatchExprNoSelectorExhaustiveness(me, diag: impl.diag)) {
-            me.SetTy(TypeManager.GetInvalidTy())
-            return me.GetTy().getOrThrow()
+            return TcInvalid(me)
         }
-        return me.GetTy().getOrThrow()
+        return joinedMeTy
     }
 
-    // C++ src/Sema/TypeCheckMatchExpr.cpp:262-283 ChkMatchExprNoSelector.
     func ChkMatchExprNoSelector(ctx: ASTContext, target: Ty, me: MatchExpr): Bool {
         var isWellTyped = true
         let matchCaseTys = TySet()

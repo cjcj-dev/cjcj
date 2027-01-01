@@ -74,7 +74,6 @@ internal func SynFlowExpr(typeManager: TypeManager, ctx: ASTContext, be: BinaryE
                 typeManager.constraints.Reset()
             }
         }
-        // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:1093-1108 TypeCheckerImpl::ChkFlowExpr.
         let isThisExpr = { exp: Expr =>
             if (let Some(refExpr) <- (exp as RefExpr)) {
                 if (refExpr.isAlone && refExpr.isThis) {
@@ -159,7 +158,6 @@ internal func ChkFlowExpr(typeManager: TypeManager, ctx: ASTContext, target: Ty,
                 typeManager.constraints.Reset()
             }
         }
-        // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:1093-1108 TypeCheckerImpl::ChkFlowExpr.
         let isThisExpr = { exp: Expr =>
             if (let Some(refExpr) <- (exp as RefExpr)) {
                 if (refExpr.isAlone && refExpr.isThis) {
@@ -176,7 +174,7 @@ internal func ChkFlowExpr(typeManager: TypeManager, ctx: ASTContext, target: Ty,
             return false
         }
         DesugarFlowExpr(ctx, be)
-        let desugar = be.desugarExpr.getOrThrow()
+        let desugar = RequireDesugaredCall(be)
         try (ds = DiagSuppressor(diag)) {
             if (!checker(target, desugar)) {
                 let _ = ds.GetSuppressedDiag()
@@ -188,8 +186,7 @@ internal func ChkFlowExpr(typeManager: TypeManager, ctx: ASTContext, target: Ty,
             }
             ds.ReportDiag()
         }
-        let callExpr = (desugar as CallExpr).getOrThrow()
-        if (CheckFlowOperandsHaveNamedParam(callExpr, diag)) {
+        if (CheckFlowOperandsHaveNamedParam(desugar, diag)) {
             RecoverToBinaryExpr(be)
             let _ = BinaryInvalid(be)
             return false
@@ -202,13 +199,10 @@ internal func ChkFlowExpr(typeManager: TypeManager, ctx: ASTContext, target: Ty,
 }
 
 extend TypeChecker {
-    // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:1068-1135 TypeCheckerImpl::ChkFlowExpr.
     internal func ChkFlowExpr(ctx: ASTContext, target: Option<Ty>, be: BinaryExpr): Bool {
-        if (let Some(existingTy) <- be.GetTy()) {
-            if (Ty.IsTyCorrect(existingTy)) {
-                return target.isNone() || impl.typeManager.CheckTypeCompatibility(existingTy,
-                    target.getOrThrow()) != TypeCompatibility.INCOMPATIBLE
-            }
+        if (let Some(existingTy) <- be.GetTy() && Ty.IsTyCorrect(existingTy)) {
+            let expected = target ?? return true
+            return impl.typeManager.CheckTypeCompatibility(existingTy, expected) != TypeCompatibility.INCOMPATIBLE
         }
         let rightExpr = be.rightExpr.getOrThrow()
         let leftExpr = be.leftExpr.getOrThrow()
@@ -244,8 +238,7 @@ extend TypeChecker {
                 return false
             }
             DesugarFlowExpr(ctx, be)
-            let desugar = be.desugarExpr.getOrThrow()
-            let callExpr = (desugar as CallExpr).getOrThrow()
+            let callExpr = RequireDesugaredCall(be)
             try (ds = DiagSuppressor(impl.diag)) {
                 if (!ChkCallExpr(ctx, target, callExpr)) {
                     let _ = ds.GetSuppressedDiag()
@@ -263,13 +256,12 @@ extend TypeChecker {
                 be.SetTy(TypeManager.GetInvalidTy())
                 return false
             }
-            be.SetTy(desugar.GetTy().getOrThrow())
+            be.SetTy(callExpr.GetTy().getOrThrow())
             return true
         }
         return false
     }
 
-    // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:1137-1143 TypeCheckerImpl::SynFlowExpr.
     internal func SynFlowExpr(ctx: ASTContext, be: BinaryExpr): Ty {
         if (!ChkFlowExpr(ctx, None, be)) {
             be.SetTy(TypeManager.GetInvalidTy())

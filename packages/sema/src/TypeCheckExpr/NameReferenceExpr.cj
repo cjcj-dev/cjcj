@@ -100,15 +100,10 @@ func IsCloserToImpl(source: Decl, target: Decl): Bool {
 
 func DiagForGenericParamMemberNotFound(diag: BasicDiagnosticEngine, ma: MemberAccess,
     genericParamDecl: GenericParamDecl): Unit {
-    if (Ty.IsTyCorrect(genericParamDecl.GetTy()) && genericParamDecl.GetTy().getOrThrow().IsGeneric()) {
-        if (let Some(genericTy) <- (genericParamDecl.GetTy().getOrThrow() as GenericsTy)) {
-            if (genericTy.isUpperBoundLegal) {
-                let baseExpr = ma.baseExpr.getOrThrow()
-                let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_field_expose_access, baseExpr, arguments: [ma.field.Val(), "exposed generic parameter",
-                        genericParamDecl.identifier.Val()])
-                builder.Emit()
-            }
-        }
+    if (let Some(ty) <- genericParamDecl.GetTy() && Ty.IsTyCorrect(ty) && ty.IsGeneric() &&
+        let Some(genericTy) <- (ty as GenericsTy) && genericTy.isUpperBoundLegal) {
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_field_expose_access, ma.baseExpr.getOrThrow(),
+            arguments: [ma.field.Val(), "exposed generic parameter", genericParamDecl.identifier.Val()]).Emit()
     }
 }
 
@@ -334,13 +329,12 @@ func IsEnumNeedSynthesis(expr: Expr, target: Decl): Bool {
 func CheckInferrableEnumReference(diag: Option<BasicDiagnosticEngine>, typeManager: TypeManager,
     expr: Expr, target: Ty): Bool {
     let refineResult = EnumSugarTargetsFinder.RefineTargetTy(typeManager, target, expr.GetTarget())
-    if (let None <- refineResult) {
+    var targetTy = if (let Some(refined) <- refineResult) { refined } else {
         if (let Some(diagValue) <- diag) {
             DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_generic_type_without_type_argument, expr).Emit()
         }
         return false
     }
-    var targetTy = refineResult.getOrThrow()
     if (target.IsInterface()) {
         let candidateTys = Promotion(typeManager).Downgrade(targetTy, target)
         if (candidateTys.values.isEmpty()) {
@@ -370,13 +364,8 @@ func CheckInferrableEnumReference(diag: Option<BasicDiagnosticEngine>, typeManag
 
 private func CheckNonFunctionReference(diag: Option<BasicDiagnosticEngine>, typeManager: TypeManager, target: Ty,
     refNode: Expr): Bool {
-    let refTarget = refNode.GetTarget()
-    let checkEnumCtor = if (let Some(targetDecl) <- refTarget) {
-        targetDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR)
-    } else {
-        false
-    }
-    if (checkEnumCtor && IsEnumNeedSynthesis(refNode, refTarget.getOrThrow())) {
+    if (let Some(decl) <- refNode.GetTarget() && decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
+        IsEnumNeedSynthesis(refNode, decl)) {
         return CheckInferrableEnumReference(diag, typeManager, refNode, target)
     }
     let refTy = refNode.GetTy() ?? TypeManager.GetInvalidTy()
@@ -425,7 +414,7 @@ extend TypeChecker {
             let (fd, fdTy, _) = candidate
             if (!impl.typeManager.IsSubtype(fdTy, target)) {
                 if (validCandidateTy.isNone() && Ty.IsTyCorrect(fdTy) &&
-                    !(fdTy as FuncTy).getOrThrow().retTy.IsQuest()) {
+                    let Some(fn) <- (fdTy as FuncTy) && !fn.retTy.IsQuest()) {
                     validCandidateTy = Some(fdTy)
                 }
                 continue
@@ -446,8 +435,9 @@ extend TypeChecker {
             nre.SetTy(fdTy)
             resultMapping = mapping
         }
-        nre.SetTy(TypeManager.GetNonNullTy(nre.GetTy().getOrThrow()))
-        if (nre.GetTy().getOrThrow().IsQuest()) {
+        let resolvedTy = TypeManager.GetNonNullTy(nre.GetTy().getOrThrow())
+        nre.SetTy(resolvedTy)
+        if (resolvedTy.IsQuest()) {
             nre.SetTy(TypeManager.GetInvalidTy())
         }
         if (matched > 1u32) {
@@ -455,22 +445,21 @@ extend TypeChecker {
                 DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ambiguous_func_ref, nre, arguments: [funcTargets[0].identifier.Val()]).Emit()
             }
         } else if (matched == 0u32) {
-            if (Ty.IsTyCorrect(nre.GetTy()) && nre.GetTy().getOrThrow().HasQuestTy()) {
-                DiagUnableToInferReturnType(impl.diag.getOrThrow(), funcTargets[0], nre)
+            if (let Some(ty) <- nre.GetTy() && Ty.IsTyCorrect(ty) && ty.HasQuestTy()) {
+                DiagUnableToInferReturnType(requiredDiag, funcTargets[0], nre)
             } else if (pair.genericIgnored) {
                 if (let Some(diag2) <- impl.diag) {
                     DiagnoseRefactor(diag2, BasicDiagKindRefactor.sema_generic_type_without_type_argument, nre).Emit()
                 }
             } else if (let Some(candidateTy) <- validCandidateTy) {
-                DiagMismatchedTypesWithFoundTy(impl.diag.getOrThrow(), nre, target, candidateTy)
+                DiagMismatchedTypesWithFoundTy(requiredDiag, nre, target, candidateTy)
             } else if (let Some(diag3) <- impl.diag) {
                 DiagnoseRefactor(diag3, BasicDiagKindRefactor.sema_no_match_function_declaration_for_ref, nre, arguments: [funcTargets[0].identifier.Val()]).Emit()
             }
             if (funcTargets.size > 1) {
                 ReplaceTarget(nre, None)
             }
-        } else {
-            let selected = matchedFd.getOrThrow()
+        } else if (let Some(selected) <- matchedFd) {
             if ((let Some(re) <- (nre as RefExpr)) && re.ref.targets.size > 1) {
                 let _ = IsLegalAccessFromStaticFunc(impl.typeManager, impl.diag, ctx, re, selected)
             }
@@ -487,14 +476,12 @@ extend TypeChecker {
         if (target.IsTypeDecl() || target.astKind == ASTKind.FUNC_PARAM) {
             return false
         }
-        if (!Ty.IsTyCorrect(target.GetTy())) {
-            return true
-        }
-        return target.GetTy().getOrThrow().HasQuestTy()
+        let ty = target.GetTy() ?? return true
+        return !Ty.IsTyCorrect(ty) || ty.HasQuestTy()
     }
 
     internal func ChkOperatorFuncIfTyCannotBeInferred(ctx: ASTContext, be: BinaryExpr): Bool {
-        let callExpr = (be.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+        let callExpr = RequireDesugaredCall(be)
         var operatorFuncDecl = callExpr.resolvedFunction
         if (let None <- operatorFuncDecl) {
             let baseFunc = callExpr.baseFunc.getOrThrow()
@@ -512,7 +499,7 @@ extend TypeChecker {
                         throw DeferBodyToSerialException()
                     }
                     funcDecl.EnableAttr(Attribute.IS_BROKEN)
-                    DiagUnableToInferReturnType(impl.diag.getOrThrow(), funcDecl, be)
+                    DiagUnableToInferReturnType(requiredDiag, funcDecl, be)
                     return true
                 }
             }
@@ -530,7 +517,7 @@ extend TypeChecker {
             let targetTy = SynthesizeDecl(ctx, declToSynthesize)
             if (let Some(funcDecl) <- (declToSynthesize as FuncDecl)) {
                 if (targetTy.HasQuestTy()) {
-                    DiagUnableToInferReturnType(impl.diag.getOrThrow(), funcDecl, nameReference)
+                    DiagUnableToInferReturnType(requiredDiag, funcDecl, nameReference)
                     return false
                 }
             }
@@ -549,19 +536,18 @@ extend TypeChecker {
             if ((let Some(baseFunc) <- refExpr.GetTarget()) &&
                 (let Some(varDecl) <- (baseFunc as VarDecl)) &&
                 (let Some(initializer) <- varDecl.initializer) &&
-                initializer.astKind == ASTKind.MEMBER_ACCESS) {
-                let memberInitializer = (initializer as MemberAccess).getOrThrow()
+                initializer.astKind == ASTKind.MEMBER_ACCESS &&
+                let Some(memberInitializer) <- (initializer as MemberAccess)) {
                 let baseTarget = memberInitializer.baseExpr.getOrThrow().GetTarget()
                 if ((let Some(target) <- baseTarget) && (let Some(targetTy) <- target.GetTy()) &&
-                    targetTy.IsClass()) {
-                    let classTy = (targetTy as ClassTy).getOrThrow()
-                    if (let Some(classDecl) <- classTy.declPtr) {
-                        decl = Some(classDecl)
-                    }
+                    targetTy.IsClass() && let Some(classTy) <- (targetTy as ClassTy) &&
+                    let Some(classDecl) <- classTy.declPtr) {
+                    decl = Some(classDecl)
                 }
             } else if (let Some(outMostFunc) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC,
                 expr.scopeName)) {
-                let funcDecl = (outMostFunc.node.getOrThrow() as FuncDecl).getOrThrow()
+                let funcDecl = outMostFunc.node.flatMap({ node => node as FuncDecl }) ??
+                    throw NoneValueException("Expected an enclosing function")
                 if (let Some(classLikeDecl) <- funcDecl.funcBody.getOrThrow().parentClassLike) {
                     decl = Some(classLikeDecl)
                 }
@@ -575,19 +561,17 @@ extend TypeChecker {
         if (!IsFuncReturnThisType(funcDecl)) {
             return None
         }
-        let rawFuncTy = if (Ty.IsTyCorrect(baseExpr.GetTy()) && baseExpr.GetTy().getOrThrow().IsFunc()) {
-            baseExpr.GetTy().getOrThrow()
+        let rawFuncTy = if (let Some(ty) <- baseExpr.GetTy() && Ty.IsTyCorrect(ty) && ty.IsFunc()) {
+            ty
         } else {
             funcDecl.GetTy().getOrThrow()
         }
-        if (let None <- (rawFuncTy as FuncTy)) {
-            return None
-        }
-        let funcTy = (rawFuncTy as FuncTy).getOrThrow()
+        let funcTy = (rawFuncTy as FuncTy) ?? return None
         if ((let Some(declOfThisType) <- GetDeclOfThisType(ctx, baseExpr)) &&
-            (let Some(classDecl) <- (declOfThisType as ClassDecl)) && Ty.IsTyCorrect(classDecl.GetTy())) {
+            (let Some(classDecl) <- (declOfThisType as ClassDecl)) && let Some(classTy) <- classDecl.GetTy() &&
+            Ty.IsTyCorrect(classTy)) {
             let thisTy = impl.typeManager.ApplySubstPack(
-                impl.typeManager.GetClassThisTy(classDecl, classDecl.GetTy().getOrThrow().typeArgs.toArray()),
+                impl.typeManager.GetClassThisTy(classDecl, classTy.typeArgs.toArray()),
                 typeMapping)
             baseExpr.SetTy(impl.typeManager.GetFunctionTy(funcTy.paramTys.toArray(), thisTy, cfg: funcTy.CopyConfig()))
             return Some(thisTy)
@@ -621,10 +605,10 @@ extend TypeChecker {
             typeMapping.Merge(impl.GenerateGenericTypeMapping(ctx, expr))
             let tys = impl.typeManager.ApplySubstPackNonUniq(expr.GetTy().getOrThrow(), typeMapping,
                 ignoreUnsolved: true)
-            let cannotInfer = tys.values.size != 1 && target.isSome() &&
-                target.getOrThrow().astKind == ASTKind.FUNC_DECL && !ctx.HasTargetTy(expr)
-            if (cannotInfer) {
-                let builder = DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_ambiguous_func_ref, expr, arguments: [target.getOrThrow().identifier.Val()])
+            if (tys.values.size != 1 && let Some(decl) <- target &&
+                decl.astKind == ASTKind.FUNC_DECL && !ctx.HasTargetTy(expr)) {
+                let builder = DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_ambiguous_func_ref,
+                    expr, arguments: [decl.identifier.Val()])
                 builder.Emit()
             }
             expr.SetTy(tys.values[0])
@@ -650,8 +634,6 @@ extend TypeChecker {
         return true
     }
 
-    // C++ src/Sema/TypeCheckExpr/NameReferenceExpr.cpp:538-565
-    // TypeCheckerImpl::LookupShadowedTopLevelTypeByName.
     internal func LookupShadowedTopLevelTypeByName(
         ctx: ASTContext, name: String, scopeName: String, node: Node): Option<Decl> {
         if (scopeName.isEmpty() || name.isEmpty()) {
@@ -722,8 +704,9 @@ extend TypeChecker {
     }
 
     private func InferCFuncExpr(ctx: ASTContext, re: RefExpr): Unit {
-        let args = re.GetTypeArgumentsOrNone()
-        if ((args.map({ items => items.size }) ?? 0) != 1) {
+        let typeArgument = if (let Some(args) <- re.GetTypeArgumentsOrNone() && args.size == 1) {
+            args[0]
+        } else {
             if (let Some(diagValue) <- impl.diag) {
                 DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_generic_argument_no_match,
                     re, MakeRange(re.GetBegin(), re.GetEnd())).Emit()
@@ -731,12 +714,11 @@ extend TypeChecker {
             re.SetTy(TypeManager.GetInvalidTy())
             return
         }
-        let typeArgument = args.getOrThrow()[0]
         let ty = ResolveCFuncSignature(impl.typeManager, ctx, typeArgument,
             importManager: impl.importManager, diag: impl.diag)
         re.SetTy(ty)
         if ((let Some(fn) <- (ty as FuncTy)) && Ty.IsTyCorrect(ty)) {
-            CheckResolvedCFuncSignature(impl.diag.getOrThrow(), typeArgument, fn)
+            CheckResolvedCFuncSignature(requiredDiag, typeArgument, fn)
         }
     }
 
@@ -756,7 +738,8 @@ extend TypeChecker {
 
     func ReplaceWithGenericTyInInheritableDecl(
         ty: Option<Ty>, outerDecl: Decl, id: InheritableDecl): Option<Ty> {
-        if ((let None <- ty) || !ty.getOrThrow().HasGeneric()) {
+        let value = ty ?? return None
+        if (!value.HasGeneric()) {
             return ty
         }
         var typeMapping = MultiTypeSubst()
@@ -766,7 +749,7 @@ extend TypeChecker {
         if (typeMapping.entries.isEmpty()) {
             return ty
         }
-        return impl.typeManager.GetBestInstantiatedTy(ty.getOrThrow(), typeMapping)
+        return impl.typeManager.GetBestInstantiatedTy(value, typeMapping)
     }
 
     func InferTypeOfThis(re: RefExpr, objDecl: InheritableDecl): Option<Ty> {
@@ -799,10 +782,7 @@ extend TypeChecker {
     }
 
     func InferTypeOfSuper(re: RefExpr, objDecl: InheritableDecl): Option<Ty> {
-        if (let None <- (objDecl as ClassDecl)) {
-            return TypeManager.GetInvalidTy()
-        }
-        let classDecl = (objDecl as ClassDecl).getOrThrow()
+        let classDecl = (objDecl as ClassDecl) ?? return TypeManager.GetInvalidTy()
         if (let Some(rawTy) <- classDecl.GetTy()) {
             if (let Some(classTy) <- (rawTy as ClassTy)) {
                 if (let Some(superClassTy) <- classTy.GetSuperClassTy()) {
@@ -818,17 +798,12 @@ extend TypeChecker {
     func CheckThisOrSuper(ctx: ASTContext, re: RefExpr): Unit {
         re.SetTy(TypeManager.GetInvalidTy())
         let symbol = ScopeManager.GetCurSymbolByKind(SymbolKind.STRUCT, ctx, re.scopeName)
-        if ((let None <- symbol) || (let None <- symbol.getOrThrow().node) ||
-            (let None <- (symbol.getOrThrow().node.getOrThrow() as InheritableDecl))) {
-            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_this_super_use_error_outside_class, re, arguments: [re.ref.identifier.Val()]).Emit()
-            return
-        }
-        let node = symbol.getOrThrow().node.getOrThrow()
-        let decl = (node as InheritableDecl).getOrThrow()
-        if (re.isThis) {
-            re.SetTy(InferTypeOfThis(re, decl).getOrThrow())
+        if (let Some(scope) <- symbol && let Some(node) <- scope.node && let Some(decl) <- (node as InheritableDecl)) {
+            let ty = if (re.isThis) { InferTypeOfThis(re, decl) } else { InferTypeOfSuper(re, decl) }
+            re.SetTy(ty.getOrThrow())
         } else {
-            re.SetTy(InferTypeOfSuper(re, decl).getOrThrow())
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_this_super_use_error_outside_class, re,
+                arguments: [re.ref.identifier.Val()]).Emit()
         }
     }
 
@@ -855,16 +830,11 @@ extend TypeChecker {
         }
         let lookupScope = if (isCustomAnnotation) { TOPLEVEL_SCOPE_NAME } else { re.scopeName }
         let targets = ArrayList<Option<Decl>>()
+        var allMacroFuncs = true
         for (target in impl.Lookup(ctx, re.ref.identifier.Val(), lookupScope, re,
             isSetter: re.TestAttr(Attribute.LEFT_VALUE))) {
             targets.add(Some(target))
-        }
-        var allMacroFuncs = true
-        for (target in targets) {
-            if (!target.getOrThrow().TestAttr(Attribute.MACRO_FUNC)) {
-                allMacroFuncs = false
-                break
-            }
+            allMacroFuncs = allMacroFuncs && target.TestAttr(Attribute.MACRO_FUNC)
         }
         if (!isCustomAnnotation && !re.TestAttr(Attribute.MACRO_INVOKE_BODY) && allMacroFuncs) {
             let (resolved, resolvedTargets) = EnumSugarChecker(impl, ctx, re).Resolve()
@@ -880,8 +850,8 @@ extend TypeChecker {
             }
         }
         if (!FilterAndCheckTargetsOfRef(
-            impl.diag.getOrThrow(), impl.typeManager, ctx, re, targets,
-            impl.importManager.getOrThrow()) || !isWellTyped) {
+            requiredDiag, impl.typeManager, ctx, re, targets,
+            requiredImports) || !isWellTyped) {
             re.SetTy(TypeManager.GetInvalidTy())
             return
         }
@@ -889,12 +859,9 @@ extend TypeChecker {
         for (candidate in targets) {
             if (let Some(value) <- candidate) { nonNullTargets.add(value) }
         }
-        var decl = GetAccessibleDecl(impl.typeManager, ctx, re, nonNullTargets,
-            importManager: impl.importManager)
-        if (let None <- decl) {
-            decl = targets[0]
-        }
-        ModifyTargetOfRef(re, decl.getOrThrow(), targets)
+        let decl = GetAccessibleDecl(impl.typeManager, ctx, re, nonNullTargets,
+            importManager: impl.importManager) ?? targets[0].getOrThrow()
+        ModifyTargetOfRef(re, decl, targets)
         let target = re.ref.target.getOrThrow()
         if (target.IsBuiltIn()) {
             if ((let Some(builtInDecl) <- (target as BuiltInDecl)) && builtInDecl.IsType(BuiltInType.CFUNC)) {
@@ -915,7 +882,7 @@ extend TypeChecker {
             return
         }
         re.SetTy(impl.typeManager.SubstituteTypeAliasInTy(target.GetTy().getOrThrow()))
-        if (!decl.getOrThrow().IsFunc() || re.isAlone) {
+        if (!decl.IsFunc() || re.isAlone) {
             InstantiateReferenceType(ctx, re)
         }
         if (Ty.IsInitialTy(re.GetTy())) {

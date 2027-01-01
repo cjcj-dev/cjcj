@@ -86,7 +86,7 @@ private func SynBuiltinBinaryFromRight(typeManager: TypeManager, be: BinaryExpr,
         return Some(TypeManager.GetInvalidTy())
     }
     try (ds = DiagSuppressor(diag)) {
-        // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:696-699 clears resolved targets before the checked retry.
+        // Clear resolved targets before the checked retry.
         leftExpr.Clear()
         if (ChkBinaryOperand(typeManager, targetRight, leftExpr, ctx, checker)) {
             ds.ReportDiag()
@@ -138,7 +138,7 @@ internal func SynArithmeticOrRelationalExpr(impl: TypeCheckerImpl, be: BinaryExp
         synthesizer: synthesizer, checker: checker, diag: diag)) {
         resultTy
     } else {
-        // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:646 clears both operands before retrying from the left.
+        // Clear both operands before retrying from the left.
         be.Clear()
         SynBuiltinBinaryFromLeft(typeManager, be, isArithmetic, ctx: ctx,
             synthesizer: synthesizer, checker: checker, diag: diag)
@@ -297,7 +297,7 @@ extend TypeChecker {
             ctx: ctx, synthesizer: synthesizer, checker: checker, diag: diag)) {
             resultTy
         } else {
-            // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:646 clears both operands before retrying from the left.
+            // Clear both operands before retrying from the left.
             be.Clear()
             SynBuiltinBinaryFromLeft(implValue.typeManager, be, isArithmetic, ctx: ctx,
                 synthesizer: synthesizer, checker: checker, diag: diag)

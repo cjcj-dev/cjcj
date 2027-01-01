@@ -5,13 +5,15 @@ import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
-// C++ src/Sema/TypeCheckExpr/IfExpr.cpp:99-114.
 private func CollectVariables(ctx: ASTContext, node: Node): ArrayList<Node> {
     let varPatterns = ArrayList<Node>()
     let _ = Walker(node, visitPre: { current: Node =>
-        let isVarPattern = current.astKind == ASTKind.VAR_PATTERN ||
-            (current.astKind == ASTKind.VAR_OR_ENUM_PATTERN &&
-                !IsVisibleEnumConstructor(ctx, current, (current as VarOrEnumPattern).getOrThrow().identifier.Val()))
+        let isVarPattern = if (current.astKind == ASTKind.VAR_OR_ENUM_PATTERN &&
+            let Some(pattern) <- (current as VarOrEnumPattern)) {
+            !IsVisibleEnumConstructor(ctx, current, pattern.identifier.Val())
+        } else {
+            current.astKind == ASTKind.VAR_PATTERN
+        }
         if (isVarPattern) {
             varPatterns.add(current)
             return VisitAction.SKIP_CHILDREN
@@ -49,11 +51,10 @@ extend TypeChecker {
 
     private func CheckLetPatternCondition(ctx: ASTContext, letPattern: LetPatternDestructor,
         suppressIntroducingVariableError: Bool): Bool {
-        if (let None <- letPattern.initializer) {
+        let initializer = if (let Some(value) <- letPattern.initializer) { value } else {
             let _ = TcInvalid(letPattern)
             return false
         }
-        let initializer = letPattern.initializer.getOrThrow()
         for (pattern in letPattern.patterns) {
             pattern.ctxExpr = initializer
             PropagateCtxExpr(pattern, initializer)
@@ -112,12 +113,10 @@ extend TypeChecker {
                 if (!suppressChildren && binaryExpr.op == TokenKind.OR) {
                     let vars = CollectVariables(ctx, binaryExpr)
                     if (!vars.isEmpty()) {
-                        let builder = DiagnoseRefactor(impl.diag.getOrThrow(),
+                        let builder = DiagnoseRefactor(requiredDiag,
                             BasicDiagKindRefactor.sema_var_in_or_condition, vars[0])
-                        var idx: Int64 = 1
-                        while (idx < vars.size) {
+                        for (idx in 1..vars.size) {
                             AddHint(builder, vars[idx])
-                            idx++
                         }
                         builder.Emit()
                         suppressChildren = true

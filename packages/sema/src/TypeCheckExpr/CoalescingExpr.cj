@@ -110,7 +110,6 @@ internal func ChkCoalescingExpr(impl: TypeCheckerImpl, target: Ty, be: BinaryExp
             return false
         }
         let unboxedTy = concreteLeftTy.typeArgs[0]
-        // C++ ChkCoalescingExpr (BinaryExpr.cpp:1187): IsSubtype(leftTy->typeArgs[0], tgtTy)
         // leaf=unboxed, root=target — allows Option-box of the unwrapped type.
         if (!typeManager.IsSubtype(unboxedTy, target)) {
             let _ = BinaryInvalid(be)

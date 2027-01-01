@@ -44,7 +44,6 @@ private let SPECIAL_EXPORTED_FUNCS = HashMap<String, HashSet<String>>([
     ]))
 ])
 
-// C++ src/Sema/TypeChecker.cpp:1884-1905.
 private func MarkImplicitUsedFunctions(pkg: Package): Unit {
     try (recorder = ProfileRecorder("Post TypeCheck", "MarkImplicitUsedFunctions")) {
         if (let None <- SPECIAL_EXPORTED_FUNCS.get(pkg.fullPackageName)) {
@@ -151,7 +150,6 @@ private func appendCoreImplicitDeclsFromPackages(packageDecls: ArrayList<Package
 }
 
 extend TypeCheckerImpl {
-    // C++ src/Sema/InheritanceChecker/StructInheritanceChecker.cpp:284-295.
     internal func CheckInheritance(pkg: Package): Unit {
         let checker = StructInheritanceChecker(
             diag.getOrThrow(), typeManager, pkg, importManager.getOrThrow(),
@@ -167,7 +165,7 @@ extend TypeChecker {
         try {
             let instance = impl.ci.getOrThrow()
             let options = instance.globalOptions
-            let manager = impl.importManager.getOrThrow()
+            let manager = requiredImports
             let jobs = if (options.codegenDebugMode) { 1 } else { Int64(options.GetJobs()) }
             for (pkg in pkgs) {
                 let ctx = instance.GetASTContextByPackage(Some(pkg)).getOrThrow()
@@ -187,7 +185,7 @@ extend TypeChecker {
             impl.GenerateMainInvoke()
             CheckInlineFunctions(instance.GetPackages())
             for (pkg in pkgs) {
-                AnalyzeFunctionLinkage(pkg, options, impl.diag.getOrThrow())
+                AnalyzeFunctionLinkage(pkg, options, requiredDiag)
             }
             if ((let Some(diagValue) <- impl.diag) && diagValue.GetErrorCount() == 0u64 && !options.compileCjd) {
                 for (pkg in pkgs) {
@@ -234,11 +232,11 @@ extend TypeChecker {
     }
 
     public func CheckUnusedImportSpec(pkg: Package): ArrayList<UnusedImportFinding> {
-        return CollectUnusedImports(pkg, impl.importManager.getOrThrow())
+        return CollectUnusedImports(pkg, requiredImports)
     }
 
     public func CheckAllDeclAttributes(pkg: Package): ArrayList<DeclAttributeIssue> {
-        return CheckDeclAttributesForPackage(pkg, impl.diag.getOrThrow(), opts: GlobalOptions())
+        return CheckDeclAttributesForPackage(pkg, requiredDiag, opts: GlobalOptions())
     }
 
     internal func PreTypeCheck(pkgs: ArrayList<Package>): ArrayList<ASTContext> {
@@ -272,7 +270,7 @@ extend TypeChecker {
         }
         for (ctx in contexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
-                // C++ src/Sema/PreCheck.cpp:1281-1321,1842-1854 checks nominal declarations after
+                // Check nominal declarations after
                 // BuildExtendMap and UpdateSpecificMemberGenericTy, before assumptions are collected.
                 for (sym in impl.GetAllStructDecls(ctx)) {
                     if (let Some(node) <- sym.node) {
@@ -287,7 +285,7 @@ extend TypeChecker {
                         }
                     }
                 }
-                AddSuperClassObjectForClassDecl(ctx, pkg, impl.diag.getOrThrow(), impl.importManager)
+                AddSuperClassObjectForClassDecl(ctx, pkg, requiredDiag, impl.importManager)
                 impl.AddSuperInterfaceForClassLikeDecl(ctx)
                 impl.CollectAndCheckAssumption(ctx)
             }
@@ -295,7 +293,7 @@ extend TypeChecker {
         for (ctx in contexts) {
             impl.CheckExtendRules(ctx)
         }
-        // C++ src/Sema/PreCheck.cpp:1839-1857 checks function redefinition only after the complete
+        // Check function redefinition only after the complete
         // BuildExtendMap -> UpdateSpecificMemberGenericTy -> inheritance/assumption -> CheckExtendRules sequence.
         for (ctx in contexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
@@ -305,7 +303,7 @@ extend TypeChecker {
                 }
             }
         }
-        // C++ src/Sema/PreCheck.cpp:2028-2035 runs this only after every PreCheckUsage phase.
+        // Run this only after every PreCheckUsage phase.
         impl.PreCheckAllExtendInterface()
         CheckCHIRClassDependencies()
         UpdateAnyTy()
@@ -323,16 +321,15 @@ extend TypeChecker {
     }
 
     private func PrepareTypeCheck(ctx: ASTContext, pkg: Package): Unit {
-        PrepareInteropDeclarations(pkg, impl.diag.getOrThrow())
+        PrepareInteropDeclarations(pkg, requiredDiag)
         ctx.Reset()
         ctx.curPackage = pkg
         ctx.fullPackageName = pkg.fullPackageName
         CheckPrimaryCtorBeforeMerge(pkg)
         mpImpl.PrepareTypeCheck4CJMP(pkg)
-        // C++ src/Sema/TypeChecker.cpp:2087-2092.
         try (recorder = ProfileRecorder("PrepareTypeCheck", "InteropPrepare")) {
-            PrepareJavaInteropTypeCheck(pkg, impl.importManager.getOrThrow(), impl.typeManager)
-            PrepareObjCInteropTypeCheck(pkg, impl.importManager.getOrThrow(), impl.typeManager)
+            PrepareJavaInteropTypeCheck(pkg, requiredImports, impl.typeManager)
+            PrepareObjCInteropTypeCheck(pkg, requiredImports, impl.typeManager)
             PrepareInteropTypes(impl, pkg)
         }
         SeedImportedPackageDecls(ctx)
@@ -462,7 +459,7 @@ extend TypeChecker {
                 }
             }
         }
-        // C++ src/Sema/PreCheck.cpp:2014-2019 resolves declarations for every context before FFI annotations.
+        // Resolve declarations for every context before FFI annotations.
         for (ctx in activeContexts) {
             impl.ResolveDecls(ctx)
         }
@@ -477,17 +474,15 @@ extend TypeChecker {
                 let _ = PreCheckPackage(ctx, pkg, typeManager: impl.typeManager,
                     importManager: impl.importManager, diag: impl.diag, backendType: GlobalOptions().backend,
                     aliasesResolved: aliasesResolved)
-                let _ = CheckDeclAttributesForPackage(pkg, impl.diag.getOrThrow(), opts: GlobalOptions())
+                let _ = CheckDeclAttributesForPackage(pkg, requiredDiag, opts: GlobalOptions())
                 CheckReturnAndJump(ctx)
                 impl.PreCheckInvalidInherit(ctx, pkg)
-                // C++ src/Sema/PreCheck.cpp:1865-1866 TypeCheckerImpl::PreCheck.
                 mpImpl.PreCheck4CJMP(pkg)
             }
         }
         impl.typeManager.ClearMapCache()
     }
 
-    // C++ src/Sema/PreCheck.cpp:1692-1707 GetDanglingReturn.
     private func GetDanglingReturn(fp: FuncParam): Option<ReturnExpr> {
         let assignment = fp.assignment ?? return None
         let result = Box<Option<ReturnExpr>>(None)
@@ -504,18 +499,17 @@ extend TypeChecker {
         return result.value
     }
 
-    // C++ src/Sema/PreCheck.cpp:1710-1749 TypeChecker::TypeCheckerImpl::CheckReturnAndJump.
     private func CheckReturnAndJump(ctx: ASTContext): Unit {
-        let diag = impl.diag.getOrThrow()
+        let diag = requiredDiag
         for (sym in impl.GetSymsByASTKind(ctx, ASTKind.RETURN_EXPR)) {
-            let node = sym.node.getOrThrow()
-            let returnExpr = (node as ReturnExpr).getOrThrow()
+            let returnExpr = sym.node.flatMap({ node => node as ReturnExpr }) ??
+                throw NoneValueException("Expected a return expression symbol")
             if (let Some(refFuncBody) <- GetCurFuncBody(ctx, sym.scopeName)) {
                 if (let Some(funcDecl) <- refFuncBody.funcDecl) {
                     if (IsStaticInitializer(funcDecl)) {
                         returnExpr.SetTy(TypeManager.GetInvalidTy())
                         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_return_in_static_init,
-                            node).Emit()
+                            returnExpr).Emit()
                         continue
                     }
                 }
@@ -524,11 +518,12 @@ extend TypeChecker {
                 }
             } else {
                 returnExpr.SetTy(TypeManager.GetInvalidTy())
-                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_return, node).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_return, returnExpr).Emit()
             }
         }
         for (sym in impl.GetSymsByASTKind(ctx, ASTKind.FUNC_PARAM)) {
-            let param = (sym.node.getOrThrow() as FuncParam).getOrThrow()
+            let param = sym.node.flatMap({ node => node as FuncParam }) ??
+                throw NoneValueException("Expected a function parameter symbol")
             if (let Some(returnExpr2) <- GetDanglingReturn(param)) {
                 returnExpr2.refFuncBody = None
                 returnExpr2.SetTy(TypeManager.GetInvalidTy())
@@ -618,29 +613,28 @@ extend TypeChecker {
                 checkedPackages.add(pkg.fullPackageName)
                 // Literal range checking initializes values and may replace the literal type.
                 CheckOverflow(pkg)
-                let manager = impl.importManager.getOrThrow()
+                let manager = requiredImports
                 if (let Some(diagValue) <- impl.diag) {
                     let _ = ReportUnusedImports(pkg, diagValue, manager, jobs: PostTypeCheckDiagJobs())
                 } else {
                     let _ = CollectUnusedImports(pkg, manager)
                 }
                 SetConstructorCalls(pkg)
-                // C++ src/Sema/TypeChecker.cpp:2050-2051 checks instantiated duplicate super interfaces.
+                // Check instantiated duplicate super interfaces.
                 CheckDupInterfacesByFile(impl, pkg, PostTypeCheckDiagJobs())
                 // Check legality of usage after sema type completed.
-                // Mirrors C++ TypeChecker.cpp:2053 (CheckLegalityOfUsage).
                 CheckLegalityOfUsage(ctx, pkg)
                 CheckInteropExports(impl, ctx, pkg)
                 mpImpl.CheckReturnAndVariableTypes(pkg)
                 mpImpl.ValidateMatchedAnnotationsAndModifiers(pkg)
-                // C++ TypeChecker.cpp:2060-2062 desugars property access in sema before const checking.
-                DesugarCheckedProperties(impl.typeManager, pkg, impl.diag.getOrThrow())
-                CheckConstEvaluation(pkg, impl.diag.getOrThrow())
+                // Desugar property access in sema before const checking.
+                DesugarCheckedProperties(impl.typeManager, pkg, requiredDiag)
+                CheckConstEvaluation(pkg, requiredDiag)
                 MarkImplicitUsedFunctions(pkg)
                 CollectMainFunctionsFromMainDecls(pkg)
                 let instance = impl.ci.getOrThrow()
                 PluginCustomAnnoChecker(
-                    instance, impl.diag.getOrThrow(), impl.importManager.getOrThrow()).Check(pkg)
+                    instance, requiredDiag, requiredImports).Check(pkg)
             }
         }
         substituteImportedTypeAliasTy(impl.typeManager, recursivePkgs, checkedPackages)
@@ -667,7 +661,6 @@ extend TypeChecker {
         let _ = walker.Walk()
     }
 
-    // C++ src/Sema/TypeChecker.cpp:2725-2743 TypeCheckerImpl::CheckOverflow.
     private func CheckOverflow(node: Node): Unit {
         let jobs = PostTypeCheckDiagJobs()
         if (jobs > 1 && (let Some(pkg) <- (node as Package)) && pkg.files.size > 1 && (let Some(diag) <- impl.diag)) {

@@ -10,14 +10,9 @@ internal func HasTupleEqualityOperands(be: BinaryExpr): Bool {
     if (be.op != TokenKind.EQUAL && be.op != TokenKind.NOTEQ) {
         return false
     }
-    if (let Some(leftExpr) <- be.leftExpr) {
-        if (let Some(rightExpr) <- be.rightExpr) {
-            if (let Some(leftTy) <- leftExpr.GetTy()) {
-                if (let Some(rightTy) <- rightExpr.GetTy()) {
-                    return leftTy.IsTuple() && rightTy.IsTuple()
-                }
-            }
-        }
+    if (let Some(leftExpr) <- be.leftExpr && let Some(rightExpr) <- be.rightExpr &&
+        let Some(leftTy) <- leftExpr.GetTy() && let Some(rightTy) <- rightExpr.GetTy()) {
+        return leftTy.IsTuple() && rightTy.IsTuple()
     }
     return false
 }
@@ -68,10 +63,7 @@ private func GetTupleElements(expr: Expr): ArrayList<Expr> {
 }
 
 private func GetDesugaredBinaryExprArgTys(be: BinaryExpr): (String, String) {
-    let callExpr = (be.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
-    let memberAccess = (callExpr.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
-    let baseTy = memberAccess.baseExpr.getOrThrow().GetTy().getOrThrow()
-    let argumentTy = callExpr.args[0].expr.getOrThrow().GetTy().getOrThrow()
+    let (baseTy, argumentTy) = BinaryOperatorTypes(RequireDesugaredCall(be))
     return (baseTy.String(), argumentTy.String())
 }
 

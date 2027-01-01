@@ -417,8 +417,9 @@ func use(instance: Any, name: String, value: Any): Extern<Runtime> {
 }
 """, pkgName: CORE_PACKAGE_NAME)
         @Assert(errors, 0u64)
-        let body = (pkg.files[0].decls[7] as FuncDecl).getOrThrow().funcBody.getOrThrow().body.getOrThrow()
-        let vd = (body.body[0] as VarDecl).getOrThrow()
+        let fn = (pkg.files[0].decls[7] as FuncDecl) ?? throw IllegalStateException("Expected use function")
+        let body = fn.funcBody.flatMap({ fb => fb.body }) ?? throw IllegalStateException("Expected use body")
+        let vd = (body.body[0] as VarDecl) ?? throw IllegalStateException("Expected handle declaration")
         @Expect(IsCoreExternType(vd.GetTy().getOrThrow()))
         @Expect(vd.initializer.getOrThrow().GetTy().getOrThrow().IsAny())
         @Expect(body.body[2].GetTy().getOrThrow().IsUnit())
@@ -481,13 +482,14 @@ public struct Extern<T> where T <: ForeignRuntime<T> {
 }
 """, pkgName: CORE_PACKAGE_NAME)
         @Assert(errors, 0u64)
-        let externDecl = (pkg.files[0].decls[5] as StructDecl).getOrThrow()
+        let externDecl = (pkg.files[0].decls[5] as StructDecl) ?? throw IllegalStateException("Expected Extern struct")
         var checkedCtors: Int64 = 0
         for (decl in externDecl.body.getOrThrow().decls) {
             if (let Some(ctor) <- (decl as FuncDecl) &&
                 ctor.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.PRIMARY_CONSTRUCTOR)) {
                 let block = ctor.funcBody.getOrThrow().body.getOrThrow()
-                let lastExpr = (block.GetLastExprOrDecl().getOrThrow() as Expr).getOrThrow()
+                let lastExpr = block.GetLastExprOrDecl().flatMap({ node => node as Expr }) ??
+                    throw IllegalStateException("Expected an expression at the end of the constructor")
                 @Expect(lastExpr.desugarExpr.isNone())
                 @Expect(lastExpr.GetTy().getOrThrow().IsUnit())
                 checkedCtors++
@@ -601,7 +603,7 @@ class Other <: Object { public func f(): Int64 { later } }
     func sharedTupleAliasesRetainBothReferencesToEachLevel(): Unit {
         let (pkg, _, errors) = checkSource(tupleAliases(30))
         @Assert(errors, 0u64)
-        let alias = (pkg.files[0].decls[30] as TypeAliasDecl).getOrThrow()
+        let alias = (pkg.files[0].decls[30] as TypeAliasDecl) ?? throw IllegalStateException("Expected tuple alias")
         var ty = alias.typeNode.getOrThrow().GetTy().getOrThrow()
         for (_ in 0..30) {
             @Assert(ty.IsTuple())

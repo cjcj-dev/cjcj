@@ -60,7 +60,7 @@ extend TypeChecker {
             if (let Some(primaryCtorDecl) <- (decl as PrimaryCtorDecl)) {
                 if (primaryCtor) {
                     let typeName = if (inheritableDecl.astKind == ASTKind.CLASS_DECL) { "class" } else { "struct" }
-                    DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_multiple_primary_constructors, primaryCtorDecl, arguments: [typeName,
+                    DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_multiple_primary_constructors, primaryCtorDecl, arguments: [typeName,
                             inheritableDecl.identifier.Val()]).Emit()
                 } else {
                     primaryCtor = true
@@ -68,10 +68,10 @@ extend TypeChecker {
                 }
                 if (let Some(funcBody) <- primaryCtorDecl.funcBody) {
                     if (funcBody.generic.isSome()) {
-                        DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_forbid_generic_constructor, decl, arguments: [decl.identifier.Val()]).Emit()
+                        DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_forbid_generic_constructor, decl, arguments: [decl.identifier.Val()]).Emit()
                     }
                     if (funcBody.paramLists.size > 1) {
-                        DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["constructor"]).Emit()
+                        DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["constructor"]).Emit()
                     }
                 }
             }
@@ -409,7 +409,7 @@ extend TypeChecker {
             if (!member.TestAttr(Attribute.ABSTRACT) && !IsCommonWithoutDefault(member)) {
                 continue
             }
-            let propDecl = (member as PropDecl).getOrThrow()
+            let propDecl = (member as PropDecl) ?? throw NoneValueException("Expected a property declaration")
             let getter = FuncDecl()
             getter.propDecl = Some(propDecl)
             getter.identifier = SrcIdentifier("get")

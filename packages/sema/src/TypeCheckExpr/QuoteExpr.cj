@@ -46,7 +46,7 @@ private func ChkIfImportLibAST(diag: BasicDiagnosticEngine, importManager: SemaI
 
 extend TypeChecker {
     func ChkQuoteExpr(ctx: ASTContext, target: Ty, qe: QuoteExpr): Bool {
-        ChkIfImportLibAST(impl.diag.getOrThrow(), impl.importManager.getOrThrow(), qe)
+        ChkIfImportLibAST(requiredDiag, requiredImports, qe)
         if (!Ty.IsTyCorrect(Synthesize(ctx, qe))) {
             return false
         }
@@ -67,7 +67,7 @@ extend TypeChecker {
     }
 
     func SynQuoteExpr(ctx: ASTContext, qe: QuoteExpr): Ty {
-        ChkIfImportLibAST(impl.diag.getOrThrow(), impl.importManager.getOrThrow(), qe)
+        ChkIfImportLibAST(requiredDiag, requiredImports, qe)
         if (let Some(desugar) <- qe.desugarExpr) {
             qe.SetTy(Synthesize(ctx, SynPos.NONE, desugar))
         } else {

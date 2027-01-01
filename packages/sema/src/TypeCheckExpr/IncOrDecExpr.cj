@@ -27,11 +27,8 @@ private func HasAssignableReceiver(left: Expr): Bool {
 
 public func SynIncOrDecExpr(ide: IncOrDecExpr, leftSynthesizer: (Expr) -> Ty,
     desugarSynthesizer: (Expr) -> Ty, diag!: Option<BasicDiagnosticEngine> = None): Ty {
-    if (let None <- ide.desugarExpr) {
-        return TypeManager.GetInvalidTy()
-    }
-    let desugar = ide.desugarExpr.getOrThrow()
-    let assignExpr = (desugar as AssignExpr).getOrThrow()
+    let desugar = ide.desugarExpr ?? return TypeManager.GetInvalidTy()
+    let assignExpr = (desugar as AssignExpr) ?? throw NoneValueException("Expected an increment or decrement assignment")
     let leftValue = assignExpr.leftValue.getOrThrow()
     if (!HasAssignableReceiver(leftValue)) {
         if (let Some(diagValue) <- diag) {
@@ -52,8 +49,9 @@ public func SynIncOrDecExpr(ide: IncOrDecExpr, leftSynthesizer: (Expr) -> Ty,
         }
         ide.SetTy(TypeManager.GetInvalidTy())
     } else {
-        if (leftValue.astKind == ASTKind.SUBSCRIPT_EXPR && (let Some(_) <- leftValue.desugarExpr)) {
-            RecoverToSubscriptExpr((leftValue as SubscriptExpr).getOrThrow())
+        if (leftValue.astKind == ASTKind.SUBSCRIPT_EXPR && let Some(_) <- leftValue.desugarExpr &&
+            let Some(subscript) <- (leftValue as SubscriptExpr)) {
+            RecoverToSubscriptExpr(subscript)
         }
         ide.SetTy(desugarSynthesizer(desugar))
     }
