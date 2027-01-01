@@ -213,6 +213,18 @@ test('downloadFile retries network failures and mismatched bytes within the defa
   assert.deepEqual(fs.readFileSync(dest),downloadBody);
 });
 
+test('downloadFile rejects malformed digests, non-positive sizes, and missing required sha256 before fetching',async t=>{
+  const dir=fixture(t),dest=path.join(dir,'artifact');
+  let fetched=0;
+  const fetchImpl=async ()=>{fetched++;return new Response(downloadBody);};
+  await assert.rejects(downloadFile(downloadUrl,dest,{sha256:'not-hex',fetchImpl}),/invalid download sha256/);
+  await assert.rejects(downloadFile(downloadUrl,dest,{sha256:'',fetchImpl}),/invalid download sha256/);
+  await assert.rejects(downloadFile(downloadUrl,dest,{size:0,fetchImpl}),/invalid download size/);
+  await assert.rejects(downloadFile(downloadUrl,dest,{size:-5,fetchImpl}),/invalid download size/);
+  await assert.rejects(downloadFile(downloadUrl,dest,{requireIntegrity:true,fetchImpl}),/missing required sha256/);
+  assert.equal(fetched,0,'invalid integrity pins must fail before any network request');
+});
+
 for(const workflow of ['prepare','release','ci']){
   test(workflow+' builds stage1 from its checkout',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');

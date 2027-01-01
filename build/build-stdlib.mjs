@@ -1336,10 +1336,11 @@ function finishStd({ options, platform, tuple, out, parent, runtime, include, in
   for (const rel of required) fs.accessSync(install + '/' + rel);
   // Only the bootstrap pass needs the previous SDK's public modules.
   if (options.stage === 'bootstrap-stdlib' && !cross) copyTree(parent, out);
-  for (const rel of cross ? roots : ['lib', 'runtime'])
-    if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
+  // Copy legacy seed headers first so freshly built runtime/include/Cangjie.h always takes precedence.
   if (!cross && fs.existsSync(runtime + '/include'))
     copyTree(runtime + '/include', out + '/runtime/include');
+  for (const rel of cross ? roots : ['lib', 'runtime'])
+    if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
   if (cross) {
     const rel = roots[0] + '/libcangjie-ast-support.a';
     copyTree(sdk + '/' + rel, out + '/' + rel);

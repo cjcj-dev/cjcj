@@ -699,13 +699,18 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     ...(darwinSdk || winCrossSdk ? crossPassesEnvironment(native) : {}),
     ...mingwCompilerEnvironment(mingw, { winCrossSdk, win }),
   };
-  const files = [
-    'cjpm.toml',
+  const manifest = path.join(source, 'cjpm.toml');
+  const pkg = path.join(source, 'packages/cjc/cjpm.toml');
+  const workspaceText = await fs.readFile(manifest, 'utf8');
+  const pkgText = await fs.readFile(pkg, 'utf8');
+  // Non-split builds never edit cjpm.toml or packages/cjc/cjpm.toml; only snapshot
+  // cjpm.lock (which older cjpm binaries may rewrite during build) plus any split manifests.
+  const restoreFiles = [
     'cjpm.lock',
-    'packages/cjc/cjpm.toml',
+    ...(split ? (split.phase === 'staticlibs' ? ['cjpm.toml'] : ['cjpm.toml', 'packages/cjc/cjpm.toml']) : []),
   ];
   const saved = await Promise.all(
-    files.map(async (file) => [
+    restoreFiles.map(async (file) => [
       file,
       await fs.readFile(path.join(source, file)).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
@@ -713,8 +718,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       }),
     ]),
   );
-  const manifest = path.join(source, 'cjpm.toml');
-  const pkg = path.join(source, 'packages/cjc/cjpm.toml');
   // Stage 1 links these fixed paths in the checkout. Move existing objects aside so
   // even a failed compiler cannot overwrite objects belonging to the caller.
   const shimDir = path.join(source, 'runtime_shim');
@@ -810,7 +813,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       if (options.version) console.log(`Selfhost CANGJIE_VERSION=${options.version} (runtime_shim/cjc_runtime_config.o)`);
     }
     if (split) {
-      const members = staticlibMembers(saved[0][1].toString());
+      const members = staticlibMembers(workspaceText);
       checkStaticlibMembers(source, members);
       if (split.phase === 'staticlibs') {
         // Drop packages/cjc so no Mach-O link (Apple ld) is attempted on Linux.
@@ -841,9 +844,8 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     }
     const useIncremental = incremental && split?.phase !== 'link';
     const pgoOption = pgo?.compileOption;
-    // Stage-2 compiles using Stage-1 (default --runtime-abi=cangjie on Linux)
-    // against bootstrap-stdlib-rebuild, which still links Stage-0 OFF runtime
-    // until Stage-2 builds the pure-Cangjie ON selfhost runtime right afterward.
+    // Stage-2 compiles with Stage-1 against bootstrap-stdlib-rebuild using the
+    // legacy-c calling convention until Stage-2 rebuilds the selfhost runtime.
     const extraCompileOptions = options.stage === 'stage2' ? ['--runtime-abi=legacy-c'] : [];
     // Keep the key=value pair together in both cjpm option parsers.
     if (options.thinlto) extraCompileOptions.push(JSON.stringify('--lto=thin'));
@@ -870,6 +872,8 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
           }),
         })
       : null;
+    if (sourceStamps?.failed) rmrf(target);
+    const activeIncremental = useIncremental && !sourceStamps?.failed;
     try {
       let linkOption;
       if (win) {
@@ -881,7 +885,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
       } else {
         const unixOverride = await buildUnixCompilerOverrideLinkOption(
           source,
-          saved[2][1].toString(),
+          pkgText,
           platformName,
           platform,
           {
@@ -891,7 +895,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
             darwinSdk,
             stage1LlvmRelative,
             legacyHost,
-            workspaceText: saved[0][1].toString(),
+            workspaceText,
           },
         );
         linkOption = unixOverride.linkOption;
@@ -901,7 +905,7 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
         cjpm,
         [
           'build',
-          ...(useIncremental ? ['--incremental'] : []),
+          ...(activeIncremental ? ['--incremental'] : []),
           ...(pipelineParallel ? ['--compile-pipeline-parallel'] : []),
           ...(crossTarget ? ['--target', crossTarget] : []),
           '--target-dir',
@@ -927,16 +931,16 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     for (const [rel, before] of saved) {
       const file = path.join(source, rel);
       if (before === null) {
-        await fs.rm(file, { force: true });
+        if (isFile(file)) await fs.rm(file, { force: true });
         continue;
       }
-      // Leave an unchanged, possibly read-only, manifest alone.
-      if (win && isFile(file) && (await fs.readFile(file)).equals(before)) continue;
+      // Leave an unchanged, possibly read-only, file alone on every platform.
+      if (isFile(file) && (await fs.readFile(file)).equals(before)) continue;
       await fs.writeFile(file, before);
     }
   }
   if (split?.phase === 'staticlibs') {
-    const packages = checkStaticlibMembers(source, staticlibMembers(saved[0][1].toString()));
+    const packages = checkStaticlibMembers(source, staticlibMembers(workspaceText));
     const manifestOut = packStaticlibs({
       releaseDir: staticlibReleaseDir(target, split.triple, { cross: true }),
       outDir: path.resolve(options['staticlibs-out']),
@@ -975,8 +979,9 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
   } else if (rebuild) copyTree(parent, out);
   if (options.runtime) {
     const rt = path.resolve(options.runtime);
-    for (const rel of ['lib', 'runtime']) copyTree(rt + '/' + rel, out + '/' + rel);
+    // Copy legacy seed headers first so freshly built runtime/include/Cangjie.h always takes precedence.
     if (sync.existsSync(rt + '/include')) copyTree(rt + '/include', out + '/runtime/include');
+    for (const rel of ['lib', 'runtime']) copyTree(rt + '/' + rel, out + '/' + rel);
   }
   installCompilerBinaries(out, product, platform, { stage1, host, mingw });
   if (!stage1) {

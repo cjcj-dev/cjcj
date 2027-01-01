@@ -153,7 +153,7 @@ export function prepareSourceStamps({ root, targetDir, fingerprint, now = Date.n
     if (typeof fingerprint === 'function') fingerprint = fingerprint();
   } catch (error) {
     log('Incremental sources: cannot record source state (' + error.message + '); rebuilding every package');
-    return { reused: false, unchanged: 0, changed: 0, commit: () => {} };
+    return { reused: false, failed: true, unchanged: 0, changed: 0, commit: () => {} };
   }
   const digests = Object.fromEntries(Object.entries(sources).map(([rel, entry]) => [rel, entry.hash]));
   const mtimes = {};
@@ -176,7 +176,7 @@ export function prepareSourceStamps({ root, targetDir, fingerprint, now = Date.n
   for (const rel of plan.changed) mtimes[rel] = stamp;
   for (const [rel, seconds] of Object.entries(mtimes)) fs.utimesSync(path.join(root, rel), seconds, seconds);
   const recorded = Object.fromEntries(Object.keys(sources).map((rel) => [rel, { hash: digests[rel], mtime: mtimes[rel] }]));
-  return { ...stats, commit: () => writeManifest(targetDir, fingerprint, recorded) };
+  return { ...stats, failed: false, commit: () => writeManifest(targetDir, fingerprint, recorded) };
 }
 
 export function writeManifest(targetDir, fingerprint, sources) {

@@ -160,6 +160,7 @@ test('stageSelfhostModules and installSelfhostRuntimeIntoSdk install libcangjie-
   put(path.join(outDir, 'lib', tuple, 'libcangjie-aio.a'), 'AIO-A');
   const header = 'runtime/include/Cangjie.h';
   put(path.join(sdkDir, header), 'seed');
+  put(path.join(sdkDir, 'include/Cangjie.h'), 'stale seed legacy header');
   assert.throws(() => installSelfhostRuntimeIntoSdk(outDir, sdkDir, tuple), /missing .*Cangjie\.h/);
   put(path.join(outDir, header), 'public ABI');
 
@@ -167,10 +168,22 @@ test('stageSelfhostModules and installSelfhostRuntimeIntoSdk install libcangjie-
   const installed = installSelfhostRuntimeIntoSdk(outDir, sdkDir, tuple);
   assert.equal(installed.modules.length, 11);
   assert.equal(fs.readFileSync(path.join(sdkDir, header), 'utf8'), 'public ABI');
+  assert.equal(fs.existsSync(path.join(sdkDir, 'include/Cangjie.h')), false,
+    'installing the pure runtime must remove any stale legacy include/Cangjie.h duplicate');
   assert.equal(fs.readFileSync(path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.so'), 'utf8'), 'ELF-SO');
   assert.equal(fs.readFileSync(path.join(sdkDir, 'lib', tuple, 'libcangjie-runtime.a'), 'utf8'), 'AR-A');
   for (const pkg of pkgs) {
     assert.equal(fs.readFileSync(path.join(sdkDir, 'modules', tuple, `${pkg}.cjo`), 'utf8'), `cjo:${pkg}`);
+  }
+});
+
+test('build-stdlib and build-compiler preserve freshly built runtime/include over legacy seed include/', () => {
+  for (const file of ['build/build-stdlib.mjs', 'build/build-compiler.mjs']) {
+    const src = fs.readFileSync(path.join(repo, file), 'utf8');
+    const legacyCopy = src.search(/copyTree\((?:runtime|rt) \+ '\/include', out \+ '\/runtime\/include'\)/);
+    const runtimeCopy = src.indexOf("['lib', 'runtime']", legacyCopy > 0 ? legacyCopy - 400 : 0);
+    assert.ok(legacyCopy > 0 && runtimeCopy > legacyCopy,
+      `${file}: legacy runtime/include must be copied BEFORE runtime/ so fresh runtime/include/Cangjie.h wins`);
   }
 });
 

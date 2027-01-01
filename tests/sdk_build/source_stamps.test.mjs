@@ -136,12 +136,25 @@ test('an interrupted build leaves no manifest, so the next build cannot reuse a 
   assert.equal(mtime(a), NOW);
 });
 
-test('source state failures fall back to a full rebuild instead of failing the build', (t) => {
+test('source state failures fall back to a clean non-incremental rebuild instead of silently reusing stale artifacts', (t) => {
   const dir = tempDir(t);
   const state = prepareSourceStamps({ root: path.join(dir, 'not-a-repo'), targetDir: path.join(dir, 't'), fingerprint: 'fp', log: quiet });
   assert.equal(state.reused, false);
+  assert.equal(state.failed, true);
   state.commit();
   assert.equal(readManifest(path.join(dir, 't')), null);
+
+  const { src, target } = gitRepo(t);
+  const fpFail = prepareSourceStamps({
+    root: src,
+    targetDir: target,
+    fingerprint: () => { throw Error('cannot read cjc'); },
+    log: quiet,
+  });
+  assert.equal(fpFail.reused, false);
+  assert.equal(fpFail.failed, true);
+  const ok = prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet });
+  assert.equal(ok.failed, false);
 });
 
 test('buildFingerprint tracks compiler binaries, stdlib interfaces and package manifests', (t) => {
@@ -166,7 +179,7 @@ test('buildFingerprint tracks compiler binaries, stdlib interfaces and package m
   assert.notEqual(buildFingerprint({ root: src, toolDirs: [bin], interfaceDirs: [std], description: { stage: 'installed' } }), fp());
 });
 
-test('build-compiler stamps sources before cjpm and records them only after a successful build', () => {
+test('build-compiler stamps sources before cjpm, fails closed on stamp errors, and leaves non-split manifests untouched', () => {
   const text = fs.readFileSync(path.join(repo, 'build/build-compiler.mjs'), 'utf8');
   const prepare = text.indexOf('prepareSourceStamps({');
   const commit = text.indexOf('sourceStamps?.commit();');
@@ -174,6 +187,13 @@ test('build-compiler stamps sources before cjpm and records them only after a su
   assert.ok(commit > prepare && commit < text.indexOf('if (cliTempDir) rmrf(cliTempDir);'));
   assert.match(text, /toolDirs: \[path\.join\(parent, 'bin'\)/);
   assert.match(text, /interfaceDirs: \[std \|\| parent\]/);
+  assert.match(text, /if \(sourceStamps\?\.failed\) rmrf\(target\);/);
+  assert.match(text, /const activeIncremental = useIncremental && !sourceStamps\?\.failed;/);
+  assert.match(text, /\.\.\.\(activeIncremental \? \['--incremental'\] : \[\]\)/);
+  // Non-split CLI builds must never snapshot or rewrite cjpm.toml or packages/cjc/cjpm.toml,
+  // and untouched files (including cjpm.lock) are never rewritten on any platform.
+  assert.match(text, /const restoreFiles = \[\s*'cjpm\.lock',\s*\.\.\.\(split \?/);
+  assert.match(text, /if \(isFile\(file\) && \(await fs\.readFile\(file\)\)\.equals\(before\)\) continue;/);
 });
 
 test('prepare stage 3 no longer rewrites every source mtime and only uploads its target for reruns', () => {

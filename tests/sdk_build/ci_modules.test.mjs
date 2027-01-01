@@ -255,11 +255,19 @@ test('pins helpers export tool versions and validate the pins schema', () => {
   const pins = loadPins();
   assert.deepEqual(pinOutputs(pins), { node: pins.toolchains.node, sccache: pins.toolchains.sccache });
   assert.deepEqual(checkPins(pins, ALL_PLATFORMS), []);
-  for (const name of ['llvm', 'std', 'stdx']) {
+  for (const name of ['llvm', 'std', 'stdx', 'cjcjLibs']) {
     const broken = structuredClone(pins);
     delete broken.repos[name];
-    assert.ok(checkPins(broken, ALL_PLATFORMS).some(problem => problem.startsWith(`repos.${name}.sha `)));
+    assert.ok(checkPins(broken, ALL_PLATFORMS).some(problem => problem.startsWith(`repos.${name}.sha `)), name);
   }
+  const droppedDigest = structuredClone(pins);
+  delete droppedDigest.toolchains.lombok.sha256;
+  delete droppedDigest.crossSdks.wasiSysroot.sha256;
+  delete droppedDigest.toolchains.python['linux-x64'].sha256;
+  const digestProblems = checkPins(droppedDigest, ALL_PLATFORMS);
+  assert.ok(digestProblems.some(p => p.includes('toolchains.lombok.sha256')));
+  assert.ok(digestProblems.some(p => p.includes('crossSdks.wasiSysroot.sha256')));
+  assert.ok(digestProblems.some(p => p.includes('toolchains.python.linux-x64.sha256')));
 });
 
 // ---------------------------------------------------------------- run resolution

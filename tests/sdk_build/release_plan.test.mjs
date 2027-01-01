@@ -267,6 +267,7 @@ test('build-compiler rejects --incremental on stage1 and keeps the cached target
   put(path.join(std, stdArchive), 'std');
   const sourceEpoch = 1700000000;
   fs.utimesSync(path.join(std, stdArchive), sourceEpoch, sourceEpoch);
+  assert.equal(spawnSync('git', ['init', '-q', src]).status, 0);
   // cjpm --incremental decides what to relink, so build-compiler leaves target/release alone.
   put(path.join(target, 'release/bin/cjc'), 'stale-cjc');
   put(path.join(target, 'release/basic@cjcj/basic@cjcj.cjo'), 'cached-cjo');
@@ -317,6 +318,50 @@ cp.spawnSync = (cmd, args, opts = {}) => {
   assert.equal(info.cjpmVersionEnv, null, 'CJCJ_CANGJIE_VERSION must not reach cjpm/sccache fingerprints');
   assert.equal(info.stdlibMtime, sourceEpoch * 1000);
   assert.ok(info.args.includes('--incremental'), 'cjpm must receive --incremental');
+
+  // Behavioral fail-closed proof: when source state cannot be hashed (non-git checkout),
+  // build-compiler wipes the cached target and drops --incremental instead of reusing stale outputs,
+  // while leaving read-only manifests untouched on non-split builds.
+  const noGitSrc = path.join(dir, 'src-nogit'), noGitOut = path.join(dir, 'out-nogit');
+  const noGitTarget = path.join(dir, 'target-nogit'), noGitLog = path.join(dir, 'nogit.json');
+  fs.cpSync(src, noGitSrc, { recursive: true, filter: (p) => path.basename(p) !== '.git' });
+  fs.chmodSync(path.join(noGitSrc, 'cjpm.toml'), 0o444);
+  fs.chmodSync(path.join(noGitSrc, 'packages/cjc/cjpm.toml'), 0o444);
+  t.after(() => {
+    for (const rel of ['cjpm.toml', 'packages/cjc/cjpm.toml']) {
+      try { fs.chmodSync(path.join(noGitSrc, rel), 0o644); } catch {}
+    }
+  });
+  put(path.join(noGitTarget, 'release/bin/cjc'), 'stale-cjc');
+  const noGitPreload = path.join(dir, 'preload-nogit.mjs');
+  put(noGitPreload, `import fs from 'node:fs';
+import cp from 'node:child_process';
+cp.spawnSync = (cmd, args) => {
+  if (cmd === 'git') return {status: 0, stdout: '0123456789abcdef0123456789abcdef01234567\\n'};
+  if (cmd === process.execPath && args[0].endsWith('build_shim.mjs')) return {status: 0};
+  if (cmd.endsWith('/tools/bin/cjpm')) {
+    fs.writeFileSync(${JSON.stringify(noGitLog)}, JSON.stringify({
+      args,
+      staleTargetExists: fs.existsSync(${JSON.stringify(path.join(noGitTarget, 'release/bin/cjc'))}),
+    }));
+    fs.mkdirSync(${JSON.stringify(path.join(noGitTarget, 'release/bin'))}, {recursive: true});
+    fs.writeFileSync(${JSON.stringify(path.join(noGitTarget, 'release/bin/cjc'))}, 'clean-cjc');
+    return {status: 0};
+  }
+  if (cmd.endsWith('/flatc')) return {status: 0};
+  throw Error('unexpected command: ' + cmd + ' ' + JSON.stringify(args));
+};`);
+  const fallback = spawnSync(process.execPath, [
+    '--import', noGitPreload,
+    path.join(repo, 'build/build-compiler.mjs'),
+    '--stage', 'stage3', '--platform', 'linux-x64',
+    '--source', noGitSrc, '--sdk', parent, '--std', std, '--native', nat, '--host-sdk', host,
+    '--target-dir', noGitTarget, '--incremental', '--version', '0.0.2', '--out', noGitOut,
+  ], { cwd: dir, encoding: 'utf8' });
+  assert.equal(fallback.status, 0, fallback.stderr);
+  const fbInfo = JSON.parse(fs.readFileSync(noGitLog, 'utf8'));
+  assert.equal(fbInfo.staleTargetExists, false, 'stale target must be wiped when source stamping fails');
+  assert.equal(fbInfo.args.includes('--incremental'), false, '--incremental must be dropped when source stamping fails');
 });
 
 test('the Windows link override uses the fixed .native-link response path', async t => {
@@ -371,6 +416,7 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   }
   put(path.join(mingw, 'x86_64-w64-mingw32/bin/libc++.dll'), 'cxx');
   put(path.join(mingw, 'x86_64-w64-mingw32/bin/libunwind.dll'), 'unwind');
+  assert.equal(spawnSync('git', ['init', '-q', src]).status, 0);
   put(path.join(mingw, 'bin/llvm-readobj'), 'readobj');
 
   put(preload, `import fs from 'node:fs';

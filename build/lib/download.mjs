@@ -26,8 +26,14 @@ function retryAfterDelay(header) {
 export async function downloadFile(
   url,
   dest,
-  { size, sha256, fetchImpl = fetch, sleepImpl = delay, maxAttempts = 6 } = {},
+  { size, sha256, requireIntegrity = false, fetchImpl = fetch, sleepImpl = delay, maxAttempts = 6 } = {},
 ) {
+  if (size != null && (!Number.isSafeInteger(size) || size <= 0))
+    throw Error('invalid download size for ' + url);
+  if (sha256 != null && !/^[0-9a-f]{64}$/.test(String(sha256)))
+    throw Error('invalid download sha256 for ' + url);
+  if (requireIntegrity && !sha256)
+    throw Error('missing required sha256 for ' + url);
   const valid = async (file) =>
     (size == null || (await fs.stat(file)).size === size) &&
     (!sha256 || (await sha256File(file)) === sha256);
