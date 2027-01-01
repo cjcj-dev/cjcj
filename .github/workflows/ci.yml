@@ -221,7 +221,7 @@ jobs:
         node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --sdk ../bootstrap-stdlib --runtime ../stage1-runtime --out ../bootstrap-stdlib-rebuild
         rm -rf ../stage1-runtime
         node build/build-compiler.mjs --stage stage2 --sdk ../bootstrap-stdlib --std ../bootstrap-stdlib-rebuild --native ../base/native --host-sdk ../base/host --out ../current
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../current --sources ../src --out ../selfhost-runtime --install-into-sdk ../current
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../current --host-sdk ../base/host --sources ../src --out ../selfhost-runtime --install-into-sdk ../current
         rm -rf ../selfhost-runtime ../selfhost-runtime.work
         node build/test-sdk.mjs --sdk ../current --mode smoke
         node build/ci.mjs smoke --sdk ../current --label current --checks runtime-abi

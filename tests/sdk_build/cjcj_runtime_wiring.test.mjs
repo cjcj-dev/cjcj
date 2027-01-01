@@ -219,19 +219,19 @@ test('workflows use the published seed for bootstrap and pure-Cangjie runtime af
   assert.match(prepare, /Stage the published cjcj seed runtime/);
   assert.doesNotMatch(prepare, /Build the runtime\n/);
   assert.match(prepare, /--repos std,cjcjRuntime,pcre2 --parallel/);
-  assert.match(prepare, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
+  assert.match(prepare, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --host-sdk \.\.\/base\/host --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
   assert.match(prepare, /build\/ci\.mjs smoke --sdk \.\.\/stage2 --label stage2 --checks hello,macro,runtime-abi/);
 
   // Stage-2 release.yml fetches cjcjRuntime, rebuilds selfhost runtime into ../stage2, and runs runtime-abi smoke
   assert.match(release, /--repos std,cjcjRuntime,pcre2 --parallel/);
-  assert.match(release, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
+  assert.match(release, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/stage2 --host-sdk \.\.\/base\/host --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/stage2/);
   assert.match(release, /build\/ci\.mjs smoke --sdk \.\.\/stage2 --label stage2 --checks hello,macro,runtime-abi/);
 
   assert.match(hostSdk, /Rebuild pure-Cangjie runtime for the host SDK/);
 
   // ci.yml full bootstrap fetches cjcjRuntime and rebuilds selfhost runtime into ../current
   assert.match(ci, /--repos std,cjcjRuntime,pcre2/);
-  assert.match(ci, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/current --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/current/);
+  assert.match(ci, /build\/build-runtime\.mjs --platform "\$PLATFORM" --sdk \.\.\/current --host-sdk \.\.\/base\/host --sources \.\.\/src --out \.\.\/selfhost-runtime --install-into-sdk \.\.\/current/);
 
   // Zero legacy selfhost compiler variables and no legacy build.py runtime path.
   for (const [name, text] of [['prepare.yml', prepare], ['release.yml', release], ['release-host-sdk.yml', hostSdk], ['ci.yml', ci]]) {

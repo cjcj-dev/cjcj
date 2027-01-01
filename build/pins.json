@@ -11,7 +11,7 @@
     },
     "cjcjRuntime": {
       "url": "https://github.com/cjcj-dev/cjcj-runtime.git",
-      "sha": "56b3d113bd956d3454b250026f6f85193adaa75f"
+      "sha": "80ccc278b67dd52f6498bf250d6dedbbe3896dc3"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
@@ -51,37 +51,37 @@
     }
   },
   "hostSdk": {
-    "version": "0.0.3",
+    "version": "0.0.10",
     "platforms": {
       "linux-x64": {
-        "archive": "cjcj-0.0.3-linux-x64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-linux-x64.tar.gz",
-        "size": 382205129,
-        "sha256": "870b83dbb45a7bdb0f73bfd9201fabfc1d3fcd8f94b6108ad1219908068830f4"
+        "archive": "cjcj-0.0.10-linux-x64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.10/cjcj-0.0.10-linux-x64.tar.gz",
+        "size": 465229603,
+        "sha256": "14a16395b7e1d683815db0f5d30ada488b44be3545d39db41193a483ac9b705b"
       },
       "linux-aarch64": {
-        "archive": "cjcj-0.0.3-linux-aarch64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-linux-aarch64.tar.gz",
-        "size": 289149402,
-        "sha256": "59c7ce2b36bc34cd1c704570039a2840d26e47b468edfacd5a90c58441c40334"
+        "archive": "cjcj-0.0.10-linux-aarch64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.10/cjcj-0.0.10-linux-aarch64.tar.gz",
+        "size": 350784142,
+        "sha256": "0a70121471fc57e68f084a402bb2674690a9390561c3eac7302dfd45d6020b08"
       },
       "darwin-arm64": {
-        "archive": "cjcj-0.0.3-darwin-arm64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-darwin-arm64.tar.gz",
-        "size": 220525843,
-        "sha256": "52fee4a988d26efcd9d863ebf461c544ac1838d21a063e72c40b8bb63b3021a3"
+        "archive": "cjcj-0.0.10-darwin-arm64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.10/cjcj-0.0.10-darwin-arm64.tar.gz",
+        "size": 279581906,
+        "sha256": "3b8d5ceb9e4156a0bdf259f6bc41b212592e950a8020a3b3433456bf02e26ef1"
       },
       "darwin-x64": {
-        "archive": "cjcj-0.0.3-darwin-x64.tar.gz",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-darwin-x64.tar.gz",
-        "size": 234274125,
-        "sha256": "762d657003e011d6c8fc75348cc323981da73e8740eff11f68cbcb502fe0d4f4"
+        "archive": "cjcj-0.0.10-darwin-x64.tar.gz",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.10/cjcj-0.0.10-darwin-x64.tar.gz",
+        "size": 296744087,
+        "sha256": "5a73caf81baea42f6c9d9838bfe08a77be058497af652ef62c7bec4bd4391000"
       },
       "windows-x64": {
-        "archive": "cjcj-0.0.3-windows-x64.zip",
-        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.3/cjcj-0.0.3-windows-x64.zip",
-        "size": 425395856,
-        "sha256": "382413ab0d22c8d2262daf42212f4990c857005b5bca6ea2ac49c38465677faf"
+        "archive": "cjcj-0.0.10-windows-x64.zip",
+        "url": "https://github.com/cjcj-dev/cjcj/releases/download/v0.0.10/cjcj-0.0.10-windows-x64.zip",
+        "size": 580267342,
+        "sha256": "cdee68ad3b08d2d69ff101c27335cab40be4a73fab4d7e4881a22cbc4331fd06"
       }
     }
   },

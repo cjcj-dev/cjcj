@@ -347,7 +347,7 @@ jobs:
     - name: Rebuild pure-Cangjie selfhost runtime for stage 2
       if: steps.stage2_cache.outputs.cache-hit != 'true'
       run: |-
-        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --sources ../src --out ../selfhost-runtime --install-into-sdk ../stage2
+        node build/build-runtime.mjs --platform "$PLATFORM" --sdk ../stage2 --host-sdk ../base/host --sources ../src --out ../selfhost-runtime --install-into-sdk ../stage2
         rm -rf ../selfhost-runtime ../selfhost-runtime.work
     - name: Smoke test stage 2
       run: node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro,runtime-abi
