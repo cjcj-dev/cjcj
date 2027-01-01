@@ -368,12 +368,14 @@ private class ImportPackageWalker {
     private func UpdateMangleNameAndCollectDep(decl: Decl): Unit {
         ReplaceTypeWithTyInMangleName(decl)
         if (!map.contains(decl.rawMangleName)) { map[decl.rawMangleName] = decl }
-        if (let Some(funcDecl) <- (decl as FuncDecl)) {
-            if (funcDecl.funcBody.isSome() && funcDecl.funcBody.getOrThrow().body.isSome()) {
-                CollectSrcImportedDep(decl, funcDecl.funcBody.getOrThrow().body.getOrThrow())
-            }
-        } else if (let Some(varDecl) <- (decl as VarDecl)) {
-            if (let Some(initializer) <- varDecl.initializer) { CollectSrcImportedDep(decl, initializer) }
+        match (decl) {
+            case fn: FuncDecl =>
+                if (let Some(body) <- fn.funcBody && let Some(block) <- body.body) {
+                    CollectSrcImportedDep(decl, block)
+                }
+            case variable: VarDecl =>
+                if (let Some(initializer) <- variable.initializer) { CollectSrcImportedDep(decl, initializer) }
+            case _ => ()
         }
         for (member in GetMembers(decl)) {
             if (member.rawMangleName.isEmpty()) { continue }
@@ -462,28 +464,25 @@ private func GetCgManglesForDelete(cachedInfo: CompilationCache,
     return deletedMangleNames
 }
 
+private func SameCompileArgs(current: Array<String>, cached: ArrayList<String>): Bool {
+    if (current.size != cached.size) { return false }
+    for ((index, arg) in current.enumerate()) {
+        if (arg != cached[index]) { return false }
+    }
+    return true
+}
+
 public func IncrementalScopeAnalysis(args: IncrementalScopeAnalysisArgs): IncreResult {
     let cachePath = args.op.GenerateCachedPathName(args.srcPackage.fullPackageName, CACHED_AST_EXTENSION)
     let loadingResult = LoadCacheInfo(cachePath, args.rawMangleName2DeclMap)
     let cjoPath = args.op.GenerateCachedPathName(args.srcPackage.fullPackageName, SERIALIZED_FILE_EXTENSION)
-    if (loadingResult.isNone() || !FileUtil.FileExist(cjoPath)) {
+    let previousCache = if (let Some(cache) <- loadingResult && FileUtil.FileExist(cjoPath)) {
+        cache
+    } else {
         return TerminateAnalysisAndRollback(CompilationCache(), args,
             "load cached info failed, roll back to full compilation")
     }
-    let previousCache = loadingResult.getOrThrow()
-    let serializedArgs = args.op.ToSerialized()
-    var compilationArgsChange = serializedArgs.size != previousCache.compileArgs.size
-    if (!compilationArgsChange) {
-        var idx: Int64 = 0
-        while (idx < serializedArgs.size) {
-            if (serializedArgs[idx] != previousCache.compileArgs[idx]) {
-                compilationArgsChange = true
-                break
-            }
-            idx++
-        }
-    }
-    if (compilationArgsChange) {
+    if (!SameCompileArgs(args.op.ToSerialized(), previousCache.compileArgs)) {
         return TerminateAnalysisAndRollback(previousCache, args,
             "compile args changed, roll back to full compilation")
     }

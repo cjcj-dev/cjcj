@@ -9,6 +9,29 @@ import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset, FlatBufferString,
 // every one of the schema's 65 fields.
 @Test
 class CachedASTFormatBindingsTest {
+    @TestCase
+    func loaderPreservesArgumentOrderAndSeparatesDependencyMaps(): Unit {
+        let writer = HashedASTWriter()
+        try {
+            let args = ["first", "second", "first"]
+            writer.SetCompileArgs(ArrayList<String>(args))
+            let wrappers = VirtualWrapperDepMap()
+            wrappers["shared"] = "wrapper"
+            writer.SetVirtualFuncDep(wrappers)
+            let initializers = VarInitDepMap()
+            initializers["shared"] = "initializer"
+            writer.SetVarInitDep(initializers)
+
+            let loader = HashedASTLoader(writer.AST2FB("test"))
+            let cache = loader.TryDeserializeData(RawMangled2DeclMap()).getOrThrow()
+            @Expect(cache.compileArgs.toArray() == args)
+            @Expect(cache.virtualFuncDep["shared"], "wrapper")
+            @Expect(cache.varInitDepMap["shared"], "initializer")
+        } finally {
+            writer.close()
+        }
+    }
+
     private func AddedUsages(names: Array<String>): Array<UInt8> {
         let info = SemanticInfo()
         for (name in names) { info.compilerAddedUsages[name] = HashSet<String>(["y", "x"]) }
