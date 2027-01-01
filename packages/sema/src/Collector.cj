@@ -46,9 +46,8 @@ public class Collector {
         let collector = this
         let walkerBox = Box<Option<Walker>>(None)
         // Only the language server needs to revisit original macro calls.
-        var visitPost: Option<(Node) -> VisitAction> = None
-        if (enableMacroInLsp) {
-            visitPost = Some({ node: Node =>
+        let visitPost: Option<(Node) -> VisitAction> = if (enableMacroInLsp) {
+            Some({ node: Node =>
                 if (let Some(file) <- (node as File)) {
                     if (let Some(currentWalker) <- walkerBox.value) {
                         for (macroCall in file.originalMacroCallNodes) {
@@ -62,6 +61,8 @@ public class Collector {
                 }
                 VisitAction.KEEP_DECISION
             })
+        } else {
+            None
         }
         let walker = Walker(node, visitPre: { node: Node =>
             if (node.IsExpr()) {
@@ -212,8 +213,8 @@ public class Collector {
                 if (macroDecl.desugarDecl.isNone()) {
                     return VisitAction.SKIP_CHILDREN
                 }
-            } else if (node is VarWithPatternDecl || node is PropDecl) {
-                let annotatedDecl = (node as Decl).getOrThrow()
+            } else if ((let Some(annotatedDecl) <- (node as Decl)) &&
+                (annotatedDecl is VarWithPatternDecl || annotatedDecl is PropDecl)) {
                 let currentWalker = walkerBox.value.getOrThrow()
                 if (let Some(annotations) <- annotatedDecl.GetAnnotationsOrNone()) {
                     for (annotation in annotations) {
@@ -430,10 +431,8 @@ public class Collector {
     private func AssignFileScopes(ctx: ASTContext, file: File): Unit {
         file.scopeName = TOPLEVEL_SCOPE_NAME
         file.scopeLevel = 0u32
-        var idx: Int64 = 0
-        while (idx < file.decls.size) {
-            AssignNode(ctx, file.decls[idx])
-            idx++
+        for (decl in file.decls) {
+            AssignNode(ctx, decl)
         }
         if (enableMacroInLsp) {
             scopeManager.InitializeScope(ctx)
@@ -968,8 +967,7 @@ public class Collector {
                 AssignNode(ctx, finallyLambda)
             }
         }
-        var catchIdx: Int64 = 0
-        while (catchIdx < te.catchBlocks.size) {
+        for (catchIdx in 0..te.catchBlocks.size) {
             let catchBlock = te.catchBlocks[catchIdx]
             SetScopeGate(ctx, catchBlock)
             scopeManager.InitializeScope(ctx)
@@ -980,7 +978,6 @@ public class Collector {
                 AssignNode(ctx, child)
             }
             scopeManager.FinalizeScope(ctx)
-            catchIdx++
         }
         for (handler in te.handlers) {
             if (let Some(block) <- handler.block) {

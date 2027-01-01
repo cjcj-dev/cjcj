@@ -156,14 +156,7 @@ extend TypeChecker {
             let primitiveTy = TypeManager.GetPrimitiveTy(typeKind)
             for (target in impl.ExtendFieldLookup(ctx, ma.curFile.getOrThrow(), Some(primitiveTy), ma.field.Val())) {
                 if (!target.TestAttr(Attribute.STATIC)) {
-                    var found = false
-                    for (candidate in candidates) {
-                        if (candidate == target) {
-                            found = true
-                            break
-                        }
-                    }
-                    if (!found) {
+                    if (!candidates.contains(target)) {
                         candidates.add(target)
                     }
                     targetTys.add(primitiveTy)
@@ -206,8 +199,9 @@ extend TypeChecker {
     private func GetObjMemberAccessTarget(ctx: ASTContext, ma: MemberAccess, baseExprTy: Ty): Option<Decl> {
         let baseRef = GetThisOrSuper(ma.baseExpr)
         let outerDecl = typeCheckExprGetCurInheritableDecl(ctx, ma.scopeName, currentFuncBody)
-        let searchExtend = baseRef.isNone() || !baseRef.getOrThrow().isThis || outerDecl.isNone() ||
-            outerDecl.getOrThrow().astKind == ASTKind.EXTEND_DECL
+        let isThisAccess = baseRef.map({ base => base.isThis }) ?? false
+        let searchExtend = !isThisAccess ||
+            (outerDecl.map({ decl => decl.astKind == ASTKind.EXTEND_DECL }) ?? true)
         let file = ma.curFile.getOrThrow()
         if (let Some(classTy) <- (baseExprTy as ClassTy)) {
             let info = LookupInfo(baseTy: Some(classTy), file: Some(file), lookupInherit: true,
@@ -277,14 +271,7 @@ extend TypeChecker {
                     genericsTy.upperBounds.add(upperBound)
                 }
                 for (sumTy in constraint.sum.values) {
-                    var found = false
-                    for (upperBound in genericsTy.upperBounds) {
-                        if (upperBound == sumTy) {
-                            found = true
-                            break
-                        }
-                    }
-                    if (!found) {
+                    if (!genericsTy.upperBounds.contains(sumTy)) {
                         genericsTy.upperBounds.add(sumTy)
                     }
                 }
@@ -530,14 +517,7 @@ extend TypeChecker {
             let candidates = ArrayList<Decl>()
             for ((_, targets) in allTargets) {
                 for (target in targets) {
-                    var found = false
-                    for (candidate in candidates) {
-                        if (candidate == target) {
-                            found = true
-                            break
-                        }
-                    }
-                    if (!found) {
+                    if (!candidates.contains(target)) {
                         candidates.add(target)
                     }
                 }
@@ -652,10 +632,7 @@ extend TypeChecker {
     }
 
     private func InferInstanceAccess(ctx: ASTContext, ma: MemberAccess): Unit {
-        if (let None <- ma.baseExpr) {
-            return
-        }
-        let baseExpr = ma.baseExpr.getOrThrow()
+        let baseExpr = ma.baseExpr ?? return ()
         if (Ty.IsInitialTy(baseExpr.GetTy())) {
             return
         }
@@ -668,10 +645,7 @@ extend TypeChecker {
     }
 
     private func GetBaseDeclInMemberAccess(ctx: ASTContext, ma: MemberAccess): Option<Decl> {
-        if (let None <- ma.baseExpr) {
-            return None
-        }
-        let baseExpr = ma.baseExpr.getOrThrow()
+        let baseExpr = ma.baseExpr ?? return None
         let _ = SynthesizeWithNegCache(ctx, SynPos.EXPR_ARG, baseExpr)
         return GetRealTarget(baseExpr, baseExpr.GetTarget())
     }
@@ -714,8 +688,8 @@ extend TypeChecker {
         }
         TryInitializeBaseSum(ctx, ma)
         let isPrimitiveTypeAlias = if (let Some(baseTarget) <- targetOfBase) {
-            baseTarget.astKind == ASTKind.TYPE_ALIAS_DECL && baseExpr.GetTy().isSome() &&
-                baseExpr.GetTy().getOrThrow().IsPrimitive()
+            baseTarget.astKind == ASTKind.TYPE_ALIAS_DECL &&
+                (baseExpr.GetTy().map({ ty => ty.IsPrimitive() }) ?? false)
         } else {
             false
         }

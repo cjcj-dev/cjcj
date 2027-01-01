@@ -123,14 +123,8 @@ private func ChkOpOverloadForConstPattern(_: TypeManager, ctx: ASTContext, targe
     pattern: ConstPattern, exprChecker!: Option<ConstPatternExprChecker> = None,
     desugarCallExpr!: Option<(CallExpr) -> Unit> = None): Bool {
     let _ = desugarCallExpr
-    if (let None <- pattern.literal) {
-        return InvalidPatternTy(pattern)
-    }
-    let literal = pattern.literal.getOrThrow()
-    let clonedLiteral = ASTCloner.Clone(literal) as Expr
-    if (let None <- clonedLiteral) {
-        return InvalidPatternTy(pattern)
-    }
+    let literal = pattern.literal ?? return InvalidPatternTy(pattern)
+    let clonedLiteral = (ASTCloner.Clone(literal) as Expr) ?? return InvalidPatternTy(pattern)
 
     let baseExpr = RefExpr()
     CopyNodeWithFileID(baseExpr, pattern)
@@ -146,7 +140,7 @@ private func ChkOpOverloadForConstPattern(_: TypeManager, ctx: ASTContext, targe
     callBase.field = SrcIdentifier("==")
     ctx.RemoveTypeCheckCache(callBase)
     callBase.scopeName = pattern.scopeName
-    let arg = CreateFuncArg(clonedLiteral.getOrThrow())
+    let arg = CreateFuncArg(clonedLiteral)
     arg.scopeName = pattern.scopeName
     let args = ArrayList<FuncArg>()
     args.add(arg)
@@ -168,12 +162,10 @@ private func IsTupleSubtypeBoxed(typeManager: TypeManager, leaf: TupleTy, root: 
     if (leaf.typeArgs.size != root.typeArgs.size) {
         return false
     }
-    var idx: Int64 = 0
-    while (idx < leaf.typeArgs.size) {
+    for (idx in 0..leaf.typeArgs.size) {
         if (!IsSubtypeBoxed(typeManager, leaf.typeArgs[idx], root.typeArgs[idx])) {
             return false
         }
-        idx++
     }
     return true
 }
@@ -182,12 +174,10 @@ private func IsFuncSubTypeBoxed(typeManager: TypeManager, leaf: FuncTy, root: Fu
     if (leaf.paramTys.size != root.paramTys.size) {
         return false
     }
-    var idx: Int64 = 0
-    while (idx < leaf.paramTys.size) {
+    for (idx in 0..leaf.paramTys.size) {
         if (!IsSubtypeBoxed(typeManager, root.paramTys[idx], leaf.paramTys[idx])) {
             return false
         }
-        idx++
     }
     return leaf.isC == root.isC && leaf.hasVariableLenArg == root.hasVariableLenArg &&
         IsSubtypeBoxed(typeManager, leaf.retTy, root.retTy)
@@ -441,10 +431,7 @@ private func ResolveEnumPatternMemberAccess(typeManager: TypeManager, ctx: ASTCo
     if ((let Some(_) <- member.target) || member.HasNonEmptyTargets()) {
         return
     }
-    if (let None <- member.baseExpr) {
-        return
-    }
-    let base = member.baseExpr.getOrThrow()
+    let base = member.baseExpr ?? return ()
     if (let Some(baseDecl) <- ResolveEnumPatternMemberBase(typeManager, ctx, base)) {
         let info = LookupInfo(lookupExtend: false, file: member.curFile)
         let candidates = ArrayList<Decl>()
@@ -543,39 +530,18 @@ private func FindEnumPatternTargets(typeManager: TypeManager, ctx: ASTContext,
 
 private func FillEnumPatternMemberAccessTypeArgumentsTy(typeManager: TypeManager, targetTy: EnumTy,
     member: MemberAccess): Unit {
-    if (let None <- member.baseExpr) {
-        return
-    }
-    let base = member.baseExpr.getOrThrow()
-    if (let None <- member.GetTarget()) {
-        return
-    }
-    let targetDecl = member.GetTarget().getOrThrow()
-    if (let None <- targetDecl.outerDecl) {
-        return
-    }
-    if (let None <- (targetDecl.outerDecl.getOrThrow() as EnumDecl)) {
-        return
-    }
-    let enumDecl = (targetDecl.outerDecl.getOrThrow() as EnumDecl).getOrThrow()
-    if (let None <- enumDecl.generic) {
-        return
-    }
+    let base = member.baseExpr ?? return ()
+    let targetDecl = member.GetTarget() ?? return ()
+    let enumDecl = targetDecl.outerDecl.flatMap({ outer => outer as EnumDecl }) ?? return ()
+    let generic = enumDecl.generic ?? return ()
 
     let typeMapping = MultiTypeSubst()
-    if (let Some(refBase) <- (base as NameReferenceExpr)) {
-        if (!refBase.HasNonEmptyInstantiationTypes()) {
-            typeManager.GenerateGenericMapping(typeMapping, targetTy)
-            let generic = enumDecl.generic.getOrThrow()
-            for (typeParam in generic.typeParameters) {
-                if (let Some(paramTy) <- typeParam.GetTy()) {
-                    if (let Some(genericTy) <- (paramTy as GenericsTy)) {
-                        refBase.instTys.add(typeManager.GetBestInstantiatedTy(genericTy, typeMapping))
-                    }
-                }
-            }
-        } else if (let Some(baseTy) <- base.GetTy()) {
-            typeManager.GenerateGenericMapping(typeMapping, baseTy)
+    if ((let Some(refBase) <- (base as NameReferenceExpr)) && !refBase.HasNonEmptyInstantiationTypes()) {
+        typeManager.GenerateGenericMapping(typeMapping, targetTy)
+        for (typeParam in generic.typeParameters) {
+            let paramTy = typeParam.GetTy() ?? continue
+            let genericTy = (paramTy as GenericsTy) ?? continue
+            refBase.instTys.add(typeManager.GetBestInstantiatedTy(genericTy, typeMapping))
         }
     } else if (let Some(baseTy) <- base.GetTy()) {
         typeManager.GenerateGenericMapping(typeMapping, baseTy)
@@ -590,15 +556,9 @@ private func FillEnumPatternMemberAccessTypeArgumentsTy(typeManager: TypeManager
 }
 
 private func SetTyForEnumPatternConstructor(typeManager: TypeManager, targetTy: EnumTy, pattern: EnumPattern): Unit {
-    if (let None <- pattern.constructor) {
-        return
-    }
-    let constructor = pattern.constructor.getOrThrow()
+    let constructor = pattern.constructor ?? return ()
     if (let Some(member) <- (constructor as MemberAccess)) {
-        if (let None <- member.baseExpr) {
-            return
-        }
-        let base = member.baseExpr.getOrThrow()
+        let base = member.baseExpr ?? return ()
         if (let Some(_) <- ((base.GetTy() ?? TypeManager.GetInvalidTy()) as EnumTy)) {
             FillEnumPatternMemberAccessTypeArgumentsTy(typeManager, targetTy, member)
         }
@@ -617,11 +577,7 @@ public func FindEnumPatternTarget(typeManager: TypeManager, ctx: ASTContext,
     enumDecl: Option<EnumDecl>, pattern: EnumPattern,
     refInferer!: Option<(RefExpr) -> Unit> = None,
     diag!: Option<BasicDiagnosticEngine> = None): Bool {
-    if (let None <- pattern.constructor) {
-        pattern.SetTy(TypeManager.GetInvalidTy())
-        return false
-    }
-    let constructor = pattern.constructor.getOrThrow()
+    let constructor = pattern.constructor ?? return InvalidPatternTy(pattern)
     let candidates = FindEnumPatternTargets(typeManager, ctx, enumDecl, pattern, refInferer)
     // C++: TypeCheckPattern.cpp:526-530 TypeCheckerImpl::FindEnumPatternTarget.
     if (candidates.isEmpty()) {
@@ -638,29 +594,17 @@ public func FindEnumPatternTarget(typeManager: TypeManager, ctx: ASTContext,
             if (let Some(ty) <- candidate.GetTy()) {
                 constructor.SetTy(ty)
             }
-            if (!pattern.patterns.isEmpty()) {
-                if (let Some(fd) <- (candidate as FuncDecl)) {
-                    if (let Some(body) <- fd.funcBody) {
-                        if (!body.paramLists.isEmpty()) {
-                            var idx: Int64 = 0
-                            while (idx < pattern.patterns.size && idx < body.paramLists[0].params.size) {
-                                if (let Some(paramTy) <- body.paramLists[0].params[idx].GetTy()) {
-                                    if (let Some(paramDecl) <- Ty.GetDeclPtrOfTy(paramTy)) {
-                                        if (let Some(subEnumDecl) <- (paramDecl as EnumDecl)) {
-                                            if (let Some(subEnumPattern) <- (pattern.patterns[idx] as EnumPattern)) {
-                                                let _ = FindEnumPatternTarget(typeManager, ctx, subEnumDecl,
-                                                    subEnumPattern, refInferer: refInferer, diag: diag)
-                                            }
-                                        }
-                                    }
-                                }
-                                idx++
-                            }
-                        }
-                    }
+            if (!pattern.patterns.isEmpty() && (let Some(fd) <- (candidate as FuncDecl)) &&
+                (let Some(list) <- BodyParamList(fd))) {
+                for (idx in 0..min(pattern.patterns.size, list.params.size)) {
+                    let paramTy = list.params[idx].GetTy() ?? continue
+                    let decl = Ty.GetDeclPtrOfTy(paramTy) ?? continue
+                    let nestedEnum = (decl as EnumDecl) ?? continue
+                    let nestedPattern = (pattern.patterns[idx] as EnumPattern) ?? continue
+                    let _ = FindEnumPatternTarget(typeManager, ctx, nestedEnum, nestedPattern,
+                        refInferer: refInferer, diag: diag)
                 }
             }
-            let _ = typeManager
             return true
         }
     }
@@ -681,10 +625,7 @@ public func ChkConstPattern(typeManager: TypeManager, ctx: ASTContext, target: T
     exprChecker!: Option<ConstPatternExprChecker> = None,
     desugarCallExpr!: Option<(CallExpr) -> Unit> = None,
     diag!: Option<BasicDiagnosticEngine> = None): Bool {
-    if (let None <- pattern.literal) {
-        return InvalidPatternTy(pattern)
-    }
-    let literal = pattern.literal.getOrThrow()
+    let literal = pattern.literal ?? return InvalidPatternTy(pattern)
     if (let Some(lit) <- (literal as LitConstExpr)) {
         if (target.IsRune() && IsSingleRuneStringLiteral(literal)) {
             lit.SetTy(target)
@@ -707,10 +648,10 @@ public func ChkConstPattern(typeManager: TypeManager, ctx: ASTContext, target: T
             return InvalidPatternTy(pattern)
         }
     }
-    if (!Ty.IsTyCorrect(literal.GetTy())) {
+    let literalTy = literal.GetTy() ?? return InvalidPatternTy(pattern)
+    if (!Ty.IsTyCorrect(literalTy)) {
         return InvalidPatternTy(pattern)
     }
-    let literalTy = literal.GetTy().getOrThrow()
     if (!typeManager.IsTyEqual(literalTy, target)) {
         if (let Some(diagValue) <- diag) {
             DiagMismatchedTypes(diagValue, literal, target)
@@ -739,13 +680,8 @@ public func ChkTypePattern(typeManager: TypeManager, ctx: ASTContext, target: Ty
     desugarCallExpr!: Option<(CallExpr) -> Unit> = None,
     refInferer!: Option<(RefExpr) -> Unit> = None,
     diag!: Option<BasicDiagnosticEngine> = None): Bool {
-    if (let None <- pattern.pattern) {
-        return InvalidPatternTy(pattern)
-    }
-    if (let None <- pattern.typeNode) {
-        return InvalidPatternTy(pattern)
-    }
-    let typeNode = pattern.typeNode.getOrThrow()
+    let inner = pattern.pattern ?? return InvalidPatternTy(pattern)
+    let typeNode = pattern.typeNode ?? return InvalidPatternTy(pattern)
     SetTypeTy(typeManager, ctx, typeNode)
     let patternTy = typeNode.GetTy().getOrThrow()
     if (typeManager.IsSubtype(target, patternTy, implicitBoxed: true, allowOptionBox: false,
@@ -766,7 +702,7 @@ public func ChkTypePattern(typeManager: TypeManager, ctx: ASTContext, target: Ty
         pattern.needRuntimeTypeCheck = IsNeedRuntimeCheck(typeManager, target, patternTy)
         pattern.matchBeforeRuntime = false
     }
-    if (!ChkPattern(typeManager, ctx, patternTy, pattern.pattern.getOrThrow(), exprChecker: exprChecker,
+    if (!ChkPattern(typeManager, ctx, patternTy, inner, exprChecker: exprChecker,
         desugarCallExpr: desugarCallExpr, refInferer: refInferer, diag: diag)) {
         return InvalidPatternTy(pattern)
     }
@@ -821,13 +757,11 @@ public func IsFuncTyEnumPatternMatched(typeManager: TypeManager, ctx: ASTContext
         }
         return false
     }
-    var idx: Int64 = 0
-    while (idx < pattern.patterns.size) {
+    for (idx in 0..pattern.patterns.size) {
         if (!ChkPattern(typeManager, ctx, funcTy.paramTys[idx], pattern.patterns[idx],
             exprChecker: exprChecker, desugarCallExpr: desugarCallExpr, refInferer: refInferer, diag: diag)) {
             return false
         }
-        idx++
     }
     if (!typeManager.IsTyEqual(funcTy.retTy, target)) {
         if (let Some(diagValue) <- diag) {
@@ -1027,14 +961,12 @@ public func ChkTuplePattern(typeManager: TypeManager, ctx: ASTContext, target: T
             }
             return InvalidPatternTy(pattern)
         }
-        var idx: Int64 = 0
-        while (idx < pattern.patterns.size) {
+        for (idx in 0..pattern.patterns.size) {
             if (!ChkPattern(typeManager, ctx, tupleTy.typeArgs[idx], pattern.patterns[idx],
                 exprChecker: exprChecker, desugarCallExpr: desugarCallExpr,
                 refInferer: refInferer, diag: diag)) {
                 return InvalidPatternTy(pattern)
             }
-            idx++
         }
         pattern.SetTy(target)
         return true

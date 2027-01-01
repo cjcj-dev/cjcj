@@ -179,14 +179,10 @@ public func CheckExtendGenerics(
     diag: BasicDiagnosticEngine,
     extendDecl: ExtendDecl
 ): Bool {
-    if (let None <- extendDecl.generic) {
-        return true
-    }
-    if (let None <- extendDecl.extendedType) {
-        return true
-    }
-    let extendedType = extendDecl.extendedType.getOrThrow()
-    if (!Ty.IsTyCorrect(extendedType.GetTy()) || !extendedType.GetTy().getOrThrow().IsExtendable()) {
+    let generic = extendDecl.generic ?? return true
+    let extendedType = extendDecl.extendedType ?? return true
+    let extendedTy = extendedType.GetTy() ?? return true
+    if (!Ty.IsTyCorrect(extendedTy) || !extendedTy.IsExtendable()) {
         return true
     }
     let isMovedCommon = !extendDecl.TestAttr(Attribute.IMPORTED) && extendDecl.TestAttr(Attribute.FROM_COMMON_PART) &&
@@ -194,20 +190,12 @@ public func CheckExtendGenerics(
     if (isMovedCommon) {
         return true
     }
-    let used = extendedType.GetTy().getOrThrow().GetGenericTyArgs()
+    let used = extendedTy.GetGenericTyArgs()
     let unused = ArrayList<String>()
-    for (param in extendDecl.generic.getOrThrow().typeParameters) {
-        if (let Some(paramTy) <- param.GetTy()) {
-            var found = false
-            for (usedTy in used) {
-                if (SameTy(usedTy, paramTy)) {
-                    found = true
-                    break
-                }
-            }
-            if (!found) {
-                unused.add(param.identifier.Val())
-            }
+    for (param in generic.typeParameters) {
+        let paramTy = param.GetTy() ?? continue
+        if (!TypeCheckExtendHasSameTy(used, paramTy)) {
+            unused.add(param.identifier.Val())
         }
     }
     if (unused.isEmpty()) {
@@ -229,10 +217,8 @@ public func CheckExtendedTypeValidity(
     diag: BasicDiagnosticEngine,
     extendedType: Type
 ): Bool {
-    if (!Ty.IsTyCorrect(extendedType.GetTy())) {
-        return true
-    }
-    let ty = extendedType.GetTy().getOrThrow()
+    let ty = extendedType.GetTy() ?? return true
+    if (!Ty.IsTyCorrect(ty)) { return true }
     if (ty.IsExtendable() && !IsCoreExternType(ty)) {
         return true
     }
@@ -295,30 +281,18 @@ public func PreCheckExtend(
 
 public func TypeCheckExtendUpdateExtendMap(tm: TypeManager, extends: ArrayList<ExtendDecl>): Unit {
     for (extendDecl in extends) {
-        var hasExtendedType = false
-        if (let Some(_) <- extendDecl.extendedType) {
-            hasExtendedType = true
-        }
-        var hasSpecificImplementation = false
-        if (let Some(_) <- extendDecl.specificImplementation) {
-            hasSpecificImplementation = true
-        }
-        if (extendDecl.isInMacroCall || !hasExtendedType || hasSpecificImplementation) {
+        if (extendDecl.isInMacroCall || extendDecl.specificImplementation.isSome()) {
             continue
         }
-        let extendedType = extendDecl.extendedType.getOrThrow()
-        if (!Ty.IsTyCorrect(extendedType.GetTy())) {
-            continue
-        }
-        var extendTy = extendedType.GetTy().getOrThrow()
-        if (!extendTy.IsExtendable() || !TypeCheckExtendIsExtendedASTKind(extendedType)) {
+        let extendedType = extendDecl.extendedType ?? continue
+        var extendTy = extendedType.GetTy() ?? continue
+        if (!Ty.IsTyCorrect(extendTy) || !extendTy.IsExtendable() || !TypeCheckExtendIsExtendedASTKind(extendedType)) {
             continue
         }
         for (interfaceType in extendDecl.inheritedTypes) {
-            if (Ty.IsTyCorrect(interfaceType.GetTy()) && interfaceType.GetTy().getOrThrow().IsClassLike()) {
-                if (let Some(classLikeTy) <- (interfaceType.GetTy().getOrThrow() as ClassLikeTy)) {
-                    TypeCheckExtendAddUniqueTy(classLikeTy.directSubtypes, extendTy)
-                }
+            let ty = interfaceType.GetTy() ?? continue
+            if (Ty.IsTyCorrect(ty) && ty.IsClassLike() && (let Some(classLikeTy) <- (ty as ClassLikeTy))) {
+                TypeCheckExtendAddUniqueTy(classLikeTy.directSubtypes, extendTy)
             }
         }
         if (extendTy.IsBuiltin()) {
@@ -396,14 +370,9 @@ public func CheckExtendOrphanRule(
             return true
         }
     }
-    if (let None <- extendDecl.extendedType) {
-        return true
-    }
-    let extendedType = extendDecl.extendedType.getOrThrow()
-    if (!Ty.IsTyCorrect(extendedType.GetTy())) {
-        return true
-    }
-    let extendedTy = extendedType.GetTy().getOrThrow()
+    let extendedType = extendDecl.extendedType ?? return true
+    let extendedTy = extendedType.GetTy() ?? return true
+    if (!Ty.IsTyCorrect(extendedTy)) { return true }
     let extendedTypeTarget = Ty.GetInheritableDeclPtrOfTy(Some(extendedTy))
     let otherPackageExtendInterfaceTy = TySet()
     if (let Some(target) <- extendedTypeTarget) {
@@ -476,14 +445,8 @@ private func TypeCheckExtendCheckDefImplWithoutOutsideGeneric(
     inheritedDecl: Decl,
     extendDecl: ExtendDecl
 ): Bool {
-    if (let None <- (inheritedDecl as InterfaceDecl)) {
-        return true
-    }
-    let interfaceDecl = (inheritedDecl as InterfaceDecl).getOrThrow()
-    if (let None <- interfaceDecl.generic) {
-        return true
-    }
-    let generic = interfaceDecl.generic.getOrThrow()
+    let interfaceDecl = (inheritedDecl as InterfaceDecl) ?? return true
+    let generic = interfaceDecl.generic ?? return true
     if (generic.typeParameters.isEmpty()) {
         return true
     }
@@ -498,18 +461,11 @@ private func TypeCheckExtendCheckDefImplWithoutOutsideGeneric(
     }
     var valid = true
     for (member in interfaceDecl.GetMemberDecls()) {
-        if (!member.TestAttr(Attribute.DEFAULT) || !Ty.IsTyCorrect(member.GetTy())) {
-            continue
-        }
-        let usedGenericTypeParamTys = member.GetTy().getOrThrow().GetGenericTyArgs()
-        var usedOutsideGeneric = false
-        for (outerTy in outerGenericParamTys) {
-            if (TypeCheckExtendHasSameTy(usedGenericTypeParamTys, outerTy)) {
-                usedOutsideGeneric = true
-                break
-            }
-        }
-        if (!usedOutsideGeneric) {
+        if (!member.TestAttr(Attribute.DEFAULT)) { continue }
+        let memberTy = member.GetTy() ?? continue
+        if (!Ty.IsTyCorrect(memberTy)) { continue }
+        let used = memberTy.GetGenericTyArgs()
+        if (!outerGenericParamTys.any({ ty => TypeCheckExtendHasSameTy(used, ty) })) {
             let typeName = if (let Some(extendedTy) <- extendDecl.GetTy()) {
                 "extend " + extendedTy.String()
             } else {
@@ -556,8 +512,7 @@ public func TypeCheckExtendCheckDupDefImplByDiffTypArgs(
 }
 
 private func TypeCheckExtendMergeTypeSubstNoConflict(target: TypeSubst, source: TypeSubst): Bool {
-    var idx: Int64 = 0
-    while (idx < source.entries.size) {
+    for (idx in 0..source.entries.size) {
         let tyVar = source.entries.KeyAt(idx)
         let ty = source.entries.ValueAt(idx)
         if (let Some(existing) <- target.Get(tyVar.value)) {
@@ -567,7 +522,6 @@ private func TypeCheckExtendMergeTypeSubstNoConflict(target: TypeSubst, source: 
         } else {
             target.Put(tyVar.value, ty)
         }
-        idx++
     }
     return true
 }
@@ -583,10 +537,7 @@ private func TypeCheckExtendCheckSpecializationExtendDupInstantiation(
 ): Bool {
     var valid = true
     for (compareSuperInterface in compareExtend.inheritedTypes) {
-        if (let None <- compareSuperInterface.GetTy()) {
-            continue
-        }
-        let compareTy = compareSuperInterface.GetTy().getOrThrow()
+        let compareTy = compareSuperInterface.GetTy() ?? continue
         if (compareTy.HasGeneric() || compareTy.typeArgs.isEmpty()) {
             continue
         }
@@ -629,41 +580,26 @@ public func TypeCheckExtendCheckSpecializationExtend(
     extendDecl: ExtendDecl,
     otherExtendDecls: ArrayList<ExtendDecl>
 ): Bool {
-    if (let None <- extendedDecl.GetTy()) {
-        return true
-    }
-    let extendedDeclTy = extendedDecl.GetTy().getOrThrow()
+    let extendedDeclTy = extendedDecl.GetTy() ?? return true
     if (!extendedDeclTy.HasGeneric()) {
         return true
     }
-    if (let None <- extendDecl.extendedType) {
-        return true
-    }
-    let extendedType = extendDecl.extendedType.getOrThrow()
-    if (!Ty.IsTyCorrect(extendedType.GetTy())) {
-        return true
-    }
-    let orig2specMapping = GenerateTypeMapping(extendedDecl, extendedType.GetTy().getOrThrow().typeArgs)
+    let extendedType = extendDecl.extendedType ?? return true
+    let extendedTy = extendedType.GetTy() ?? return true
+    if (!Ty.IsTyCorrect(extendedTy)) { return true }
+    let orig2specMapping = GenerateTypeMapping(extendedDecl, extendedTy.typeArgs)
     var valid = TypeCheckExtendCheckSpecializationExtendDupInstantiation(
         diag, tm, extendedDeclTy, extendDecl, extendedDecl, orig2specMapping, true)
     for (otherExtend in otherExtendDecls) {
         if (SameDecl(otherExtend, extendDecl)) {
             continue
         }
-        if (let None <- otherExtend.GetTy()) {
-            continue
-        }
-        if (!otherExtend.GetTy().getOrThrow().HasGeneric()) {
-            continue
-        }
-        if (let None <- otherExtend.extendedType) {
-            continue
-        }
-        let otherExtendedType = otherExtend.extendedType.getOrThrow()
-        if (!Ty.IsTyCorrect(otherExtendedType.GetTy())) {
-            continue
-        }
-        let orig2genericMapping = GenerateTypeMapping(extendedDecl, otherExtendedType.GetTy().getOrThrow().typeArgs)
+        let otherTy = otherExtend.GetTy() ?? continue
+        if (!otherTy.HasGeneric()) { continue }
+        let otherExtendedType = otherExtend.extendedType ?? continue
+        let otherExtendedTy = otherExtendedType.GetTy() ?? continue
+        if (!Ty.IsTyCorrect(otherExtendedTy)) { continue }
+        let orig2genericMapping = GenerateTypeMapping(extendedDecl, otherExtendedTy.typeArgs)
         let instantMapping = TypeSubst()
         var needCheck = true
         for (typeArg in extendedDeclTy.typeArgs) {
@@ -838,19 +774,16 @@ private func TypeCheckExtendCheckInterfacesForTy(
     let interfaceTypes = ArrayList<ArrayList<Type>>()
     let promotion = Promotion(tm)
     for (extendDecl in extends) {
-        if (let None <- extendDecl.extendedType) {
-            continue
-        }
-        var typeMapping = MultiTypeSubst()
-        let extendedType = extendDecl.extendedType.getOrThrow()
-        if (Ty.IsTyCorrect(extendedType.GetTy())) {
-            typeMapping = promotion.GetPromoteTypeMapping(baseTy, extendedType.GetTy().getOrThrow())
+        let extendedType = extendDecl.extendedType ?? continue
+        let typeMapping = if ((let Some(ty) <- extendedType.GetTy()) && Ty.IsTyCorrect(ty)) {
+            promotion.GetPromoteTypeMapping(baseTy, ty)
+        } else {
+            MultiTypeSubst()
         }
         for (interfaceType in extendDecl.inheritedTypes) {
-            if (!Ty.IsTyCorrect(interfaceType.GetTy())) {
-                continue
-            }
-            let interfaceTy = tm.GetBestInstantiatedTy(interfaceType.GetTy().getOrThrow(), typeMapping)
+            let ty = interfaceType.GetTy() ?? continue
+            if (!Ty.IsTyCorrect(ty)) { continue }
+            let interfaceTy = tm.GetBestInstantiatedTy(ty, typeMapping)
             if (!interfaceTy.IsInterface()) {
                 continue
             }
@@ -872,27 +805,16 @@ private func TypeCheckExtendCheckInterfacesForTy(
 }
 
 public func SetExtendExternalAttr(ctx: ASTContext, extendDecl: ExtendDecl): Unit {
-    if (let None <- extendDecl.extendedType) {
-        return
-    }
-    let extendedType = extendDecl.extendedType.getOrThrow()
+    let extendedType = extendDecl.extendedType ?? return ()
     var extendedTypeTarget = Ty.GetDeclPtrOfTy(extendedType.GetTy())
     if (let None <- extendedTypeTarget) {
         extendedTypeTarget = GetRealTarget(extendedType.GetTarget())
     }
-    var hasExtendedTypeTarget = false
-    var importedExtendedTarget = false
-    if (let Some(target) <- extendedTypeTarget) {
-        hasExtendedTypeTarget = true
-        importedExtendedTarget = target.TestAttr(Attribute.IMPORTED)
-    }
-    if ((!hasExtendedTypeTarget || importedExtendedTarget) && extendDecl.inheritedTypes.isEmpty()) {
+    if (extendDecl.inheritedTypes.isEmpty() &&
+        (extendedTypeTarget.map({ target => target.TestAttr(Attribute.IMPORTED) }) ?? true)) {
         return
     }
-    var accessLevel = AccessLevel.PUBLIC
-    if (let Some(target) <- extendedTypeTarget) {
-        accessLevel = GetAccessLevel(target)
-    }
+    var accessLevel = extendedTypeTarget.map({ target => GetAccessLevel(target) }) ?? AccessLevel.PUBLIC
     if (let Some(generic) <- extendDecl.generic) {
         for (constraint in generic.genericConstraints) {
             for (upperBound in constraint.upperBounds) {
@@ -902,11 +824,8 @@ public func SetExtendExternalAttr(ctx: ASTContext, extendDecl: ExtendDecl): Unit
             }
         }
     }
-    var differentPackage = ctx.fullPackageName != "std.core"
-    if (let Some(target) <- extendedTypeTarget) {
-        differentPackage = TypeCheckExtendDeclPackageName(target) != ctx.fullPackageName
-    }
-    if (differentPackage) {
+    let targetPackage = extendedTypeTarget.map({ target => TypeCheckExtendDeclPackageName(target) }) ?? "std.core"
+    if (targetPackage != ctx.fullPackageName) {
         var interfaceAccessLevel = AccessLevel.PRIVATE
         for (interfaceType in extendDecl.inheritedTypes) {
             if (let Some(decl) <- interfaceType.GetTarget()) {
@@ -925,24 +844,18 @@ public func CheckImmutableInheritance(
     inheritedType: Type,
     decl: Decl
 ): Bool {
-    if (!Ty.IsTyCorrect(decl.GetTy()) || !decl.GetTy().getOrThrow().IsImmutableType()) {
+    let declTy = decl.GetTy() ?? return true
+    if (!Ty.IsTyCorrect(declTy) || !declTy.IsImmutableType()) {
         return true
     }
     // The declaration of the type looks through type aliases, its syntactic target does not.
-    let targetOpt = Ty.GetDeclPtrOfTy(inheritedType.GetTy())
-    if (let None <- targetOpt) {
-        return true
-    }
-    let target = targetOpt.getOrThrow()
+    let target = Ty.GetDeclPtrOfTy(inheritedType.GetTy()) ?? return true
     if (target.astKind != ASTKind.INTERFACE_DECL || target.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
         return true
     }
-    if (let None <- (target as InterfaceDecl)) {
-        return true
-    }
-    let interfaceDecl = (target as InterfaceDecl).getOrThrow()
+    let interfaceDecl = (target as InterfaceDecl) ?? return true
     for (member in interfaceDecl.GetMemberDecls()) {
-        if (let Some(fd) <- (member as FuncDecl) && !decl.GetTy().getOrThrow().IsEnum() &&
+        if (let Some(fd) <- (member as FuncDecl) && !declTy.IsEnum() &&
             IsIndexAssignmentOperator(fd)) {
             let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_interface_is_not_extendable,
                 decl, arguments: [interfaceDecl.identifier.Val()])
@@ -1009,11 +922,7 @@ public func CheckExtendDeclAfterBodies(
         return
     }
     extendDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
-    if (let None <- extendDecl.extendedType) {
-        onChecked(true)
-        return
-    }
-    let extendedType = extendDecl.extendedType.getOrThrow()
+    let extendedType = extendDecl.extendedType ?? return onChecked(true)
     let _ = synthesizeType(extendedType)
     let extendedDecl = extendedType.GetTarget()
     var valid = true
@@ -1041,9 +950,9 @@ public func CheckExtendDeclAfterBodies(
     for (member in extendDecl.members) {
         let _ = synthesizeMember(member)
         afterBodies({ =>
-            if (Ty.IsTyCorrect(extendDecl.GetTy()) && extendDecl.GetTy().getOrThrow().IsImmutableType()) {
+            if ((let Some(ty) <- extendDecl.GetTy()) && Ty.IsTyCorrect(ty) && ty.IsImmutableType()) {
                 if (let Some(funcDecl) <- (member as FuncDecl)) {
-                    if (!extendDecl.GetTy().getOrThrow().IsEnum() && IsIndexAssignmentOperator(funcDecl)) {
+                    if (!ty.IsEnum() && IsIndexAssignmentOperator(funcDecl)) {
                         DiagnoseRefactor(diag,
                             BasicDiagKindRefactor.sema_immutable_type_extend_assignment_index_operator,
                             funcDecl,
@@ -1106,19 +1015,9 @@ extend TypeCheckerImpl {
                     }
                 }, stable: true)
                 CheckExtendInterfaces(builtinTy, extends)
-                if (builtinTy.IsPointer()) {
-                    var extendDeclInCore: Option<ExtendDecl> = None
-                    for (extendDecl in extends) {
-                        if (extendDecl.fullPackageName == "std.core") {
-                            extendDeclInCore = Some(extendDecl)
-                            break
-                        }
-                    }
-                    for (extendDecl in extends) {
-                        if ((let None <- extendDeclInCore) || extendDecl == extendDeclInCore.getOrThrow()) {
-                            continue
-                        }
-                        CheckSpecializationExtend(extendDeclInCore.getOrThrow(), extendDecl, extends)
+                if (builtinTy.IsPointer() && (let Some(core) <- TypeCheckExtendFindCoreExtend(extends))) {
+                    for (extendDecl in extends where extendDecl != core) {
+                        CheckSpecializationExtend(core, extendDecl, extends)
                     }
                 }
             }
@@ -1174,13 +1073,11 @@ extend TypeCheckerImpl {
         let extendInterfaces = HashMap<Ty, ArrayList<Type>>()
         let promotion = Promotion(typeManager)
         for (extendDecl in extendDecls) {
-            if (let None <- extendDecl.extendedType) {
-                continue
-            }
-            var typeMapping = MultiTypeSubst()
-            let extendedType = extendDecl.extendedType.getOrThrow()
-            if (let Some(extendedTy) <- extendedType.GetTy()) {
-                typeMapping = promotion.GetPromoteTypeMapping(ty, extendedTy)
+            let extendedType = extendDecl.extendedType ?? continue
+            let typeMapping = if (let Some(extendedTy) <- extendedType.GetTy()) {
+                promotion.GetPromoteTypeMapping(ty, extendedTy)
+            } else {
+                MultiTypeSubst()
             }
             for (interfaceType in extendDecl.inheritedTypes) {
                 let instantiateTy = typeManager.GetBestInstantiatedTy(
@@ -1243,13 +1140,11 @@ extend TypeCheckerImpl {
             return
         }
         var hasSpecializedArg = false
-        var mapIdx: Int64 = 0
-        while (mapIdx < instantMapping.entries.size) {
+        for (mapIdx in 0..instantMapping.entries.size) {
             if (!(instantMapping.entries.ValueAt(mapIdx) is GenericsTy)) {
                 hasSpecializedArg = true
                 break
             }
-            mapIdx++
         }
         if (!hasSpecializedArg) {
             return
@@ -1316,10 +1211,7 @@ extend TypeCheckerImpl {
             if (refEq(otherExtendDecl, extendDecl)) {
                 continue
             }
-            if (let None <- otherExtendDecl.GetTy()) {
-                continue
-            }
-            let otherExtendDeclTy = otherExtendDecl.GetTy().getOrThrow()
+            let otherExtendDeclTy = otherExtendDecl.GetTy() ?? continue
             if (!otherExtendDeclTy.HasGeneric()) {
                 continue
             }
@@ -1330,8 +1222,7 @@ extend TypeCheckerImpl {
             for (typeArg in extendedDeclTy.typeArgs) {
                 let tyArgGen = (typeArg as GenericsTy).getOrThrow()
                 let mapping = GenerateTypeMappingByTy(orig2genericMapping.Get(tyArgGen), orig2specMapping.Get(tyArgGen))
-                var mapIdx: Int64 = 0
-                while (mapIdx < mapping.entries.size) {
+                for (mapIdx in 0..mapping.entries.size) {
                     let tyVarPtr = mapping.entries.KeyAt(mapIdx)
                     let mappedTy = mapping.entries.ValueAt(mapIdx)
                     let tyVar = tyVarPtr.value
@@ -1343,7 +1234,6 @@ extend TypeCheckerImpl {
                     } else {
                         instantMapping.Put(tyVar, mappedTy)
                     }
-                    mapIdx++
                 }
             }
             if (needCheck) {
@@ -1377,10 +1267,7 @@ private func IsIndexAssignmentOperator(funcDecl: FuncDecl): Bool {
     if (funcDecl.op != TokenKind.LSQUARE) {
         return false
     }
-    if (let None <- funcDecl.funcBody) {
-        return false
-    }
-    let body = funcDecl.funcBody.getOrThrow()
+    let body = funcDecl.funcBody ?? return false
     if (body.paramLists.isEmpty()) {
         return false
     }

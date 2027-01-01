@@ -94,7 +94,7 @@ func GetUpperBoundTargetsWithGivenKind(allTargets: ArrayList<(Ty, ArrayList<Decl
 func IsCloserToImpl(source: Decl, target: Decl): Bool {
     let updateAbstract = source.TestAttr(Attribute.ABSTRACT) && !target.TestAttr(Attribute.ABSTRACT)
     let updateNonInterface = !source.TestAttr(Attribute.ABSTRACT) && !target.TestAttr(Attribute.ABSTRACT) &&
-        target.outerDecl.isSome() && target.outerDecl.getOrThrow().astKind != ASTKind.INTERFACE_DECL
+        (target.outerDecl.map({ outerDecl => outerDecl.astKind != ASTKind.INTERFACE_DECL }) ?? false)
     return updateAbstract || updateNonInterface
 }
 
@@ -209,14 +209,7 @@ func MergeFuncTargetsInUpperBounds(typeManager: TypeManager, ma: MemberAccess): 
     let upperDecls = ArrayList<Decl>()
     if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
         for ((decl, _) in upperBoundEntries) {
-            var found = false
-            for (existing in upperDecls) {
-                if (existing == decl) {
-                    found = true
-                    break
-                }
-            }
-            if (!found) {
+            if (!upperDecls.contains(decl)) {
                 upperDecls.add(decl)
             }
         }
@@ -252,14 +245,7 @@ func MergeFuncTargetsInUpperBounds(typeManager: TypeManager, ma: MemberAccess): 
     }
     let targets = ArrayList<Decl>()
     for ((_, _, target) in methodSigs) {
-        var found = false
-        for (existing in targets) {
-            if (existing == target) {
-                found = true
-                break
-            }
-        }
-        if (!found) {
+        if (!targets.contains(target)) {
             targets.add(target)
         }
     }
@@ -271,14 +257,7 @@ func MergeFuncTargetsInSum(typeManager: TypeManager, ma: MemberAccess): ArrayLis
     let upperDecls = ArrayList<Decl>()
     if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
         for ((decl, _) in upperBoundEntries) {
-            var found = false
-            for (existing in upperDecls) {
-                if (existing == decl) {
-                    found = true
-                    break
-                }
-            }
-            if (!found) {
+            if (!upperDecls.contains(decl)) {
                 upperDecls.add(decl)
             }
         }
@@ -314,14 +293,7 @@ func MergeFuncTargetsInSum(typeManager: TypeManager, ma: MemberAccess): ArrayLis
     }
     let targets = ArrayList<Decl>()
     for ((_, target) in methodSigs) {
-        var found = false
-        for (existing in targets) {
-            if (existing == target) {
-                found = true
-                break
-            }
-        }
-        if (!found) {
+        if (!targets.contains(target)) {
             targets.add(target)
         }
     }

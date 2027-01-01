@@ -14,7 +14,8 @@ private func DiagCannotAssignToSubscript(diag: BasicDiagnosticEngine,
     se: SubscriptExpr, rightValue: Expr): Unit {
     let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cannot_assign_to_subscript, se)
     CJC_ASSERT(se.baseExpr.isSome() && Ty.IsTyCorrect(se.baseExpr.getOrThrow().GetTy()))
-    if (se.baseExpr.getOrThrow().GetTy().getOrThrow().IsExtendable()) {
+    let baseTy = se.baseExpr.getOrThrow().GetTy().getOrThrow()
+    if (baseTy.IsExtendable()) {
         let indexParams = StringBuilder()
         for (idx in 0..se.indexExprs.size) {
             CJC_ASSERT(Ty.IsTyCorrect(se.indexExprs[idx].GetTy()))
@@ -22,7 +23,7 @@ private func DiagCannotAssignToSubscript(diag: BasicDiagnosticEngine,
         }
         builder.AddNote("you may want to implement 'operator func[](${indexParams.toString()}" +
             "value!: ${rightValue.GetTy().getOrThrow().String()})' for type '" +
-            "${se.baseExpr.getOrThrow().GetTy().getOrThrow().String()}'")
+            "${baseTy.String()}'")
     }
     builder.Emit()
 }
@@ -107,11 +108,12 @@ func IsAssignable(e: Expr, isCompound: Bool,
                 return false
             }
         }
-        let isVArraySize = memberAccess.baseExpr.isSome() &&
-            Ty.IsTyCorrect(memberAccess.baseExpr.getOrThrow().GetTy()) &&
-            (memberAccess.baseExpr.getOrThrow().GetTy().getOrThrow() as VArrayTy).isSome() &&
-            memberAccess.desugarExpr.isSome() &&
-            memberAccess.desugarExpr.getOrThrow().astKind == ASTKind.LIT_CONST_EXPR
+        let isVArraySize = if ((let Some(arrayBase) <- memberAccess.baseExpr) &&
+            (let Some(arrayTy) <- arrayBase.GetTy()) && (let Some(sizeExpr) <- memberAccess.desugarExpr)) {
+            Ty.IsTyCorrect(arrayTy) && (arrayTy is VArrayTy) && sizeExpr.astKind == ASTKind.LIT_CONST_EXPR
+        } else {
+            false
+        }
         if (isVArraySize) {
             for (diagnostic4 in diags) {
                 diag.Diagnose(diagnostic4).Emit()
@@ -140,7 +142,7 @@ private func DiagnoseForSubscriptAssignExpr(typeManager: TypeManager, _: ASTCont
             hasError = true
         }
     }
-    if (!hasError || baseTarget.isNone() || baseTarget.getOrThrow().astKind == ASTKind.VAR_DECL) {
+    if (!hasError || (baseTarget.map({ target => target.astKind == ASTKind.VAR_DECL }) ?? true)) {
         var areChildrenValid = true
         for (indexExpr in se.indexExprs) {
             areChildrenValid = Ty.IsTyCorrect(synthesizer(SynPos.EXPR_ARG, indexExpr)) &&
@@ -295,9 +297,8 @@ func InferAssignExprCheckCaseOverloading(typeManager: TypeManager, ctx: ASTConte
     ae: AssignExpr, diags: ArrayList<Diagnostic>, synthesizer: (SynPos, Expr) -> Ty,
     diag: BasicDiagnosticEngine): Option<Ty> {
     try (ds = DiagSuppressor(diag)) {
-        if (ae.desugarExpr.isNone() && ae.leftValue.isSome() &&
-            (ae.leftValue.getOrThrow() as SubscriptExpr).isSome()) {
-            let se = (ae.leftValue.getOrThrow() as SubscriptExpr).getOrThrow()
+        if (ae.desugarExpr.isNone() &&
+            (let Some(se) <- ae.leftValue.flatMap({ leftValue => leftValue as SubscriptExpr }))) {
             DesugarSubscriptOverloadExpr(ctx, ae)
             if (Ty.IsTyCorrect(synthesizer(SynPos.UNUSED, ae.desugarExpr.getOrThrow()))) {
                 ds.ReportDiag()
@@ -313,7 +314,7 @@ func InferAssignExprCheckCaseOverloading(typeManager: TypeManager, ctx: ASTConte
                 return Some(ae.GetTy().getOrThrow())
             }
             RecoverToAssignExpr(ae)
-            if (se.baseExpr.isSome() && MaySubscriptAssignOnlyBeOverload(se.baseExpr.getOrThrow())) {
+            if ((let Some(baseExpr) <- se.baseExpr) && MaySubscriptAssignOnlyBeOverload(baseExpr)) {
                 let stashedDiags = ds.GetSuppressedDiag()
                 DiagnoseForSubscriptAssignExpr(typeManager, ctx, ae, stashedDiags, synthesizer, diag)
                 ds.ReportDiag()
@@ -376,7 +377,7 @@ extend TypeChecker {
 
     internal func SynAssignExpr(ctx: ASTContext, ae: AssignExpr): Ty {
         if (let Some(desugar) <- ae.desugarExpr) {
-            if (ae.leftValue.isSome() && ae.leftValue.getOrThrow().astKind == ASTKind.TUPLE_LIT) {
+            if ((let Some(leftValue) <- ae.leftValue) && leftValue.astKind == ASTKind.TUPLE_LIT) {
                 return SynMultipleAssignExpr(ctx, ae)
             }
             return desugar.GetTy().getOrThrow()

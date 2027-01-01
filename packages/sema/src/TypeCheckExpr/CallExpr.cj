@@ -29,50 +29,33 @@ private func GetUnqualifiedCallBaseName(ce: CallExpr): Option<String> {
 extend TypeChecker {
     // C++ src/Sema/TypeCheckUtil.h:92-102 RemoveDuplicateElements.
     internal func RemoveDuplicateElements(candidates: ArrayList<Option<FuncDecl>>): Unit {
-        let uniqueCandidates = ArrayList<FuncDecl>()
-        var hasNull = false
-        var idx: Int64 = 0
-        while (idx < candidates.size) {
+        let uniqueCandidates = ArrayList<Option<FuncDecl>>(candidates.size)
+        for (candidate in candidates) {
             var duplicate = false
-            if (let Some(candidate) <- candidates[idx]) {
-                for (uniqueCandidate in uniqueCandidates) {
-                    if (uniqueCandidate == candidate) {
-                        duplicate = true
-                        break
-                    }
+            for (uniqueCandidate in uniqueCandidates) {
+                duplicate = match ((uniqueCandidate, candidate)) {
+                    case (None, None) => true
+                    case (Some(left), Some(right)) => left == right
+                    case _ => false
                 }
-                if (!duplicate) {
-                    uniqueCandidates.add(candidate)
-                }
-            } else if (hasNull) {
-                duplicate = true
-            } else {
-                hasNull = true
+                if (duplicate) { break }
             }
-            if (duplicate) {
-                candidates.remove(at: idx)
-            } else {
-                idx++
-            }
+            if (!duplicate) { uniqueCandidates.add(candidate) }
         }
+        candidates.clear()
+        candidates.add(all: uniqueCandidates)
     }
 
     // C++ src/Sema/TypeCheckCall.cpp:582-594 RemoveNonAnnotationCandidates.
     private func RemoveNonAnnotationCandidates(candidates: ArrayList<Option<FuncDecl>>): Unit {
-        var idx: Int64 = 0
-        while (idx < candidates.size) {
-            let isCustomAnnotation = if (let Some(candidate) <- candidates[idx]) {
-                IsInstanceConstructor(candidate) && candidate.TestAttr(Attribute.IN_CLASSLIKE) &&
-                    candidate.outerDecl.isSome() && candidate.outerDecl.getOrThrow().TestAttr(Attribute.IS_ANNOTATION)
+        candidates.removeIf({ option =>
+            if ((let Some(candidate) <- option) && (let Some(outerDecl) <- candidate.outerDecl)) {
+                !(IsInstanceConstructor(candidate) && candidate.TestAttr(Attribute.IN_CLASSLIKE) &&
+                    outerDecl.TestAttr(Attribute.IS_ANNOTATION))
             } else {
-                false
+                true
             }
-            if (isCustomAnnotation) {
-                idx++
-            } else {
-                candidates.remove(at: idx)
-            }
-        }
+        })
     }
 
     // C++ src/Sema/TypeCheckCall.cpp:1913-1943 TypeCheckerImpl::FilterCandidatesWithReExport.
@@ -95,15 +78,11 @@ extend TypeChecker {
         }
         let reExportFuncTargets = ArrayList<FuncDecl>()
         let importedFuncTargets = ArrayList<FuncDecl>()
-        var idx: Int64 = 0
-        while (idx < first) {
+        for (idx in 0..first) {
             reExportFuncTargets.add(inCandidates[idx].getOrThrow())
-            idx++
         }
-        idx = first + 1
-        while (idx < inCandidates.size) {
+        for (idx in (first + 1)..inCandidates.size) {
             importedFuncTargets.add(inCandidates[idx].getOrThrow())
-            idx++
         }
         let filteredImported = FilterCandidates(impl.typeManager, impl.diag, Some(ctx), ce, importedFuncTargets,
             importManager: impl.importManager)
@@ -125,16 +104,16 @@ extend TypeChecker {
     private func GetCallBaseCandidates(ctx: ASTContext, ce: CallExpr, expr: Expr):
         (Bool, Option<Decl>, ArrayList<FuncDecl>) {
         var target = GetRealTarget(expr, expr.GetTarget()).getOrThrow()
-        if (target.TestAttr(Attribute.COMMON) && target.specificImplementation.isSome()) {
-            target = target.specificImplementation.getOrThrow()
+        if (target.TestAttr(Attribute.COMMON) && (let Some(specific) <- target.specificImplementation)) {
+            target = specific
         }
         if (NumericTypeAliasCallTy(impl.typeManager, ce).isSome() ||
             IsBuiltinTypeAlias(target, TypeKind.TYPE_ANY) || target.IsBuiltIn()) {
             return (false, Some(target), ArrayList<FuncDecl>())
         }
         var isFunctionCall = true
-        if (IsInstanceConstructor(target) && target.outerDecl.isSome()) {
-            target = target.outerDecl.getOrThrow()
+        if (IsInstanceConstructor(target) && (let Some(outerDecl) <- target.outerDecl)) {
+            target = outerDecl
         }
         let nullableCandidates = if (target.IsStructOrClassDecl()) {
             let ctorCandidates = ArrayList<Option<FuncDecl>>()
@@ -184,11 +163,9 @@ extend TypeChecker {
     private func CheckRefConstructor(ctx: ASTContext, ce: CallExpr, re: RefExpr): Bool {
         if (re.isSuper || re.isThis) {
             let curFuncBody = GetCurFuncBody(ctx, re.scopeName)
-            let insideCtor = if (let Some(funcBody) <- curFuncBody) {
-                funcBody.funcDecl.isSome() && funcBody.funcDecl.getOrThrow().TestAttr(Attribute.CONSTRUCTOR)
-            } else {
-                false
-            }
+            let insideCtor = curFuncBody.flatMap({ body => body.funcDecl }).map({ funcDecl =>
+                funcDecl.TestAttr(Attribute.CONSTRUCTOR)
+            }) ?? false
             if (!insideCtor) {
                 if (let Some(diag) <- impl.diag) {
                     DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_this_call_outside_ctor, ce, arguments: [re.ref.identifier.Val()]).Emit()
@@ -347,9 +324,9 @@ extend TypeChecker {
     // C++ src/Sema/TypeCheckCall.cpp:3289-3304 TypeCheckerImpl::ChkDesugarExprOfCallExpr.
     private func ChkDesugarExprOfCallExpr(ctx: ASTContext, target: Option<Ty>, ce: CallExpr): Bool {
         let desugarExpr = ce.desugarExpr.getOrThrow()
-        if (Ty.IsTyCorrect(desugarExpr.GetTy())) {
-            ce.SetTy(desugarExpr.GetTy().getOrThrow())
-            return target.isNone() || impl.typeManager.IsSubtype(desugarExpr.GetTy().getOrThrow(), target.getOrThrow())
+        if ((let Some(desugarTy) <- desugarExpr.GetTy()) && Ty.IsTyCorrect(desugarTy)) {
+            ce.SetTy(desugarTy)
+            return target.map({ targetTy => impl.typeManager.IsSubtype(desugarTy, targetTy) }) ?? true
         }
         let isWellTyped = if (Ty.IsTyCorrect(target)) {
             Check(ctx, target.getOrThrow(), desugarExpr)
@@ -374,24 +351,22 @@ extend TypeChecker {
 
     // C++ src/Sema/TypeCheckCall.cpp:3389-3405 TypeCheckerImpl::CheckToTokensImpCallExpr.
     private func CheckToTokensImpCallExpr(ce: CallExpr): Unit {
-        let toTokensDecl: Option<InterfaceDecl> = if (let Some(importManager) <- impl.importManager) {
-            importManager.GetAstDecl<InterfaceDecl>("ToTokens")
-        } else {
-            None
-        }
-        if (ce.astKind != ASTKind.CALL_EXPR || toTokensDecl.isNone()) {
+        if (ce.astKind != ASTKind.CALL_EXPR) {
             return
         }
+        let toTokensDecl = impl.importManager.flatMap({ importManager =>
+            importManager.GetAstDecl<InterfaceDecl>("ToTokens")
+        }) ?? return ()
         let memberAccess = (ce.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
         if (let Some(baseExpr) <- memberAccess.baseExpr) {
             let promotedTys = Promotion(impl.typeManager).Promote(baseExpr.GetTy().getOrThrow(),
-                toTokensDecl.getOrThrow().GetTy().getOrThrow())
+                toTokensDecl.GetTy().getOrThrow())
             let ty = if (promotedTys.values.isEmpty()) {
                 TypeManager.GetInvalidTy()
             } else {
                 promotedTys.values[0]
             }
-            if (!impl.typeManager.IsTyEqual(ty, toTokensDecl.getOrThrow().GetTy().getOrThrow())) {
+            if (!impl.typeManager.IsTyEqual(ty, toTokensDecl.GetTy().getOrThrow())) {
                 if (let Some(diag) <- impl.diag) {
                     DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_tokens_implementation, ce, arguments: [baseExpr.GetTy().getOrThrow().String()]).Emit()
                 }
@@ -418,10 +393,8 @@ extend TypeChecker {
         if (let Some(resolvedFunction) <- ce.resolvedFunction) {
             UpdateCallTargetsForLSP(ce, resolvedFunction)
         }
-        var idx: Int64 = 0
-        while (idx < argsTys.size) {
+        for (idx in 0..argsTys.size) {
             let _ = CheckWithEffectiveCache(ctx, argsTys[idx].getOrThrow(), ce.args[idx], false)
-            idx++
         }
     }
 
@@ -468,10 +441,10 @@ extend TypeChecker {
     // TypeCheckerImpl::RetryCallAsShadowedTypeConstructionWithType.
     private func RetryCallAsShadowedTypeConstructionWithType(
         ctx: ASTContext, target: Option<Ty>, ce: CallExpr, typeDecl: Decl): Bool {
-        if (ce.baseFunc.isNone() || !Ty.IsTyCorrect(typeDecl.GetTy())) {
+        let base = ce.baseFunc ?? return false
+        if (!Ty.IsTyCorrect(typeDecl.GetTy())) {
             return false
         }
-        let base = ce.baseFunc.getOrThrow()
         if (base.astKind != ASTKind.REF_EXPR && base.astKind != ASTKind.MEMBER_ACCESS) {
             return false
         }
@@ -563,11 +536,7 @@ extend TypeChecker {
         if (GetUnqualifiedCallBaseName(ce).isNone()) {
             return false
         }
-        let target = ce.baseFunc.getOrThrow().GetTarget()
-        if (target.isNone()) {
-            return false
-        }
-        let targetDecl = target.getOrThrow()
+        let targetDecl = ce.baseFunc.getOrThrow().GetTarget() ?? return false
         if (targetDecl.IsTypeDecl() || targetDecl.TestAttr(Attribute.GLOBAL)) {
             return false
         }
@@ -579,16 +548,13 @@ extend TypeChecker {
     // TypeCheckerImpl::RetryCallAsShadowedTypeConstruction.
     private func RetryCallAsShadowedTypeConstruction(
         ctx: ASTContext, target: Option<Ty>, ce: CallExpr): Bool {
-        let name = if (let Some(value) <- GetUnqualifiedCallBaseName(ce)) { value } else { return false }
+        let name = GetUnqualifiedCallBaseName(ce) ?? return false
         let base = ce.baseFunc.getOrThrow()
         if (base.scopeName.isEmpty()) {
             return false
         }
-        let typeDecl = LookupShadowedTopLevelTypeByName(ctx, name, base.scopeName, base)
-        if (typeDecl.isNone()) {
-            return false
-        }
-        return RetryCallAsShadowedTypeConstructionWithType(ctx, target, ce, typeDecl.getOrThrow())
+        let typeDecl = LookupShadowedTopLevelTypeByName(ctx, name, base.scopeName, base) ?? return false
+        return RetryCallAsShadowedTypeConstructionWithType(ctx, target, ce, typeDecl)
     }
 
     // C++ src/Sema/TypeCheckCall.cpp:3148-3287 TypeCheckerImpl::ChkCallExpr.

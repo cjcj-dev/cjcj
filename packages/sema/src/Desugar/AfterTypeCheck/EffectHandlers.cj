@@ -543,30 +543,15 @@ private func CreateEarlyReturnGuardCatch(typeManager: TypeManager, importManager
 private func EncloseTryLambdaForImmediateWrappers(typeManager: TypeManager,
     importManager: SemaImportManager, synthesizer: (Node) -> Ty, callChecker: (Ty, CallExpr) -> Bool,
     _: Package, tryLambda: LambdaExpr, tryReturnTy: Ty): Bool {
-    if (let None <- tryLambda.funcBody) {
-        return false
-    }
-    let funcBody = tryLambda.funcBody.getOrThrow()
-    if (let None <- funcBody.body) {
-        return false
-    }
-    if (let None <- FindEffectClassDecl(importManager, CLASS_IMMEDIATE_FRAME)) {
-        return false
-    }
-    if (let None <- FindEffectClassDecl(importManager, CLASS_FRAME_EXCEPTION_WRAPPER)) {
-        return false
-    }
-    if (let None <- FindEffectClassDecl(importManager, CLASS_FRAME_ERROR_WRAPPER)) {
-        return false
-    }
-    if (let None <- FindEffectClassDecl(importManager, CLASS_EARLY_RETURN)) {
-        return false
-    }
+    let funcBody = tryLambda.funcBody ?? return false
+    let sourceBlock = funcBody.body ?? return false
+    let frameDecl = FindEffectClassDecl(importManager, CLASS_IMMEDIATE_FRAME) ?? return false
+    let exceptionWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_EXCEPTION_WRAPPER) ?? return false
+    let errorWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_ERROR_WRAPPER) ?? return false
+    let earlyReturnDecl = FindEffectClassDecl(importManager, CLASS_EARLY_RETURN) ?? return false
     if (let None <- FindCoreClassDecl(importManager, CLASS_EXCEPTION_NAME)) {
         return false
     }
-    let sourceBlock = funcBody.body.getOrThrow()
-    let frameDecl = FindEffectClassDecl(importManager, CLASS_IMMEDIATE_FRAME).getOrThrow()
     let frameTypeArgs = ArrayList<Ty>()
     frameTypeArgs.add(tryReturnTy)
     let frameTy = typeManager.GetClassTy(frameDecl, frameTypeArgs.toArray())
@@ -576,7 +561,6 @@ private func EncloseTryLambdaForImmediateWrappers(typeManager: TypeManager,
     wrappedTry.tryBlock = sourceBlock
     wrappedTry.SetTy(tryReturnTy)
 
-    let exceptionWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_EXCEPTION_WRAPPER).getOrThrow()
     if (let Some(exceptionCatch) <- CreateWrapperGuardCatch(typeManager, importManager, synthesizer,
         sourceBlock, exceptionWrapper,
         EXCEPTION_FIELD_NAME, frameTy)) {
@@ -586,7 +570,6 @@ private func EncloseTryLambdaForImmediateWrappers(typeManager: TypeManager,
         return false
     }
 
-    let errorWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_ERROR_WRAPPER).getOrThrow()
     if (let Some(errorCatch) <- CreateWrapperGuardCatch(typeManager, importManager, synthesizer,
         sourceBlock, errorWrapper,
         ERROR_FIELD_NAME, frameTy)) {
@@ -596,7 +579,6 @@ private func EncloseTryLambdaForImmediateWrappers(typeManager: TypeManager,
         return false
     }
 
-    let earlyReturnDecl = FindEffectClassDecl(importManager, CLASS_EARLY_RETURN).getOrThrow()
     if (let Some(earlyReturnCatch) <- CreateEarlyReturnGuardCatch(typeManager, importManager, synthesizer, callChecker,
         sourceBlock, funcBody,
         earlyReturnDecl, frameTy, tryReturnTy)) {
@@ -702,39 +684,17 @@ private func UpdateHandlerLambdaReturnTy(typeManager: TypeManager, lambda: Lambd
 private func CreateSetHandlerImpl(typeManager: TypeManager, importManager: SemaImportManager,
     synthesizer: (SynPos, Node) -> Ty, callChecker: (Ty, CallExpr) -> Bool, _: Package, handler: Handler,
     lambda: LambdaExpr, tryResultTy: Ty): Bool {
-    if (let None <- lambda.funcBody) {
-        return false
-    }
-    let funcBody = lambda.funcBody.getOrThrow()
-    if (let None <- funcBody.body) {
-        return false
-    }
-    if (let None <- handler.commandResultTy) {
-        return false
-    }
-    let commandResultTy = handler.commandResultTy.getOrThrow()
-    if (let None <- FindEffectEnumDecl(importManager, IMMEDIATE_HANDLER_RETURN_NAME)) {
-        return false
-    }
-    let resultDecl = FindEffectEnumDecl(importManager, IMMEDIATE_HANDLER_RETURN_NAME).getOrThrow()
+    let funcBody = lambda.funcBody ?? return false
+    let sourceBlock = funcBody.body ?? return false
+    let commandResultTy = handler.commandResultTy ?? return false
+    let resultDecl = FindEffectEnumDecl(importManager, IMMEDIATE_HANDLER_RETURN_NAME) ?? return false
     let resultTy = typeManager.GetEnumTy(resultDecl, typeArgs: [commandResultTy])
-    if (let None <- FindCoreClassDecl(importManager, CLASS_EXCEPTION_NAME)) {
-        return false
-    }
-    if (let None <- FindCoreClassDecl(importManager, CLASS_ERROR_NAME)) {
-        return false
-    }
-    if (let None <- FindEffectClassDecl(importManager, CLASS_FRAME_EXCEPTION_WRAPPER)) {
-        return false
-    }
-    if (let None <- FindEffectClassDecl(importManager, CLASS_FRAME_ERROR_WRAPPER)) {
-        return false
-    }
-    if (let None <- FindEffectClassDecl(importManager, CLASS_EARLY_RETURN)) {
-        return false
-    }
+    let exceptionDecl = FindCoreClassDecl(importManager, CLASS_EXCEPTION_NAME) ?? return false
+    let errorDecl = FindCoreClassDecl(importManager, CLASS_ERROR_NAME) ?? return false
+    let exceptionWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_EXCEPTION_WRAPPER) ?? return false
+    let errorWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_ERROR_WRAPPER) ?? return false
+    let earlyReturnDecl = FindEffectClassDecl(importManager, CLASS_EARLY_RETURN) ?? return false
 
-    let sourceBlock = funcBody.body.getOrThrow()
     let originalReturnTy = HandlerLambdaOriginalReturnTy(lambda, tryResultTy)
     ReplaceTrailingReturnWithExpr(sourceBlock)
     sourceBlock.SetTy(Ty.GetInitialTy())
@@ -743,8 +703,6 @@ private func CreateSetHandlerImpl(typeManager: TypeManager, importManager: SemaI
     CopyBasicInfo(sourceBlock, wrappedTry)
     wrappedTry.tryBlock = sourceBlock
 
-    let exceptionDecl = FindCoreClassDecl(importManager, CLASS_EXCEPTION_NAME).getOrThrow()
-    let exceptionWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_EXCEPTION_WRAPPER).getOrThrow()
     if (let Some(exceptionCatch) <- CreateWrapperCatchClause(typeManager, importManager, callChecker,
         sourceBlock, exceptionDecl,
         exceptionWrapper, CLASS_FRAME_EXCEPTION_WRAPPER)) {
@@ -753,8 +711,6 @@ private func CreateSetHandlerImpl(typeManager: TypeManager, importManager: SemaI
     } else {
         return false
     }
-    let errorDecl = FindCoreClassDecl(importManager, CLASS_ERROR_NAME).getOrThrow()
-    let errorWrapper = FindEffectClassDecl(importManager, CLASS_FRAME_ERROR_WRAPPER).getOrThrow()
     if (let Some(errorCatch) <- CreateWrapperCatchClause(typeManager, importManager, callChecker,
         sourceBlock, errorDecl,
         errorWrapper, CLASS_FRAME_ERROR_WRAPPER)) {
@@ -768,7 +724,6 @@ private func CreateSetHandlerImpl(typeManager: TypeManager, importManager: SemaI
     let resultVar = CreateVarDecl(V_COMPILER_NAME, wrappedTry, None)
     resultVar.SetTy(originalReturnTy)
     CopyGeneratedPosition(sourceBlock, resultVar)
-    let earlyReturnDecl = FindEffectClassDecl(importManager, CLASS_EARLY_RETURN).getOrThrow()
     if (let Some(activeFrame) <- CreateHandlerFrameCall(typeManager, importManager, callChecker, resultVar,
         GET_ACTIVE_FRAME_NAME, ArrayList<Ty>())) {
         let earlyArgs = ArrayList<FuncArg>()
@@ -795,23 +750,11 @@ private func CreateFrame(typeManager: TypeManager, importManager: SemaImportMana
     ctx: ASTContext, synthesizer: (SynPos, Node) -> Ty, callChecker: (Ty, CallExpr) -> Bool, pkg: Package,
     tryExpr: TryExpr, nodes: ArrayList<Node>):
     Option<VarDecl> {
-    if (let None <- tryExpr.tryLambda) {
-        return None
-    }
-    let tryLambda = tryExpr.tryLambda.getOrThrow()
-    if (let None <- FindEffectClassDecl(importManager, CLASS_IMMEDIATE_FRAME)) {
-        return None
-    }
-    if (let None <- tryLambda.GetTy()) {
-        return None
-    }
-    let lambdaTy = tryLambda.GetTy().getOrThrow()
-    if (let None <- (lambdaTy as FuncTy)) {
-        return None
-    }
-    let tryLambdaTy = (lambdaTy as FuncTy).getOrThrow()
+    let tryLambda = tryExpr.tryLambda ?? return None
+    let frameDecl = FindEffectClassDecl(importManager, CLASS_IMMEDIATE_FRAME) ?? return None
+    let lambdaTy = tryLambda.GetTy() ?? return None
+    let tryLambdaTy = (lambdaTy as FuncTy) ?? return None
     let tryReturnTy = tryLambdaTy.retTy
-    let frameDecl = FindEffectClassDecl(importManager, CLASS_IMMEDIATE_FRAME).getOrThrow()
     let frameTypeArgs = ArrayList<Ty>()
     frameTypeArgs.add(tryReturnTy)
     let frameTy = typeManager.GetClassTy(frameDecl, frameTypeArgs.toArray())
@@ -857,14 +800,12 @@ private func CreateFrame(typeManager: TypeManager, importManager: SemaImportMana
 private func AddSetFinally(typeManager: TypeManager, callChecker: (Ty, CallExpr) -> Bool,
     tryExpr: TryExpr, frame: VarDecl,
     nodes: ArrayList<Node>): Bool {
-    if (let None <- tryExpr.finallyLambda) {
-        return true
-    }
+    let finallyLambda = tryExpr.finallyLambda ?? return true
     let frameRef = CreateRefExpr(frame, tryExpr)
     let setFinally = CreateMemberAccess(frameRef, SET_FINALLY_NAME)
     AddTargetIfFunc(setFinally)
     let args = ArrayList<FuncArg>()
-    args.add(CreateFuncArg(tryExpr.finallyLambda.getOrThrow()))
+    args.add(CreateFuncArg(finallyLambda))
     let setFinallyCall = CreateCallExpr(setFinally, args)
     if (!FinishEffectCall(typeManager, callChecker, UnitTy(), setFinallyCall)) {
         return false
@@ -882,20 +823,10 @@ private func CreateSetHandlerPart2(typeManager: TypeManager, importManager: Sema
     if (commandPattern.types.size != 1) {
         return false
     }
-    if (let None <- commandPattern.types[0].GetTy()) {
-        return false
-    }
-    if (let None <- handler.desugaredLambda) {
-        return false
-    }
-    if (let None <- handler.commandResultTy) {
-        return false
-    }
-    if (let None <- tryExpr.GetTy()) {
-        return false
-    }
-    let handlerLambda = handler.desugaredLambda.getOrThrow()
-    let tryResultTy = tryExpr.GetTy().getOrThrow()
+    let commandTy = commandPattern.types[0].GetTy() ?? return false
+    let handlerLambda = handler.desugaredLambda ?? return false
+    let commandResultTy = handler.commandResultTy ?? return false
+    let tryResultTy = tryExpr.GetTy() ?? return false
     if (!CreateSetHandlerImpl(typeManager, importManager, synthesizer, callChecker, pkg, handler,
         handlerLambda, tryResultTy)) {
         return false
@@ -903,10 +834,8 @@ private func CreateSetHandlerPart2(typeManager: TypeManager, importManager: Sema
 
     let frameRef = CreateRefExpr(frame, handlerLambda)
     let setHandler = CreateMemberAccess(frameRef, SET_IMMEDIATE_HANDLER_NAME)
-    let commandTy = commandPattern.types[0].GetTy().getOrThrow()
     setHandler.typeArguments.add(CloneOrMakeTypeArg(commandPattern.types[0], commandTy))
     setHandler.instTys.add(commandTy)
-    let commandResultTy = handler.commandResultTy.getOrThrow()
     setHandler.typeArguments.add(MakeTypeArg(commandResultTy))
     setHandler.instTys.add(commandResultTy)
     setHandler.typeArguments.add(MakeTypeArg(tryResultTy))
@@ -935,13 +864,8 @@ private func CreateSetHandler(typeManager: TypeManager, importManager: SemaImpor
     pkg: Package, tryExpr: TryExpr,
     frame: VarDecl, nodes: ArrayList<Node>): Bool {
     for (handler in tryExpr.handlers) {
-        if (let None <- handler.commandPattern) {
-            return false
-        }
-        if (let None <- (handler.commandPattern.getOrThrow() as CommandTypePattern)) {
-            return false
-        }
-        let commandPattern = (handler.commandPattern.getOrThrow() as CommandTypePattern).getOrThrow()
+        let pattern = handler.commandPattern ?? return false
+        let commandPattern = (pattern as CommandTypePattern) ?? return false
         if (!CreateSetHandlerPart2(typeManager, importManager, ctx, synthesizer, callChecker, pkg, tryExpr,
             frame, handler, commandPattern, nodes)) {
             return false
@@ -953,10 +877,7 @@ private func CreateSetHandler(typeManager: TypeManager, importManager: SemaImpor
 private func AddFrameStartResult(typeManager: TypeManager, callChecker: (Ty, CallExpr) -> Bool,
     tryExpr: TryExpr, frame: VarDecl,
     nodes: ArrayList<Node>): Bool {
-    if (let None <- tryExpr.GetTy()) {
-        return false
-    }
-    let tryTy = tryExpr.GetTy().getOrThrow()
+    let tryTy = tryExpr.GetTy() ?? return false
     let frameRef = CreateRefExpr(frame, tryExpr)
     let startAccess = CreateMemberAccess(frameRef, START_METHOD_NAME)
     AddTargetIfFunc(startAccess)

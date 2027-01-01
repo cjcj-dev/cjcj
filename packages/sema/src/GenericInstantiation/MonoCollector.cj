@@ -337,17 +337,18 @@ private class MonoCollector {
         if (count >= 128) {
             throw IllegalStateException("monomorphization recursion limit at " + decl.identifier.Val())
         }
-        var index: Option<Int64> = None
-        if (decl is ExtendDecl) {
+        let index: Option<Int64> = if (decl is ExtendDecl) {
             let group = concrete.String()
             let first = pkg.files[0]
             let next = extendCounts.get(group) ?? (extendContext.CountExtendsInFile(first, group) +
                 extendContext.CountExtendsInLaterSameNamedFiles(first, group))
             extendCounts[group] = next + 1
             extendIndices[MonoKey(decl, subst)] = next
-            index = next
+            Some(next)
         } else if (let Some(parent) <- owner) {
-            index = extendIndices.get(MonoKey(parent.genericDecl, parent.subst, snapshot: false))
+            extendIndices.get(MonoKey(parent.genericDecl, parent.subst, snapshot: false))
+        } else {
+            None
         }
         let normalized: Option<FuncTy> = if (ty is FuncTy && !refEq(Normalize(ty), ty)) { concrete as FuncTy } else { None }
         // A local function ordinal is assigned in discovery order. Freeze names
@@ -544,8 +545,8 @@ private class MonoCollector {
             return VisitAction.SKIP_CHILDREN
         }
         if ((let Some(param) <- (node as FuncParam)) && (let Some(helper) <- param.desugarDecl) &&
-            (let Some(fn) <- (root as FuncDecl)) && item.isSome()) {
-            steps.add(DefaultHelper(fn, helper, ctx, owner, item.getOrThrow()))
+            (let Some(fn) <- (root as FuncDecl)) && (let Some(current) <- item)) {
+            steps.add(DefaultHelper(fn, helper, ctx, owner, current))
         }
         if (let Some(ty) <- node.GetTy()) {
             steps.add(Typed(node, ty, ctx, receiver))
@@ -677,6 +678,11 @@ private class MonoCollector {
         return Instantiate(decl, tm.GetTypeArgs(receiver))
     }
 
+    private func ConcreteTargetBase(matched: Option<Ty>, base: Ty): Ty {
+        let ty = matched ?? return base
+        return if (Ty.IsTyCorrect(ty) && !ty.HasGeneric()) { ty } else { base }
+    }
+
     private func CollectReference(ref: NameReferenceExpr, ctx: MonoBindings, context: Option<Ty>): Unit {
         let referenced = ref.GetTarget() ?? return ()
         if (ref is MemberAccess && RealTestManager.IsMockAccessor(referenced)) { return }
@@ -686,10 +692,7 @@ private class MonoCollector {
         let matched = ref.matchedParentTy.map({ ty => ConcreteTy(ty, ctx) })
         if ((let Some(base) <- receiver) && Ty.IsTyCorrect(base) && !base.HasGeneric() &&
             (let Some(fn) <- (target as FuncDecl)) && IsVirtualMember(fn)) {
-            let targetBase = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) {
-                matched.getOrThrow()
-            } else { base }
-            steps.add(OverrideTarget(ref, fn, ctx, base, targetBase))
+            steps.add(OverrideTarget(ref, fn, ctx, base, ConcreteTargetBase(matched, base)))
         }
         CollectMember(ref, target, ctx, matched, receiver)
     }
@@ -736,9 +739,7 @@ private class MonoCollector {
         if (!IsDefaultImplementation(fn) || !policy.RequireInstantiation(fn)) { return }
         let base = receiver ?? return ()
         if (!IsClosedConcreteReceiver(base)) { return }
-        let targetBase = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) {
-            matched.getOrThrow()
-        } else { base }
+        let targetBase = ConcreteTargetBase(matched, base)
         if (FindImplFuncForAbstractFunc(base, fn, targetBase).isSome()) { return }
         let outerTy = GetDeclTy(outer) ?? return ()
         let promoted = Promotion(tm).Promote(targetBase, outerTy)
@@ -861,7 +862,7 @@ private class MonoCollector {
 
     private func FindImplementationExtend(ty: Ty, target: FuncDecl, upper: Option<Ty>): Option<ExtendDecl> {
         let candidates = resolver.GetInstMemberFuncWithInstTyReadOnly(ty, target.identifier.Val())
-        let base = if (Ty.IsTyCorrect(upper)) { upper.getOrThrow() } else { ty }
+        let base = if ((let Some(bound) <- upper) && Ty.IsTyCorrect(bound)) { bound } else { ty }
         var selected: Option<ExtendDecl> = None
         for (candidate in candidates) {
             let ext = candidate[0].outerDecl.flatMap({ outer => outer as ExtendDecl }) ?? continue
