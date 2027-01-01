@@ -135,18 +135,24 @@ bool holdsManaged(Type *T) {
 // ptrtoint chain stands for the value it starts from. Its uses keep that value
 // live (a reference crossing a call only as an integer or an AS0 pointer is
 // still published), and the chain root, not the derived address, is stored.
+// The walk has no length limit: stopping early would publish an address inside
+// or outside the object in place of the object.
+Value *chainOperand(Value *V) {
+  if (auto *GEP = dyn_cast<GEPOperator>(V))
+    return GEP->getPointerOperand();
+  if (isa<BitCastOperator>(V) || isa<AddrSpaceCastOperator>(V) ||
+      isa<PtrToIntOperator>(V))
+    return cast<Operator>(V)->getOperand(0);
+  return nullptr;
+}
+
 Value *rootOf(Value *V) {
-  for (unsigned Depth = 0; Depth < 64; ++Depth) {
-    if (auto *GEP = dyn_cast<GEPOperator>(V)) {
-      V = GEP->getPointerOperand();
-      continue;
-    }
-    if (isa<BitCastOperator>(V) || isa<AddrSpaceCastOperator>(V) ||
-        isa<PtrToIntOperator>(V)) {
-      V = cast<Operator>(V)->getOperand(0);
-      continue;
-    }
-    break;
+  SmallPtrSet<Value *, 8> Seen; // a chain in unreachable code can be cyclic
+  while (Seen.insert(V).second) {
+    Value *Next = chainOperand(V);
+    if (!Next)
+      break;
+    V = Next;
   }
   return V;
 }
@@ -612,20 +618,19 @@ bool leavesCovered(Value *R, const BitVector &Pub, const RootLiveness &L,
       continue;
     bool Suspicious = false;
     Value *Cur = V;
-    for (unsigned Depth = 0; Depth < 64; ++Depth) {
-      if (auto *GEP = dyn_cast<GEPOperator>(Cur)) {
-        Suspicious |= !GEP->isInBounds();
-        Cur = GEP->getPointerOperand();
-      } else if (auto *ITP = dyn_cast<IntToPtrInst>(Cur)) {
+    SmallPtrSet<Value *, 8> Chain;
+    while (Chain.insert(Cur).second) {
+      if (auto *ITP = dyn_cast<IntToPtrInst>(Cur)) {
         Suspicious = true;
         Cur = rootOf(ITP->getOperand(0));
         break;
-      } else if (isa<BitCastOperator>(Cur) || isa<AddrSpaceCastOperator>(Cur) ||
-                 isa<PtrToIntOperator>(Cur)) {
-        Cur = cast<Operator>(Cur)->getOperand(0);
-      } else {
-        break;
       }
+      Value *Next = chainOperand(Cur);
+      if (!Next)
+        break;
+      if (auto *GEP = dyn_cast<GEPOperator>(Cur))
+        Suspicious |= !GEP->isInBounds();
+      Cur = Next;
     }
     if (Suspicious) {
       unsigned Id = L.indexOf(Cur);
