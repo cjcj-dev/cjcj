@@ -20,7 +20,10 @@ public class ArenaLocalOptRunner {
                     if (let Some(constants) <- truth) {
                         count += ArenaTypeNarrowing.Run(body, constants, hierarchy: hierarchy)
                     }
-                    if (hoistTypeInfo) { count += ArenaTypeInfoHoist.Run(body) }
+                    if (hoistTypeInfo) {
+                        count += ArenaTypeInfoHoist.Run(body)
+                        count += ArenaJumpThreading.Run(body)
+                    }
                 }
                 if (allocates) { count += ArenaUselessAllocateElimination.Run(body) }
                 count
