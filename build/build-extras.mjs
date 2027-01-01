@@ -621,7 +621,8 @@ async function buildExtras(options, darwinToolsSdk) {
     const binary = name === 'lsp' ? 'cangjie-lsp' : name;
     const publicName = name === 'lsp' ? 'LSPServer' : name;
     // cjpm names a binary after its package, so the workspace names use underscores.
-    const candidates = [binary, binary.replaceAll('-', '_'), ...(name === 'hle' ? ['main'] : [])];
+    const candidates = [binary, binary.replaceAll('-', '_'),
+      ...(name === 'lsp' ? ['lsp', publicName] : name === 'hle' ? ['main'] : [])];
     const installed = roots.flatMap(root => candidates.map(candidate => path.join(root, 'bin', candidate + platform.exe)))
       .find((file) => fs.existsSync(file));
     if (!installed) throw Error('missing installed ' + name + ' binary under ' + roots.join(', '));
