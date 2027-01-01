@@ -4,7 +4,7 @@ import cjcj::utils.{FileUtil, Semaphore}
 import std.unittest.*
 import std.unittest.testmacro.*
 import std.core.Option as CoreOption
-import std.env.getVariable
+import std.env.{getTempDirectory, getVariable}
 import std.fs.{Directory, File, remove}
 import std.collection.ArrayList
 
@@ -1096,8 +1096,12 @@ class OptionTableTest {
     @TestCase
     func ParsedMetadataRemainsVisibleInTable(): Unit {
         let table = CreateOptionTable()
-        let output = table.ParseOptionArg("-oproduct").getOrThrow().info
-        let optimization = table.ParseOptionArg("-O2").getOrThrow().info
+        func parsedInfo(arg: String): OptionInfo {
+            let parsed = table.ParseOptionArg(arg) ?? throw Exception("Expected option: ${arg}")
+            return parsed.info
+        }
+        let output = parsedInfo("-oproduct")
+        let optimization = parsedInfo("-O2")
         let originalBackend = output.backends[0]
         output.backends[0] = Backend.UNKNOWN
         @Expect(table.ParseOptionArg("-oproduct").isNone())
@@ -1111,7 +1115,7 @@ class OptionTableTest {
         }
         @Expect(sawOutput)
         @Expect(sawOptimization)
-        @Expect(refEq(output, table.ParseOptionArg("--output=product").getOrThrow().info))
+        @Expect(refEq(output, parsedInfo("--output=product")))
     }
 
     @TestCase
@@ -1164,15 +1168,6 @@ class OptionTableTest {
         }
     }
 
-    private func ensureIosLtoSrc(): String {
-        let path = "/tmp/ios_lto_gate_main.cj"
-        let wrote = FileUtil.WriteToFile(path, "main(): Int64 { return 0 }\n")
-        if (wrote) {
-            return path
-        }
-        return srcFile
-    }
-
     private func runIosLto(name: String, args: Array<String>): Bool {
         eprintln("IOS_LTO_BEGIN " + name)
         let parsed = parseArgs(args)
@@ -1199,8 +1194,7 @@ class OptionTableTest {
 
     @TestCase
     func IosDylibLtoExperimental(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("IosDylibLtoExperimental", iosLtoArgs(src, [
+        let succ = runIosLto("IosDylibLtoExperimental", iosLtoArgs(srcFile, [
             "--experimental", "--lto", "full", "--output-type", "dylib", "--target", "aarch64-apple-ios"
         ]))
         println("EXECUTED IosDylibLtoExperimental rc=" + if (succ) { "true" } else { "false" })
@@ -1209,8 +1203,7 @@ class OptionTableTest {
 
     @TestCase
     func IosStaticlibLtoExperimental(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("IosStaticlibLtoExperimental", iosLtoArgs(src, [
+        let succ = runIosLto("IosStaticlibLtoExperimental", iosLtoArgs(srcFile, [
             "--experimental", "--lto", "full", "--output-type", "staticlib", "--target", "aarch64-apple-ios"
         ]))
         println("EXECUTED IosStaticlibLtoExperimental rc=" + if (succ) { "true" } else { "false" })
@@ -1219,8 +1212,7 @@ class OptionTableTest {
 
     @TestCase
     func IosDylibLtoNoExperimental(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("IosDylibLtoNoExperimental", iosLtoArgs(src, [
+        let succ = runIosLto("IosDylibLtoNoExperimental", iosLtoArgs(srcFile, [
             "--lto", "full", "--output-type", "dylib", "--target", "aarch64-apple-ios"
         ]))
         println("EXECUTED IosDylibLtoNoExperimental rc=" + if (succ) { "true" } else { "false" })
@@ -1229,8 +1221,7 @@ class OptionTableTest {
 
     @TestCase
     func DarwinLtoRejected(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("DarwinLtoRejected", iosLtoArgs(src, [
+        let succ = runIosLto("DarwinLtoRejected", iosLtoArgs(srcFile, [
             "--lto", "full", "--target", "aarch64-apple-darwin"
         ]))
         println("EXECUTED DarwinLtoRejected rc=" + if (succ) { "true" } else { "false" })
@@ -1239,8 +1230,7 @@ class OptionTableTest {
 
     @TestCase
     func WindowsLtoRejected(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("WindowsLtoRejected", iosLtoArgs(src, [
+        let succ = runIosLto("WindowsLtoRejected", iosLtoArgs(srcFile, [
             "--lto", "full", "--target", "x86_64-w64-mingw32"
         ]))
         println("EXECUTED WindowsLtoRejected rc=" + if (succ) { "true" } else { "false" })
@@ -1249,8 +1239,7 @@ class OptionTableTest {
 
     @TestCase
     func LinuxExeVisibilityWarns(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("LinuxExeVisibilityWarns", iosLtoArgs(src, [
+        let succ = runIosLto("LinuxExeVisibilityWarns", iosLtoArgs(srcFile, [
             "--lto", "full", "--lto-keep-pkg-visibility", "mypkg", "--output-type", "exe",
             "--target", "x86_64-unknown-linux-gnu"
         ]))
@@ -1260,8 +1249,7 @@ class OptionTableTest {
 
     @TestCase
     func LinuxDylibVisibilitySilent(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("LinuxDylibVisibilitySilent", iosLtoArgs(src, [
+        let succ = runIosLto("LinuxDylibVisibilitySilent", iosLtoArgs(srcFile, [
             "--lto", "full", "--lto-keep-pkg-visibility", "mypkg", "--output-type", "dylib",
             "--target", "x86_64-unknown-linux-gnu"
         ]))
@@ -1271,8 +1259,7 @@ class OptionTableTest {
 
     @TestCase
     func IosStaticlibVisibilitySilent(): Unit {
-        let src = ensureIosLtoSrc()
-        let succ = runIosLto("IosStaticlibVisibilitySilent", iosLtoArgs(src, [
+        let succ = runIosLto("IosStaticlibVisibilitySilent", iosLtoArgs(srcFile, [
             "--experimental", "--lto", "full", "--lto-keep-pkg-visibility", "mypkg",
             "--output-type", "staticlib", "--target", "aarch64-apple-ios"
         ]))
@@ -1282,12 +1269,11 @@ class OptionTableTest {
 
     @TestCase
     func IosVisibilityAnyOutputMode(): Unit {
-        let src = ensureIosLtoSrc()
-        let exe = runIosLto("IosVisibilityExe", iosLtoArgs(src, [
+        let exe = runIosLto("IosVisibilityExe", iosLtoArgs(srcFile, [
             "--experimental", "--lto", "full", "--lto-keep-pkg-visibility", "mypkg",
             "--output-type", "exe", "--target", "aarch64-apple-ios"
         ]))
-        let dylib = runIosLto("IosVisibilityDylib", iosLtoArgs(src, [
+        let dylib = runIosLto("IosVisibilityDylib", iosLtoArgs(srcFile, [
             "--experimental", "--lto", "full", "--lto-keep-pkg-visibility", "mypkg",
             "--output-type", "dylib", "--target", "aarch64-apple-ios"
         ]))
@@ -1350,12 +1336,16 @@ class OptionTableTest {
         let emitChir = runLocalMode("LocalModeEmitChir", host, ["--emit-chir=raw"], GlobalOptions())
         println("EXECUTED LocalModeEmitChir rc=" + if (emitChir) { "true" } else { "false" })
         @Expect(emitChir, false)
-        let chirPath = "/tmp/local_mode_common_part.chir"
-        let wrote = FileUtil.WriteToFile(chirPath, "common\n")
-        @Expect(wrote, true)
-        let commonChir = runLocalMode("LocalModeCommonChir", host, ["--common-part-chir", chirPath], GlobalOptions())
-        println("EXECUTED LocalModeCommonChir rc=" + if (commonChir) { "true" } else { "false" })
-        @Expect(commonChir, false)
+        let dir = Directory.createTemp(getTempDirectory())
+        try {
+            let chirPath = FileUtil.JoinPath(dir.toString(), "common.chir")
+            File.writeTo(chirPath, "common\n".toArray())
+            let commonChir = runLocalMode("LocalModeCommonChir", host, ["--common-part-chir", chirPath], GlobalOptions())
+            println("EXECUTED LocalModeCommonChir rc=" + if (commonChir) { "true" } else { "false" })
+            @Expect(commonChir, false)
+        } finally {
+            remove(dir, recursive: true)
+        }
         let interpreterOpts = GlobalOptions()
         interpreterOpts.interpreter = true
         let interpreter = runLocalMode("LocalModeInterpreter", host, Array<String>(), interpreterOpts)
@@ -1672,7 +1662,8 @@ class OptionTableTest {
 
         let (okJoined, joinedList) = parseArgs(["cjc", "--target-features=+avx2,-avx512f", srcFile])
         @Assert(okJoined, true)
-        let info = optionArgAt(joinedList, 0).getOrThrow().info
+        let arg = optionArgAt(joinedList, 0) ?? throw Exception("Expected --target-features option")
+        let info = arg.info
         @Expect(info.GetID() == ID.TARGET_FEATURES, true)
         @Expect(info.GetKind() == Kind.SEPARATED, true)
         @Expect(info.BelongsToBackend(Backend.CJNATIVE), true)

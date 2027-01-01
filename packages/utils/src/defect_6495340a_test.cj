@@ -1,6 +1,9 @@
 package cjcj::utils
 
+import std.env.getTempDirectory
 import std.fs.Directory as FSDirectory
+import std.fs.remove
+@When[os == "Windows"]
 import std.fs.File
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -70,25 +73,24 @@ class Defect6495340aTest {
 
     @TestCase
     func writeJsonReplacesEverySeparator(): Unit {
-        let dir = "/tmp/cjcj343_writejson_sep"
-        if (FileUtil.IsDir(dir)) {
-            let _ = FileUtil.RemoveDirectoryRecursively(dir)
+        let dir = FSDirectory.createTemp(getTempDirectory()).toString()
+        try {
+            FSDirectory.create(FileUtil.JoinPath(dir, "a-b"))
+            let record = SeparatorRecord()
+            record.SetOutputDir(dir)
+            record.SetPackageName("a/b/c")
+            record.Enable(true)
+            record.OutputResult()
+            let flat = FileUtil.JoinPath(dir, "a-b-c.fake.prof")
+            let nested = FileUtil.JoinPath(FileUtil.JoinPath(dir, "a-b"), "c.fake.prof")
+            let flatExists = FileUtil.FileExist(flat)
+            let nestedExists = FileUtil.FileExist(nested)
+            println("ASSERT_TARGET flat=${flatExists} nested=${nestedExists}")
+            @Expect(flatExists, true)
+            @Expect(nestedExists, false)
+        } finally {
+            remove(dir, recursive: true)
         }
-        @Expect(FileUtil.CreateDirs(dir + DIR_SEPARATOR), 0)
-        @Expect(FileUtil.CreateDirs(FileUtil.JoinPath(dir, "a-b") + DIR_SEPARATOR), 0)
-        let record = SeparatorRecord()
-        record.SetOutputDir(dir)
-        record.SetPackageName("a/b/c")
-        record.Enable(true)
-        record.OutputResult()
-        let flat = FileUtil.JoinPath(dir, "a-b-c.fake.prof")
-        let nested = FileUtil.JoinPath(FileUtil.JoinPath(dir, "a-b"), "c.fake.prof")
-        let flatExists = FileUtil.FileExist(flat)
-        let nestedExists = FileUtil.FileExist(nested)
-        println("ASSERT_TARGET flat=${flatExists} nested=${nestedExists}")
-        @Expect(flatExists, true)
-        @Expect(nestedExists, false)
-        let _ = FileUtil.RemoveDirectoryRecursively(dir)
     }
 }
 
@@ -97,28 +99,22 @@ class Defect6495340aTest {
 class WindowsRemoveGuardTest {
     @TestCase
     func removeRefusesSystemAttribute(): Unit {
-        let dir = "/tmp/cjcj343_remove_system"
-        if (FileUtil.IsDir(dir)) {
-            let _ = FileUtil.RemoveDirectoryRecursively(dir)
-        }
-        @Expect(FileUtil.CreateDirs(dir + DIR_SEPARATOR), 0)
-        let path = FileUtil.JoinPath(dir, "system_bit.txt")
-        File.writeTo(path, "x".toArray())
-        @Expect(FileUtil.FileExist(path), true)
-        var setOk = false
-        try (cPath = unsafe { LibC.mallocCString(path) }.asResource()) {
-            if (!cPath.value.isNull()) {
+        let dir = FSDirectory.createTemp(getTempDirectory())
+        try {
+            let path = FileUtil.JoinPath(dir.toString(), "system_bit.txt")
+            File.writeTo(path, "x".toArray())
+            @Assert(FileUtil.FileExist(path))
+            try (cPath = unsafe { LibC.mallocCString(path) }.asResource()) {
+                @Assert(!cPath.value.isNull())
                 let rc = unsafe { SetFileAttributesA(cPath.value, 0x4u32) }
-                setOk = rc != 0
                 println("ASSERT_RAN SetFileAttributesA(SYSTEM)=${rc}")
+                @Assert(rc != 0)
             }
-        } catch (e: Exception) {
-            setOk = false
+            println("ASSERT_TARGET Remove(SYSTEM)=false")
+            @Expect(FileUtil.Remove(path), false)
+            @Expect(FileUtil.FileExist(path), true)
+        } finally {
+            remove(dir, recursive: true)
         }
-        @Expect(setOk, true)
-        println("ASSERT_TARGET Remove(SYSTEM)=false")
-        @Expect(FileUtil.Remove(path), false)
-        @Expect(FileUtil.FileExist(path), true)
-        let _ = FileUtil.RemoveDirectoryRecursively(dir)
     }
 }
