@@ -30,9 +30,10 @@ The three remaining GitCode URLs in `build/`, `.github/` and `tests/sdk_build/` 
 share that project root. All targets build their runtime from `cjcjRuntime`;
 the seed SDK supplies bootstrap binaries and public headers.
 
-Prepare fetches `repos.runtime` only for the two Linux GC probes in
-`runtime/tests/gc_unit/`. The native base retains `runtime.ref` for artifact
-verification. The pinned LLVM already tracks `CangjieRuntimeLayout.h`.
+Prepare takes both Linux GC probes from `cjcj-runtime/tests/gc_unit/`.
+The rebuilt runtime supplies `runtime/include/Cangjie.h`. `repos.runtime`
+only preserves `runtime.ref` for cache keys and artifact verification; no
+workflow checks it out. LLVM tracks its own `CangjieRuntimeLayout.h`.
 
 ## flatbuffers
 

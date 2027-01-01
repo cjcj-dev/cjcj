@@ -158,10 +158,15 @@ test('stageSelfhostModules and installSelfhostRuntimeIntoSdk install libcangjie-
   put(path.join(outDir, 'lib', tuple, 'libcangjie-runtime.a'), 'AR-A');
   put(path.join(outDir, 'lib', tuple, 'libcangjie-thread.a'), 'THREAD-A');
   put(path.join(outDir, 'lib', tuple, 'libcangjie-aio.a'), 'AIO-A');
+  const header = 'runtime/include/Cangjie.h';
+  put(path.join(sdkDir, header), 'seed');
+  assert.throws(() => installSelfhostRuntimeIntoSdk(outDir, sdkDir, tuple), /missing .*Cangjie\.h/);
+  put(path.join(outDir, header), 'public ABI');
 
   // Green arm: full install into SDK
   const installed = installSelfhostRuntimeIntoSdk(outDir, sdkDir, tuple);
   assert.equal(installed.modules.length, 11);
+  assert.equal(fs.readFileSync(path.join(sdkDir, header), 'utf8'), 'public ABI');
   assert.equal(fs.readFileSync(path.join(sdkDir, 'runtime/lib', tuple, 'libcangjie-runtime.so'), 'utf8'), 'ELF-SO');
   assert.equal(fs.readFileSync(path.join(sdkDir, 'lib', tuple, 'libcangjie-runtime.a'), 'utf8'), 'AR-A');
   for (const pkg of pkgs) {

@@ -320,7 +320,7 @@ export async function installedLanguage(inputs, sdk, platform, work, env) {
   for (const file of [
     bin,
     library + '/libcangjie-runtime.so',
-    sdk + '/runtime/include/schedule.h',
+    sdk + '/runtime/include/Cangjie.h',
     sdk + '/lib/' + platform.tuple + '/libcangjie-std-core.a',
     sdk + '/third_party/llvm/bin/llc',
     sdk + '/third_party/llvm/bin/opt',

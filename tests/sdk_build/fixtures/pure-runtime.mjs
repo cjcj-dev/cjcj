@@ -22,6 +22,7 @@ export function runtimeFixture(dir, key, { omit = '', omitImport = '' } = {}) {
   const wasm = key.startsWith('wasm32');
   const suffix = key === 'windows-x64' ? 'dll' : /^(ios|darwin)/.test(key) ? 'dylib' : 'so';
   const files = [
+    'runtime/include/Cangjie.h',
     'modules/' + tuple + (wasm ? '/rt_wasm.cjo' : '/rt_obj.cjo'),
     'lib/' + tuple + '/libcangjie-runtime.a',
   ];

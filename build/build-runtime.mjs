@@ -181,6 +181,7 @@ function copyArtifact(src, dst) {
   copyTree(src, dst);
 }
 
+const RUNTIME_HEADER = 'runtime/include/Cangjie.h';
 const STARTUP_OBJECTS = ['cjstart.o', 'cjstartdllentry.o', 'cjpgo.o', 'cjNativeStartAndEnd.o'];
 
 function startupObjectsForPlan(plan) {
@@ -202,7 +203,7 @@ export function installSelfhostRuntimeIntoSdk(runtimeOut, sdkDir, tuple) {
   if (!fs.existsSync(path.join(modSrc, 'rt_obj.cjo'))) throw Error('missing pure-Cangjie runtime modules under ' + modSrc);
   const names = fs.readdirSync(modSrc).filter((name) => /^rt_.*\.cjo$/.test(name)).sort();
   const files = [shared, archive, path.join(libDir, 'libcangjie-thread.a'), path.join(libDir, 'libcangjie-aio.a'),
-    ...names.map(name => path.join(modSrc, name))];
+    path.join(runtimeOut, RUNTIME_HEADER), ...names.map(name => path.join(modSrc, name))];
   if (suffix === '.dll') files.push(shared + '.a');
   for (const file of files)
     if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw Error('missing pure-Cangjie runtime artifact ' + file);
@@ -325,6 +326,7 @@ async function verifyNativeRuntime(plan, root, env, sdk) {
 async function normalizeArtifacts(stage, out, plan, sdk, env) {
   const { tuple, installTuple, wasm, suffix } = plan;
   const modules = findModules(stage, installTuple, wasm);
+  copyArtifact(path.join(stage, RUNTIME_HEADER), path.join(out, RUNTIME_HEADER));
   const archives = ['libcangjie-runtime.a'];
   if (!wasm) archives.push('libcangjie-thread.a', 'libcangjie-aio.a');
   const startup = startupObjectsForPlan(plan);

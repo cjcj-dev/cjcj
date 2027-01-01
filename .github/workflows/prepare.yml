@@ -23,7 +23,7 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         required: false
         default: ''
       source_refs:
-        description: 'Source commit overrides, CSV of llvm|runtime=<full 40-hex SHA> (empty = build/pins.json)'
+        description: 'Override llvm source or runtime artifact metadata, CSV of llvm|runtime=<full 40-hex SHA> (empty = build/pins.json)'
         type: string
         required: false
         default: ''
@@ -188,7 +188,7 @@ jobs:
     # Warm fast path: when the runtime, LLVM and cjbind inputs all match a previous run, restore
     # the packed native-base.tar (and Linux runtime-tests.tar) directly BEFORE cloning LLVM
     # (~1 GB / 180k files) instead of restoring ~2GB of unpacked LLVM and re-archiving it. The key
-    # also pins the exact LLVM and GC probe commits in llvm.ref/runtime.ref and the host SDK
+    # also pins the artifact refs (llvm.ref/runtime.ref) and the host SDK
     # (build/pins.json), which the component keys deliberately ignore. On a miss
     # the build steps below still reuse any legacy unpacked entries, while the packed native base
     # remains the only new native cache save.
@@ -508,7 +508,7 @@ jobs:
       run: |-
         mkdir -p ../base
         mv runtime-native-cache/runtime ../base/runtime
-    # The bootstrap seed supplies its binary runtime. Only the Linux GC probes need legacy sources.
+    # The bootstrap seed supplies its binary runtime. Linux GC probes come from cjcjRuntime.
     - name: Stage the published cjcj seed runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
@@ -517,12 +517,10 @@ jobs:
         node build/ci.mjs stage-seed-runtime --platform "$PLATFORM" --sdk ../seed --dir ../base/runtime
     - name: Archive deferred runtime test inputs
       if: startsWith(env.PLATFORM, 'linux-') && steps.native_base_cache.outputs.cache-hit != 'true'
-      env:
-        RUNTIME_COMMIT: ${{ steps.refs.outputs.runtime }}
       run: |-
-        node build/setup.mjs sources --repos runtime --out ../sources --override "runtime=$RUNTIME_COMMIT"
+        node build/setup.mjs sources --repos cjcjRuntime --out ../sources
         mkdir -p ../language
-        cp ../sources/runtime/runtime/tests/gc_unit/{finalizer_trigger,phase_entry_major}.cj ../language/
+        cp ../sources/cjcj-runtime/tests/gc_unit/{finalizer_trigger,phase_entry_major}.cj ../language/
         node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
     - name: Archive the native runtime
       if: steps.native_base_cache.outputs.cache-hit != 'true'

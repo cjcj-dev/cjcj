@@ -58,14 +58,14 @@ test('source pins use full commit SHAs and select the expected tools revision',(
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
-  assert.equal(pins.repos.cjcjRuntime.sha,'685344d25c13007387baad1cff357a7821df6499');
+  assert.equal(pins.repos.cjcjRuntime.sha,'ebdcf91c064578adf8f970d8ac6c637aa877bd00');
   assert.equal(pins.repos.tools.sha,'6980739cecbcce747560284b8cb2f16a5352c63f');
 });
 
 test('standalone std and stdx source pins select the published commits',()=>{
   const {std,stdx}=loadPins().repos;
   assert.deepEqual(std,{url:'https://github.com/cjcj-dev/cjcj-std.git',sha:'640341aa1bf9f66025a3bf926b271c6ddec81494'});
-  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'7f62e3ed5f53a1d96ee832ceca7b0fafe2ee0388'});
+  assert.deepEqual(stdx,{url:'https://github.com/cjcj-dev/cjcj-stdx.git',sha:'e36235c33e5b8c98584106e23943501ba1f22882'});
 });
 
 test('source pins select the expected LLVM revision',()=>{
@@ -2956,7 +2956,7 @@ for(const platform of ['linux-x64','linux-aarch64']){
     put(runtime+'/CMakebuild/gc-unit.status','GATE=PASS\nCPP_SUITE=PASS\nLANGUAGE_TESTS=LANGUAGE_DEFERRED\n');
     put(sdk+'/bin/cjc','#!/bin/sh\ntest "$1" = --version\n',0o755);
     for(const rel of [`runtime/lib/${tuple}/libcangjie-runtime.so`,
-      'runtime/include/schedule.h',`lib/${tuple}/libcangjie-std-core.a`,'third_party/llvm/bin/llc','third_party/llvm/bin/opt'])put(sdk+'/'+rel);
+      'runtime/include/Cangjie.h',`lib/${tuple}/libcangjie-std-core.a`,'third_party/llvm/bin/llc','third_party/llvm/bin/opt'])put(sdk+'/'+rel);
     put(unit+'/language_toolchain.sh','return 99\n');
     const admission=`set -euo pipefail
 source "$(dirname "$0")/language_toolchain.sh"

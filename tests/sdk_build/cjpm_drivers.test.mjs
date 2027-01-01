@@ -243,6 +243,7 @@ test('stage1 hooks compile and execute on seed; the runtime still uses stage1 cj
 test('cjpm runtime builds and verifies separate Wasm thread profiles', linux, t => {
   const { build, put, calls, dir, read } = fixture(t, `
     emit('lib/' + tuple + '/libcangjie-runtime.a', env.CJW_THREADS);
+    emit('runtime/include/Cangjie.h', env.CJW_THREADS);
     emit('modules/' + tuple + '/rt_wasm.cjo', env.CJW_THREADS);
   `);
   put('src/cjcj-runtime/cjpm.toml');
@@ -260,7 +261,7 @@ test('cjpm runtime builds and verifies separate Wasm thread profiles', linux, t 
     assert.equal(call.env.CJCJ_TARGET_PLATFORM, 'wasm32-js');
     const threaded = call.env.CJW_THREADS === 'ON';
     const prefix = threaded ? 'out/install-ON/' : 'out/';
-    for (const file of ['modules/wasm32_js_cjnative/rt_wasm.cjo', 'runtime/lib/wasm32_js_cjnative/libcangjie-runtime.a'])
+    for (const file of ['runtime/include/Cangjie.h', 'modules/wasm32_js_cjnative/rt_wasm.cjo', 'runtime/lib/wasm32_js_cjnative/libcangjie-runtime.a'])
       assert.equal(read(prefix + file), call.env.CJW_THREADS);
   }
   put('sdk/third_party/llvm/bin/llvm-nm', '#!/bin/sh\necho "0 T _Zbad"\n');
@@ -273,6 +274,8 @@ test('cjpm runtime cross builds pass the target tools and install the build scri
     for (const name of ['runtime.a', 'thread.a', 'aio.a']) emit('lib/' + installed + '/libcangjie-' + name);
     for (const name of ['cjstart.o', 'cjNativeStartAndEnd.o', 'cjpgo.o']) emit('lib/' + installed + '/' + name);
     emit('runtime/lib/' + installed + '/libcangjie-runtime.so');
+    emit('runtime/include/Cangjie.h', 'public ABI');
+    emit('runtime/include/private.h');
     emit('modules/' + installed + '/rt_obj.cjo');
   `);
   put('src/cjcj-runtime/cjpm.toml');
@@ -293,6 +296,8 @@ test('cjpm runtime cross builds pass the target tools and install the build scri
   for (const key of ['CJCJ_SYSROOT', 'CC', 'CFLAGS']) assert.equal(call.env[key], undefined);
   assert.equal(call.env.CJCJ_CLANG, dir + '/out.work/target-clang');
   assert.ok(read('out/runtime/lib/' + call.env.CJCJ_TARGET_TUPLE + '/libcangjie-runtime.so'));
+  assert.equal(read('out/runtime/include/Cangjie.h'), 'public ABI');
+  assert.deepEqual(fs.readdirSync(dir + '/out/runtime/include'), ['Cangjie.h']);
   put(reader, '#!/bin/sh\necho "Machine: EM_X86_64"\n');
   assert.match(run().stderr, /expected EM_AARCH64/);
   fs.unlinkSync(path.join(dir, reader));

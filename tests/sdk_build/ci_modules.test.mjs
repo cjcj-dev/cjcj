@@ -1478,7 +1478,7 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   const archive = sdk.find(s => s.name?.startsWith('Archive host SDK core'));
   assert.match(archive.run, /\.host\/compiler\.ref/);
   assert.match(archive.run, /\.host\/version/);
-  // The Linux GC test pin does not affect the LLVM or seed runtime binaries.
+  // Legacy runtime.ref metadata does not affect the LLVM or seed runtime binaries.
   for (const [steps, id] of [[native, 'llvm_cache'], [runtime, 'runtime_cache']]) {
     const key = steps.find(s => s.id === id).with.key;
     assert.ok(!/refs\.outputs\.runtime }}/.test(key) && !/pin_hash\.outputs\.runtime }}/.test(key), key);
@@ -1690,9 +1690,9 @@ test('Prepare stages the published seed runtime beside the LLVM shards', () => {
     assert.equal(runs(steps, 'unpack-apple-sdks'), -1);
     assert.match(steps[build].run, /fetch-release-seed --version 0\.0\.7 --platforms "\$PLATFORM".*\n.*unpack-sdk .*release-sdk\.zip".*\n.*stage-seed-runtime --platform "\$PLATFORM" --sdk \.\.\/seed --dir \.\.\/base\/runtime$/);
     const language = steps[runs(steps, '--archive runtime-tests.tar')];
-    assert.equal(language.env.RUNTIME_COMMIT, '${{ steps.refs.outputs.runtime }}');
-    assert.match(language.run, /sources --repos runtime --out \.\.\/sources --override "runtime=\$RUNTIME_COMMIT"/);
-    assert.match(language.run, /finalizer_trigger,phase_entry_major.*\n.*--dir \.\.\/language$/);
+    assert.match(language.run, /sources --repos cjcjRuntime --out \.\.\/sources$/m);
+    assert.ok(language.run.includes('cp ../sources/cjcj-runtime/tests/gc_unit/{finalizer_trigger,phase_entry_major}.cj ../language/'));
+    assert.match(language.run, /pack --archive runtime-tests\.tar --dir \.\.\/language$/);
     assert.equal(language.if, "startsWith(env.PLATFORM, 'linux-') && " + gate);
     assert.match(steps[runs(steps, '--archive native-runtime.tar')].run, /pack .*--dir \.\.\/base\/runtime$/);
     const uploads = steps.filter(isUpload);
@@ -1714,7 +1714,7 @@ test('Prepare stages the published seed runtime beside the LLVM shards', () => {
   }
 });
 
-test('Prepare only fetches the legacy checkout for deferred Linux GC inputs', () => {
+test('workflows preserve runtime.ref metadata without fetching the legacy runtime', () => {
   const { jobs } = workflow('prepare');
   const refs = jobs['llvm-probe-linux-x64'].steps.find(s => s.id === 'refs');
   assert.doesNotMatch(refs.run, /--repos/);
@@ -1724,13 +1724,8 @@ test('Prepare only fetches the legacy checkout for deferred Linux GC inputs', ()
     for (const lane of ['llvm-probe', 'native-runtime', 'native-base'])
       assert.deepEqual(jobs[lane + '-' + platform].steps.find(s => s.id === 'refs'), refs);
   }
-  for (const [name, job] of Object.entries(jobs)) {
-    for (const step of job.steps ?? []) {
-      if (!/--repos (?:\w+,)*runtime\b/.test(step.run ?? '')) continue;
-      assert.match(name, /^native-runtime-/);
-      assert.equal(step.name, 'Archive deferred runtime test inputs');
-    }
-  }
+  for (const { file, job, step } of allSteps())
+    assert.doesNotMatch(step.run ?? '', /--repos(?:\s+|=)["']?(?:\w+,)*runtime\b/, `${file}: ${job}`);
 });
 
 test('native source keys resolve exact pins and overrides without a checkout', () => {
@@ -2139,7 +2134,7 @@ test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache ke
   hostPythonBump.toolchains.python['linux-x64'].sha256 = '0'.repeat(64);
   assert.notEqual(componentPinHash('llvm', 'darwin-x64', hostPythonBump), initial.llvm);
 
-  // The legacy pin is for GC probes, not the std or cross SDK sources.
+  // The legacy pin is artifact metadata, not a std or cross SDK source.
   const rtBump = structuredClone(base);
   rtBump.repos.runtime.sha = SHA_B;
   assert.equal(componentPinHash('llvm', 'darwin-x64', rtBump), initial.llvm, 'runtime bump must not invalidate llvm');
@@ -2714,7 +2709,7 @@ test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
   assert.ok(workflow('release').jobs.publish['timeout-minutes'] <= 30);
 });
 
-test('native cache keys isolate GC probes and compiler bounds inputs', () => {
+test('native cache keys isolate legacy runtime metadata and compiler bounds inputs', () => {
   // runtime_core drops only repos.runtime.sha from the runtime pin slice.
   const pins = JSON.parse(fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8'));
   const bumped = structuredClone(pins); bumped.repos.runtime.sha = '1'.repeat(40);

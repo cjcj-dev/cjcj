@@ -67,7 +67,7 @@ export function resolveSccachePath(sccachePath, { exists = isFile } = {}) {
   return file;
 }
 
-// runtime_core excludes the legacy GC test pin: the native runtime comes from the seed SDK.
+// runtime_core excludes the legacy runtime.ref metadata, but includes cjcjRuntime.
 export const PIN_HASH_COMPONENTS = Object.freeze(['llvm', 'runtime', 'runtime_core', 'stdlib', 'extras', 'cross']);
 
 function canonicalObject(value) {

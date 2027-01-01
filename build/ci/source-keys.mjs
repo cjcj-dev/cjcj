@@ -1,7 +1,6 @@
 /**
- * Resolve native-base provenance before any checkout. cjcj-llvm tracks its own
- * runtime layout header; the legacy runtime commit identifies the Linux GC
- * probes. Neither ref identifies std, which has its own component pin.
+ * Preserve the llvm.ref/runtime.ref pair expected by native-base and SDK
+ * archives. The legacy runtime ref is metadata only; cjcjRuntime pins the GC probes.
  */
 export function nativeSourceKeys(repos, overrides = {}) {
   const keys = {};

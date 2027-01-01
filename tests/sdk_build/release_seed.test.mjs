@@ -398,7 +398,7 @@ test('verified Windows ZIP seed unpacks on Linux and stages only native runtime 
   const tuple = 'windows_x86_64_cjnative';
   const lib = 'lib/' + tuple + '/';
   const dll = 'runtime/' + lib + 'libcangjie-runtime.dll';
-  const required = [dll, dll + '.a', 'runtime/include/schedule.h',
+  const required = [dll, dll + '.a', 'runtime/include/Cangjie.h',
     ...['libcangjie-runtime.a', 'libcangjie-thread.a', 'libcangjie-aio.a',
       'cjstart.o', 'cjstartdllentry.o'].map(name => lib + name)];
   const excluded = [lib + 'libboundscheck-static.a', 'runtime/' + lib + 'libboundscheck.dll',
