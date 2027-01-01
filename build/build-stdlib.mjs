@@ -19,7 +19,11 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
-import { runStdlibPackageShard, useStdlibPackageShards, exportStdlibPackages } from './ci/stdlib-shards.mjs';
+import { prepareCjpmBuild, hasCjpmManifest, targetTriple } from './lib/cjpm.mjs';
+import {
+  buildStdlibMembers, exportStdlibMembers, stdlibMembers,
+  runStdlibPackageShard, useStdlibPackageShards, exportStdlibPackages,
+} from './ci/stdlib-shards.mjs';
 import {
   cleanSdkEnvironment,
   pathEnvironment,
@@ -38,6 +42,7 @@ import {
   setIosCrossEnvironment,
 } from './lib/darwin-cross.mjs';
 import {
+  WASM_TARGETS,
   checkDarwinArch,
   crossHostOnLinux,
   crossTuples,
@@ -658,12 +663,12 @@ export const wasiRunner =
   ].join('\n') + '\n';
 // Compiler toolchain basename and runtime/stdlib/build.py TARGET_DICTIONARY value.
 const crossAstTargets = {
-  'android-aarch64': ['android_aarch64', 'aarch64-linux-android23'],
-  'ohos-aarch64': ['ohos_aarch64_clang', 'aarch64-linux-ohos'],
-  'ohos-x86_64': ['ohos_x86_64_clang', 'x86_64-linux-ohos'],
-  'ios-aarch64': ['ios_arm64', 'arm64-apple-ios11'],
-  'ios-simulator-aarch64': ['ios_simulator_arm64', 'arm64-apple-ios11-simulator'],
-  'ios-simulator-x86_64': ['ios_simulator_x86_64', 'x86_64-apple-ios11-simulator'],
+  'android-aarch64': 'android_aarch64',
+  'ohos-aarch64': 'ohos_aarch64_clang',
+  'ohos-x86_64': 'ohos_x86_64_clang',
+  'ios-aarch64': 'ios_arm64',
+  'ios-simulator-aarch64': 'ios_simulator_arm64',
+  'ios-simulator-x86_64': 'ios_simulator_x86_64',
 };
 // iOS links compiler-rt from Xcode's clang, which no Linux clang package ships.
 // setup.mjs packs those archives beside the SDKs.
@@ -677,7 +682,8 @@ function iosToolchainOnLinux(cross, env, work) {
   return { config, sysroot, tool: config.prefix + '/bin', libs: [rt] };
 }
 function crossToolchain(cross, env, work) {
-  const [name, triple] = crossAstTargets[cross];
+  const name = crossAstTargets[cross];
+  const triple = targetTriple(cross);
   let tool;
   let sysroot;
   let ar;
@@ -924,6 +930,47 @@ export function stdlibNativeTargetArgs({ os, stdlib, snap }) {
     '--target-lib=' + norm(snap),
   ];
 }
+function hostStdlibPackages(stdlib) {
+  const members = stdlibMembers(stdlib);
+  if (members) return members;
+  const packages = discoverPackages(path.join(stdlib, 'libs/std'));
+  packages.delete('std.interop.arkts'); // OHOS only. Shards are host-only.
+  if (!packages.size) throw Error('no stdlib packages in ' + stdlib);
+  return new Map([...packages.keys()].map(name => [name, null]));
+}
+
+function stdlibCjpmBuild({ options, stdlib, sdk, work, tuple, runtime, include, env, threads = false }) {
+  const { stage, cross } = options;
+  const bootstrap = Boolean(stdlibDisposableOptimization(stage, cross));
+  const wasm = WASM_TARGETS.includes(cross);
+  const local = !wasm && options['local-mode-api'] ? 'on' : 'off';
+  const flags = [
+    '--warn-off=deprecated', '--experimental', '--enable-local-mode',
+    '--cfg=local_mode_api=' + local,
+    '--cfg=arkts_interop=' + (cross?.startsWith('ohos-') ? 'on' : 'off'),
+  ];
+  return prepareCjpmBuild({
+    options, cwd: stdlib, sdk, key: cross || sdkPlatform(options.platform).key, tuple,
+    targetDir: path.join(work, threads ? 'cjpm-threads' : 'cjpm'),
+    optLevel: bootstrap ? '1' : '2',
+    args: [
+      ...(bootstrap ? ['--runtime-abi=legacy-c'] : []),
+      ...(threads ? ['--wasm-threads'] : []),
+      '--override-compile-option', flags.join(' '),
+    ],
+    env: {
+      ...env,
+      CJCJ_STDLIB_STAGE: stage || 'cross',
+      CJCJ_RUNTIME_ROOT: runtime,
+      CJCJ_PCRE2_SOURCE: path.resolve(options.sources, 'pcre2'),
+      CJCJ_COMPILER_INCLUDE: include,
+      CJW_THREADS: threads ? 'ON' : 'OFF',
+      CJCJ_STDLIB_LTO_BC: bootstrap ? 'off' : 'on',
+      CJCJ_LOCAL_MODE_API: local,
+    },
+  });
+}
+
 async function buildStdPass(options, crossSdk) {
   const src = path.resolve(options.sources);
   const stdlib = src + '/runtime/stdlib';
@@ -934,7 +981,7 @@ async function buildStdPass(options, crossSdk) {
   const tuple = cross ? crossTuples[cross] : platform.tuple;
   const darwinSdk = crossSdk && (darwinX64OnArm(platform) || darwinOnLinux(platform)) ? crossSdk : null;
   const winCrossSdk = crossSdk && winX64OnLinux(platform) ? crossSdk : null;
-  const wasm = ['wasm32-wasi', 'wasm32-wasip2', 'wasm32-wasip3', 'wasm32-js'].includes(cross);
+  const wasm = WASM_TARGETS.includes(cross);
   if (
     !tuple ||
     (cross && !wasm && !Object.hasOwn(crossAstTargets, cross)) ||
@@ -962,11 +1009,11 @@ async function buildStdPass(options, crossSdk) {
     crossSdk || (cross ? !wasm : options.include !== undefined)
       ? requireCompilerInclude(options.include)
       : undefined;
-  const py = await resolveHostPython(parent);
+  const nativeBuild = hasCjpmManifest(stdlib);
   ensureDir(work);
   // stdlib's Pcre2.cmake appends /pcre2 to third_party/pcre2. The upstream
   // checkout already starts at the project root, as required by pcre2Objects.
-  copySource(src + '/pcre2', stdlib + '/third_party/pcre2/pcre2');
+  if (!nativeBuild) copySource(src + '/pcre2', stdlib + '/third_party/pcre2/pcre2');
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
   let hostKey = platform.key;
@@ -1029,7 +1076,16 @@ async function buildStdPass(options, crossSdk) {
         copyTree(path.join(install, rt), path.join(install, lib, 'libcangjie-runtime.a'));
         inputs.push(prefix + runtimeModule);
       }
-      if (cmakeGuest) {
+      if (nativeBuild) {
+        const build = stdlibCjpmBuild({
+          options, stdlib, sdk, work, tuple, runtime: path.join(runtime, prefix), threads: Boolean(prefix),
+          env: { ...env, CJCJ_WASI_SYSROOT: sdk + '/' + SYSROOT_DIR },
+        });
+        build.run();
+        fs.accessSync(path.join(build.prefix, mods, 'std.core.cjo'));
+        fs.accessSync(path.join(build.prefix, lib, 'libcangjie-std-core.a'));
+        installStd(build.prefix, install, tuple);
+      } else if (cmakeGuest) {
         const guest = work + (prefix ? '/wasm-threads' : '/wasm');
         const args =
           '--import-path=' + guest + '/modules/' + tuple + (prefix ? ' --wasm-threads' : '');
@@ -1078,7 +1134,7 @@ async function buildStdPass(options, crossSdk) {
       inputs.push(prefix + rt);
       outputs.push(prefix + 'runtime/lib/' + tuple);
       // Older sources have only the single-profile stdlib builder.
-      if (prefix && !cmakeGuest) continue;
+      if (prefix && !nativeBuild && !cmakeGuest) continue;
       // Build the command SDK with the same host compiler that produced the
       // WASI overlay. A packaged cross compiler may not run on the build host.
       if (!prefix && cross === 'wasm32-wasi' &&
@@ -1115,15 +1171,7 @@ async function buildStdPass(options, crossSdk) {
     }
     return;
   }
-  const buildType = stdlibBuildType(options.stage, cross);
-  const buildArgs = ['build', '-t', buildType, '--jobs', jobCount];
-  let stdlibBuildDir = stdlib + '/build/build';
-  // build.py cleans the CMake trees and copies the environment into configure.
-  // This also initializes launchers in nested CMake builds such as pcre2.
-  const buildPy = (...args) => run(py, ['-I', 'build.py', ...args], { cwd: stdlib, env });
-  // Each pass consumes a different compiler/stdlib combination. An old Ninja
-  // graph embeds the previous SDK paths even when the target tuple is unchanged.
-  buildPy('clean');
+  let target;
   if (!cross) {
     const hostExe = crossSdk ? '' : platform.exe;
     for (const rel of [
@@ -1134,6 +1182,41 @@ async function buildStdPass(options, crossSdk) {
     ])
       if (!fs.statSync(path.join(sdk, rel)).isFile())
         throw Error('missing standard-library input: ' + rel);
+  } else {
+    delete env.CMAKE_TOOLCHAIN_FILE;
+    target = crossToolchain(cross, env, work);
+    const ast = work + '/ast';
+    crossAst(src, target, ast, jobCount);
+    const rel = roots[0] + '/libcangjie-ast-support.a';
+    copyTree(ast + '/' + rel, sdk + '/' + rel);
+  }
+  const finish = { options, platform, tuple, out, parent, runtime, include, sdk, darwinSdk, darwinCross, winCrossSdk };
+  if (nativeBuild) {
+    copyRuntimeModules(runtime, path.join(sdk, 'modules', tuple), tuple);
+    if (target) Object.assign(env, {
+      CANGJIE_TARGET_TOOLCHAIN: target.tool, CANGJIE_TARGET_SYSROOT: target.sysroot,
+      CC: target.defs.CMAKE_C_COMPILER, CXX: target.defs.CMAKE_CXX_COMPILER, AR: target.defs.CMAKE_AR,
+    });
+    const build = stdlibCjpmBuild({ options, stdlib, sdk, work, tuple, runtime, include, env });
+    const members = shardOptions.length ? hostStdlibPackages(stdlib) : undefined;
+    const packageBuild = { members, build, tuple, shared: platform.shared };
+    const install = buildStdlibMembers({ ...packageBuild, shard: packageShard, shards: packageShards, out });
+    if (packageShard !== undefined) return;
+    finishStd({ ...finish, install });
+    if (packageShardOut !== undefined) exportStdlibMembers({ ...packageBuild, out: packageShardOut });
+    return;
+  }
+  const py = await resolveHostPython(parent);
+  const buildType = stdlibBuildType(options.stage, cross);
+  const buildArgs = ['build', '-t', buildType, '--jobs', jobCount];
+  let stdlibBuildDir = stdlib + '/build/build';
+  // build.py cleans the CMake trees and copies the environment into configure.
+  // This also initializes launchers in nested CMake builds such as pcre2.
+  const buildPy = (...args) => run(py, ['-I', 'build.py', ...args], { cwd: stdlib, env });
+  // Each pass consumes a different compiler/stdlib combination. An old Ninja
+  // graph embeds the previous SDK paths even when the target tuple is unchanged.
+  buildPy('clean');
+  if (!cross) {
     if (darwinSdk) {
       delete env.CMAKE_TOOLCHAIN_FILE;
       stdlibBuildDir = stdlib + '/build/build-libs-' + platform.triple;
@@ -1194,12 +1277,6 @@ async function buildStdPass(options, crossSdk) {
     }
     if (options['local-mode-api']) buildArgs.push('--local_mode_api');
   } else {
-    delete env.CMAKE_TOOLCHAIN_FILE;
-    const target = crossToolchain(cross, env, work);
-    const ast = work + '/ast';
-    crossAst(src, target, ast, jobCount);
-    const rel = roots[0] + '/libcangjie-ast-support.a';
-    copyTree(ast + '/' + rel, sdk + '/' + rel);
     const modules = stdlib + '/build/build-libs-' + target.triple + '/modules/' + tuple;
     ensureDir(modules);
     ensureDir(sdk + '/modules');
@@ -1229,17 +1306,17 @@ async function buildStdPass(options, crossSdk) {
   if (packageShards !== undefined)
     useStdlibPackageShards({ env, shards: packageShards, tuple, build: stdlibBuildDir });
   buildPy(...buildArgs);
-  finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, darwinCross, winCrossSdk });
+  const install = fs.mkdtempSync(work + '/install-');
+  buildPy('install', '--prefix', install);
+  finishStd({ ...finish, install });
   // Only a std whose install and required-output checks passed may supply other jobs.
   if (packageShardOut !== undefined)
     exportStdlibPackages({ build: stdlibBuildDir, tuple, out: packageShardOut });
 }
 
-function finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, darwinCross, winCrossSdk }) {
+function finishStd({ options, platform, tuple, out, parent, runtime, include, install, sdk, darwinSdk, darwinCross, winCrossSdk }) {
   const cross = options.cross;
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
-  const install = fs.mkdtempSync(out + '.work/install-');
-  buildPy('install', '--prefix', install);
   const required = requiredStdOutputs({
     stage: options.stage,
     cross,

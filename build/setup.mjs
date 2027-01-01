@@ -37,7 +37,12 @@ import { downloadFile, gitFetchCommit } from './lib/download.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { checkDarwinArch, checkDarwinX64, darwinOnLinux, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
 
-const { toolchains, hostSdk, crossSdks, repos } = loadPins();
+const { toolchains, hostSdk, crossSdks, repos: pinnedRepos } = loadPins();
+// Before the first pin, opt in with --repos cjcjLibs --override cjcjLibs=<commit>.
+const repos = {
+  cjcjLibs: { url: 'https://github.com/cjcj-dev/cjcj-libs.git' },
+  ...pinnedRepos,
+};
 
 export function cjbindCacheRef(platform, pins = { toolchains, hostSdk }) {
   const { cjbind } = pins.toolchains;
@@ -646,6 +651,7 @@ function hostLipo() {
 // CjcjSelfhost.cmake's relative layout (`../../cjcj-runtime`).
 export const REPO_CHECKOUT_DIRS = Object.freeze({
   cjcjRuntime: 'cjcj-runtime',
+  cjcjLibs: 'cjcj-libs',
 });
 
 export function repoCheckoutDir(out, name) {
@@ -715,8 +721,11 @@ async function setup(options) {
   if (sub === 'sources') {
     const overrides = Object.fromEntries((options.override || []).map((pair) => pair.split('=')));
     const keys = [...new Set(options.repos.split(','))];
-    for (const name of keys)
+    for (const name of keys) {
       if (!Object.hasOwn(repos, name)) throw Error('unknown repo ' + name);
+      if (!repos[name].sha && !overrides[name])
+        throw Error(`${name} is not pinned yet. Supply --override ${name}=<40-hex commit>`);
+    }
     for (const name of Object.keys(overrides))
       if (!keys.includes(name)) throw Error('unused source override ' + name);
     // Each checkout owns a distinct directory. Keep the synchronous Git retry

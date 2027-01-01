@@ -9,6 +9,7 @@ import {
   run,
   runCapture,
 } from './common.mjs';
+import { prepareCjpmBuild, hasCjpmManifest } from './lib/cjpm.mjs';
 import { jobs } from './lib/budget.mjs';
 import {
   darwinCrossConfig, darwinCrossEnvironment, finalizeDarwinBinary, iosCrossConfig,
@@ -357,11 +358,35 @@ async function runBuildRuntime(options) {
   const env = { ...nativeBuildEnvironment(platform), CANGJIE_BUILD_JOBS: parallel };
   configureSelfhostRuntimeEnv({ platform, cross, sdk, sources, cjcjRuntime, selfhostRuntime: options['selfhost-runtime'], env });
   const targetArgs = configureTarget(plan, work, options, env);
+  const native = hasCjpmManifest(cjcjRuntime);
   const threaded = ['wasm32-wasi', 'wasm32-js'].includes(plan.key);
   for (const mode of threaded ? ['OFF', 'ON'] : ['OFF']) {
     const id = plan.key + '-' + mode;
-    const buildDir = path.join(work, 'cmake-' + id);
+    const dest = mode === 'ON' ? path.join(out, 'install-ON') : out;
+    if (native) {
+      const toolchain = plan.apple || plan.windows;
+      const build = prepareCjpmBuild({
+        options, cwd: cjcjRuntime, sdk, key: plan.key, tuple: plan.tuple,
+        targetDir: path.join(work, 'cjpm-' + id),
+        args: ['--freestanding', ...(mode === 'ON' ? ['--wasm-threads'] : [])],
+        env: {
+          ...env, CJW_THREADS: mode,
+          CJCJ_BUILD_NATIVE: plan.wasm ? 'OFF' : 'ON',
+          CJCJ_BUILD_WASM: plan.wasm ? 'ON' : 'OFF',
+          ...(toolchain ? { CC: toolchain.cc, AR: toolchain.ar, NM: toolchain.nm } : {}),
+          ...(env.RT_CLANG ? { CC: path.join(work, 'target-clang') } : {}),
+        },
+      });
+      build.run();
+      assertPureCangjieCompileGuard(cjcjRuntime, build.targetDir);
+      const stage = [build.prefix, path.join(build.release, 'runtime'), build.release]
+        .find(root => fs.existsSync(path.join(root, 'lib', plan.tuple, 'libcangjie-runtime.a')));
+      if (!stage) throw Error('missing cjpm runtime install under ' + build.targetDir);
+      await normalizeArtifacts(stage, dest, { ...plan, installTuple: plan.tuple }, sdk, env);
+      continue;
+    }
     const prefix = path.join(work, 'install-' + id);
+    const buildDir = path.join(work, 'cmake-' + id);
     fs.rmSync(buildDir, { recursive: true, force: true });
     fs.rmSync(prefix, { recursive: true, force: true });
     const opts = { cwd: cjcjRuntime, env };
@@ -376,7 +401,7 @@ async function runBuildRuntime(options) {
     run('cmake', ['--build', buildDir, '--parallel', parallel], opts);
     run('cmake', ['--install', buildDir], opts);
     assertPureCangjieCompileGuard(cjcjRuntime, buildDir);
-    await normalizeArtifacts(prefix, mode === 'ON' ? path.join(out, 'install-ON') : out, plan, sdk, env);
+    await normalizeArtifacts(prefix, dest, plan, sdk, env);
   }
   if (options['install-into-sdk']) {
     const dest = path.resolve(options['install-into-sdk']);

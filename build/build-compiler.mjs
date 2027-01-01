@@ -586,6 +586,10 @@ export function startStage(
     'bin/cjc-stage1' + platform.exe,
     'bin/cjc-frontend' + platform.exe,
     'tools/bin/chir-dis' + platform.exe,
+    // Native runtime, stdlib and extras builds still need the runnable seed
+    // package manager until the tools workspace installs its replacement.
+    'tools/bin/cjpm' + platform.exe,
+    'tools/config/cangjie-repo.toml',
   ]) {
     if (sync.lstatSync(path.join(parent, rel), { throwIfNoEntry: false })) {
       rmrf(path.join(out, rel));

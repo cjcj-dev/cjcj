@@ -3734,6 +3734,18 @@ function seedMingw(root,tag,objects=WINDOWS_CRT_OBJECTS){
   put(path.join(root,'third_party/mingw/bin/mingw-tool.exe'),tag+':tool');
 }
 
+test('native stages retain the seed package manager for subsequent SDK builds',t=>{
+  const {parent,host,native,std,out,p}=startStageFixture(t,'linux-x64');
+  for(const file of ['tools/bin/cjpm','tools/config/cangjie-repo.toml']){
+    put(path.join(parent,file),'seed');
+    put(path.join(host,file),'old host');
+  }
+  startStage(parent,host,native,std,out,p);
+  for(const file of ['tools/bin/cjpm','tools/config/cangjie-repo.toml'])
+    assert.equal(fs.readFileSync(path.join(out,file),'utf8'),'seed');
+  assert.equal(fs.existsSync(path.join(out,'tools/bin/LSPServer')),false);
+});
+
 test('startStage takes cjdb libraries from the native compiler without importing its runtime',t=>{
   for(const platform of ['linux-x64','linux-aarch64','darwin-x64','darwin-arm64','windows-x64']){
     const {parent,host,native,std,out,p}=startStageFixture(t,platform);
