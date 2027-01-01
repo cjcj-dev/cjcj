@@ -351,7 +351,6 @@ struct MutexLockLower {
 
   static constexpr char StubFuncName[] = "CJMutexLockStub";
   static constexpr char RTSlowPathName[] = "CJ_MCC_MutexLockSlowPath";
-  static constexpr char GetCJThreadIDName[] = "GetCJThreadIdForMutexOpt";
 
   void eraseCallerTLSRefresh(CallInst *Lock) {
     auto *Load = dyn_cast<LoadInst>(Lock->getNextNode());
@@ -426,19 +425,8 @@ struct MutexLockLower {
     Value *OwnCountInc =
         IRB.CreateAdd(MutexOwnCount, ConstantInt::get(IRB.getInt64Ty(), 1));
     IRB.CreateStore(OwnCountInc, MutexOwnCountPtr);
-    FunctionType *FuncType = FunctionType::get(IRB.getInt64Ty(), false);
-    auto *GetCJThreadIdFunc = dyn_cast<Function>(
-        F->getParent()
-            ->getOrInsertFunction(GetCJThreadIDName, FuncType)
-            .getCallee());
-    GetCJThreadIdFunc->addFnAttr(
-        Attribute::get(F->getContext(), "gc-leaf-function"));
-    GetCJThreadIdFunc->addFnAttr(Attribute::get(F->getContext(), "cj-runtime"));
-    GetCJThreadIdFunc->setCallingConv(CallingConv::CangjieGC);
-    GetCJThreadIdFunc->setUnnamedAddr(GlobalValue::UnnamedAddr::Local);
-    auto *CallInst = IRB.CreateCall(GetCJThreadIdFunc);
-    CallInst->setCallingConv(CallingConv::CangjieGC);
-    auto *StoreInst = IRB.CreateStore(CallInst, MutexCjthreadIdPtr);
+    Value *ThreadId = IRB.CreateIntrinsic(Intrinsic::cj_get_thread_id, {});
+    auto *StoreInst = IRB.CreateStore(ThreadId, MutexCjthreadIdPtr);
     StoreInst->setAtomic(AtomicOrdering::Release);
     IRB.CreateRetVoid();
 
@@ -460,6 +448,10 @@ struct MutexLockLower {
 
   bool optCJMutexLock() {
     if (!F->hasCangjieGC() || CJTsanSupport)
+      return false;
+    // Only these targets select llvm.cj.get.thread.id.
+    const Triple &TT = F->getParent()->getTargetTriple();
+    if (TT.getArch() != Triple::x86_64 && !TT.isAArch64())
       return false;
 
     SetVector<CallBase *> CallBases;
@@ -516,7 +508,6 @@ struct MutexLockLower {
 
 constexpr char MutexLockLower::StubFuncName[];
 constexpr char MutexLockLower::RTSlowPathName[];
-constexpr char MutexLockLower::GetCJThreadIDName[];
 
 // Eliminate an unsigned bounds check implied by a dominating check.
 struct ICmpOptimization {

@@ -234,7 +234,6 @@ static constexpr StringLiteral PrivateRuntimeABI[] = {
     "CJ_MRT_PreInitializePackage",
     "CJ_MRT_Sleep",
     "CJ_Safepoint_Stub",
-    "GetCJThreadIdForMutexOpt",
     "SetDebugLocation",
 };
 
@@ -332,6 +331,7 @@ static bool isCangjiePrivateIntrinsic(Intrinsic::ID ID) {
   case Intrinsic::cj_get_allocated_heap_size:
   case Intrinsic::cj_get_max_heap_size:
   case Intrinsic::cj_dump_heap_data:
+  case Intrinsic::cj_get_thread_id:
   case Intrinsic::cj_get_thread_number:
   case Intrinsic::cj_get_blocking_thread_number:
   case Intrinsic::cj_get_native_thread_number:
