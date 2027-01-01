@@ -18,10 +18,10 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
         return false
     }
     se.SetTy(TypeManager.GetInvalidTy())
-    if (se.baseExpr.isNone() || se.indexExprs.isEmpty()) {
+    let baseExpr = se.baseExpr ?? return false
+    if (se.indexExprs.isEmpty()) {
         return false
     }
-    let baseExpr = se.baseExpr.getOrThrow()
     SetIsNotAlone(baseExpr)
     var baseTy = synthesizer(SynPos.EXPR_ARG, baseExpr)
     let indexTys = ArrayList<Ty>()
@@ -52,7 +52,7 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
     }
     try (ds = DiagSuppressor(diag)) {
         DesugarOperatorOverloadExpr(ctx, se)
-        let desugarExpr = se.desugarExpr.getOrThrow()
+        let desugarExpr = RequireDesugaredCall(se)
         let isWellTyped = if (let Some(targetTy) <- target) {
             checker(targetTy, desugarExpr)
         } else {
@@ -61,10 +61,8 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
         if (isWellTyped) {
             ds.ReportDiag()
             se.SetTy(desugarExpr.GetTy().getOrThrow())
-            CJC_ASSERT((desugarExpr as CallExpr).isSome())
-            let desugaredCall = (desugarExpr as CallExpr).getOrThrow()
-            CJC_ASSERT(desugaredCall.resolvedFunction.isSome())
-            let fd = desugaredCall.resolvedFunction.getOrThrow()
+            CJC_ASSERT(desugarExpr.resolvedFunction.isSome())
+            let fd = desugarExpr.resolvedFunction.getOrThrow()
             if ((let Some(ty) <- fd.GetTy()) && (let Some(ft) <- (ty as FuncTy))) {
                 se.resolvedMode = ft.retMode
             }
@@ -73,7 +71,7 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
             return true
         }
         let synTy = synthesizer(SynPos.EXPR_ARG, desugarExpr)
-        let retTyMismatch = target.isSome() && Ty.IsTyCorrect(target.getOrThrow()) && Ty.IsTyCorrect(synTy)
+        let retTyMismatch = Ty.IsTyCorrect(target) && Ty.IsTyCorrect(synTy)
         RecoverToSubscriptExpr(se)
         baseTy = typeManager.ReplaceIdealTy(baseTy)
         let recoveredBase = se.baseExpr.getOrThrow()
@@ -81,16 +79,16 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
         for (idx in 0..se.indexExprs.size) {
             indexTys[idx] = typeManager.ReplaceIdealTy(indexTys[idx])
             let indexExpr = se.indexExprs[idx]
-            indexExpr.SetTy(if (Ty.IsTyCorrect(indexExpr.GetTy())) {
-                indexExpr.GetTy().getOrThrow()
+            indexExpr.SetTy(if (let Some(ty) <- indexExpr.GetTy() && Ty.IsTyCorrect(ty)) {
+                ty
             } else {
                 indexTys[idx]
             })
         }
         if (!ds.HasError() && se.ShouldDiagnose(allowCompilerAdd: true)) {
             ds.ReportDiag()
-            if (retTyMismatch) {
-                DiagMismatchedTypesWithFoundTy(diag, se, target.getOrThrow(), synTy)
+            if (retTyMismatch && let Some(expected) <- target) {
+                DiagMismatchedTypesWithFoundTy(diag, se, expected, synTy)
             } else {
                 DiagInvalidSubscriptExpr(diag, se, baseTy, indexTys)
             }
@@ -103,21 +101,19 @@ public func ChkSubscriptExpr(typeManager: TypeManager, ctx: ASTContext, target: 
 private func ChkTupleAccess(typeManager: TypeManager, _: ASTContext, target: Option<Ty>,
     se: SubscriptExpr, tupleTy: TupleTy, checker: (Ty, Expr) -> Bool,
     diag: BasicDiagnosticEngine): Bool {
-    if (se.baseExpr.isNone() || se.indexExprs.size != 1) {
+    let base = se.baseExpr ?? return false
+    if (se.indexExprs.size != 1) {
         return false
     }
     let indexExpr = se.indexExprs[0]
-    if ((indexExpr as LitConstExpr).isNone()) {
+    let literalIndex = if (let Some(lit) <- (indexExpr as LitConstExpr) &&
+        checker(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64), indexExpr)) {
+        lit
+    } else {
         let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_builtin_invalid_index, indexExpr, arguments: ["tuple"])
         builder.Emit()
         return false
     }
-    if (!checker(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64), indexExpr)) {
-        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_builtin_invalid_index, indexExpr, arguments: ["tuple"])
-        builder.Emit()
-        return false
-    }
-    let literalIndex = (indexExpr as LitConstExpr).getOrThrow()
     let index = literalIndex.constNumValue.asInt.Uint64()
     if (index >= UInt64(tupleTy.typeArgs.size)) {
         if (se.ShouldDiagnose(allowCompilerAdd: true)) {
@@ -127,12 +123,11 @@ private func ChkTupleAccess(typeManager: TypeManager, _: ASTContext, target: Opt
         return false
     }
     let indexValue = Int64(index)
-    if (let None <- target) {
+    let targetTy = if (let Some(ty) <- target) { ty } else {
         se.SetTy(tupleTy.typeArgs[indexValue])
         return true
     }
-    let targetTy = target.getOrThrow()
-    if (let Some(tupleLit) <- (se.baseExpr.getOrThrow() as TupleLit)) {
+    if (let Some(tupleLit) <- (base as TupleLit)) {
         CJC_ASSERT(indexValue < tupleLit.children.size)
         if (!checker(targetTy, tupleLit.children[indexValue])) {
             tupleLit.SetTy(TypeManager.GetInvalidTy())

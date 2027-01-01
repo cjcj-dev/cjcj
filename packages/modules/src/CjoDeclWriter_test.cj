@@ -358,6 +358,44 @@ class CjoFuncBodyAlwaysFlagTest {
     }
 
     @TestCase
+    func cacheRestorationRechecksExportedBodiesAndLocalConstants(): Unit {
+        let pkg = Package("cached")
+        let file = File()
+        file.filePath = "source.cj"
+        file.begin = Position(7, 1, 1)
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let ty = PrimitiveTy(TypeKind.TYPE_INT64)
+        let decls = HashMap<String, Decl>()
+        for (name in ["exported", "localConst", "ordinary"]) {
+            let fn = MakeFunc(name, file, pkg.fullPackageName, ty)
+            fn.rawMangleName = name
+            fn.isConst = name == "exported"
+            if (name == "localConst") {
+                let local = VarDecl()
+                local.isConst = true
+                local.SetTy(ty)
+                fn.funcBody.getOrThrow().body.getOrThrow().body.add(local)
+            }
+            file.decls.add(fn)
+            decls[name] = fn
+        }
+        let services = CjoRoundTripServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O0,
+            diag: services, typeManager: services)
+        for (decl in decls.values()) { decl.toBeCompiled = false }
+        let loader = CjoSignatureMaterializer(pkg.fullPackageName, pkg, HashMap<UInt32, File>([(1u32, file)]),
+            HashMap<UInt64, File>([(file.begin.fileID, file)]), ArrayList<Package>(), HashMap<String, PackageDecl>(),
+            HashMap<String, HashMap<String, Decl>>(), services, services, deserializingCommon: false)
+        loader.SetOwnedData(data)
+        let _ = loader.LoadCachedTypeForPackage(pkg, decls)
+        @Expect(decls["exported"].toBeCompiled)
+        @Expect(decls["localConst"].toBeCompiled)
+        @Expect(!decls["ordinary"].toBeCompiled)
+    }
+
+    @TestCase
     func InlineBodiesAreHashedWithoutPrecomputedDeclHashes(): Unit {
         let first = InlineHashes("1", false)
         let reordered = InlineHashes("1", true)

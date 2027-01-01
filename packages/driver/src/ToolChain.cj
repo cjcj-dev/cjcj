@@ -3,6 +3,9 @@ package cjcj::driver
 import std.collection.*
 import std.sort.*
 import cjcj::utils.InternalError
+import cjcj::basic.{DEFAULT_POSITION, DiagnosticEngine, DiagKindRefactor}
+import cjcj::basic.DiagFormat as BasicDiagFormat
+import cjcj::option.DiagFormat as OptionDiagFormat
 
 func StripPartitionPrefix(fileName: String): String {
     if (let Some(pos) <- fileName.indexOf("-")) {
@@ -441,7 +444,22 @@ public open class ToolChain {
         }
     }
 
+    public func WarnUnusedLinkerInputs(): Unit {
+        if (driverOptions.inputObjs.isEmpty()) { return }
+        let diag = DiagnosticEngine()
+        diag.RegisterHandler(match (driverOptions.diagFormat) {
+            case OptionDiagFormat.JSON => BasicDiagFormat.JSON
+            case OptionDiagFormat.NO_COLOR => BasicDiagFormat.NO_COLOR
+            case OptionDiagFormat.DEFAULT => BasicDiagFormat.DEFAULT
+        })
+        for (obj in driverOptions.inputObjs) {
+            diag.DiagnoseRefactor(DiagKindRefactor.driver_warning_linker_input_unused, DEFAULT_POSITION, obj).Emit()
+        }
+        if (driverOptions.diagFormat == OptionDiagFormat.JSON) { diag.ReportErrorAndWarningCount() }
+    }
+
     protected func GenerateObjTool(objFiles: ArrayList<TempFileInfo>): Unit {
+        WarnUnusedLinkerInputs()
         if (objFiles.isEmpty()) {
             return
         }

@@ -421,6 +421,9 @@ struct DeclTranslator {
         SetFunctionInfo(fn, funcDecl, attrs, false)
         TranslateFuncParams(funcDecl, fn, imported: true)
         driver.globalCache.Set(funcDecl, ArenaDeclRef.Func(fn))
+        if (funcDecl.TestAttr(AstAttribute.FOREIGN) && !funcDecl.TestAttr(AstAttribute.IMPORTED)) {
+            driver.CreateNominalTranslator().CreateAnnoFactoryFuncsForFuncDecl(funcDecl, None)
+        }
     }
 
     private func ConvertImportedFunctionType(fn: FuncId, funcDecl: AstFuncDecl): Unit {
@@ -495,7 +498,7 @@ struct DeclTranslator {
                     continue
                 }
                 let annoInfo = translator.CreateAnnoFactoryFuncSig(decl, None)
-                if (annoInfo.IsAvailable()) {
+                if (!annoInfo.IsEmpty()) {
                     SaveAnnotations(arena, arena.wireMetadata.globals, globalVar, annoInfo)
                 }
             } else if (let Some(varWithPattern) <- (decl as AstVarWithPatternDecl)) {
@@ -505,7 +508,7 @@ struct DeclTranslator {
                 for (varDecl in varDecls) {
                     let globalVar = CreateAndCacheGlobalVar(varDecl, isLocalConst: isLocalConst)
                     let annoInfo = translator.CreateAnnoFactoryFuncSig(decl, None)
-                    if (annoInfo.IsAvailable()) {
+                    if (!annoInfo.IsEmpty()) {
                         CJC_ASSERT(!varDecl.TestAttr(AstAttribute.STATIC))
                         SaveAnnotations(arena, arena.wireMetadata.globals, globalVar, annoInfo)
                     }

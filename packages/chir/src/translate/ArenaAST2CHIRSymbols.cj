@@ -159,7 +159,7 @@ extend ArenaAST2CHIR {
     }
 
     func SaveParamAnnotations(id: FuncId, ordinal: UInt32, info: AnnoInfo): Unit {
-        if (info.IsAvailable()) { paramAnnotations.add((id, ordinal, info)) }
+        if (!info.IsEmpty()) { paramAnnotations.add((id, ordinal, info)) }
     }
 
     func FinishParameters(): Unit {

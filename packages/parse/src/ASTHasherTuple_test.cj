@@ -1,11 +1,31 @@
 package cjcj::parse
 
 import cjcj::ast.{ASTModalInfo, ASTMode}
+import cjcj::utils.OverflowStrategy
 import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
 class ASTHasherTupleTest {
+    @TestCase
+    func hashesExplicitImportScopeAndLambdaOverflow(): Unit {
+        let pkg = Package()
+        let file = Parser("package demo\nimport a.b.*", DiagnosticEngine(), SourceManager()).ParseTopLevel()
+        pkg.files.add(file)
+        file.filePath = "one.cj"
+        let first = ASTHasher.HashSpecs(pkg)
+        file.filePath = "two.cj"
+        @Expect(first != ASTHasher.HashSpecs(pkg))
+        let decl = VarDecl()
+        let lambda = LambdaExpr()
+        decl.initializer = lambda
+        lambda.EnableAttr(Attribute.NUMERIC_OVERFLOW)
+        lambda.overflowStrategy = OverflowStrategy.WRAPPING
+        let wrapping = ASTHasher.BodyHash(decl)
+        lambda.overflowStrategy = OverflowStrategy.THROWING
+        @Expect(wrapping != ASTHasher.BodyHash(decl))
+    }
+
     @TestCase
     func exportedBodyIgnoresMemberPositionsButTracksMemberNames(): Unit {
         let hash = { source: String =>

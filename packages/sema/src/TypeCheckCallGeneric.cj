@@ -112,11 +112,18 @@ private func GenerateSubstPackByTyArgs(typeManager: TypeManager, tmaps: SubstPac
         let args = typeArgs ?? continue
         if (idx >= args.size) { continue }
         let arg = args[idx].GetTy() ?? continue
-        if (!Ty.IsTyCorrect(arg) || arg.HasIntersectionTy()) { continue }
+        if (!Ty.IsTyCorrect(arg)) { continue }
+        let bound = if (arg.HasIntersectionTy()) { typeManager.BindAliasPlaceholders(tmaps, arg) } else { arg }
+        if (bound.HasIntersectionTy()) { continue }
+        if (arg.HasIntersectionTy() && bound.IsGeneric()) {
+            // `type Y<B> = X<Int64, B>`: the target parameter is inferred through the alias parameter's variable.
+            tmaps.u2i.Put(param, bound)
+            continue
+        }
         let inst = tmaps.u2i.Get(param).flatMap({ mapped => mapped as GenericsTy }) ?? continue
         // An explicit type argument supersedes all inferred choices for this parameter.
         let choices = SubstTySet()
-        choices.add(Ptr<Ty>(arg))
+        choices.add(Ptr<Ty>(bound))
         tmaps.inst.entries.Set(Ptr<GenericsTy>(inst), choices)
     }
 }

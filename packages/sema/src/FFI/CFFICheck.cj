@@ -412,6 +412,8 @@ public func CheckCFuncParam(param: FuncParam, diag: BasicDiagnosticEngine): Unit
         } else if (!Ty.IsMetCType(ty)) {
             let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_invalid_cfunc_arg_type, param.identifier.GetRawPos(), param.typeNode.getOrThrow().end)
             builder.Emit()
+        } else if (ty.HasGeneric()) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_type_cannot_be_generic, param, "parameter").Emit()
         }
     }
 }
@@ -424,6 +426,8 @@ public func CheckCFuncParamType(typeNode: Type, diag: BasicDiagnosticEngine): Un
         } else if (!Ty.IsMetCType(ty)) {
             let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_invalid_cfunc_arg_type, typeNode.begin, typeNode.end)
             builder.Emit()
+        } else if (ty.HasGeneric()) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_type_cannot_be_generic, typeNode, "parameter").Emit()
         }
     }
 }
@@ -451,6 +455,8 @@ public func CheckCFuncSignature(body: FuncBody, diag: BasicDiagnosticEngine): Un
                         FuncBodyTypeRange(body, retType))
                     builder.AddNote("return type is " + retTy.String())
                     builder.Emit()
+                } else if (retTy.HasGeneric()) {
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_type_cannot_be_generic, retType, "return").Emit()
                 } else if (let Some(_) <- (retTy as VArrayTy)) {
                     let builder = DiagnoseRefactor(
                         diag,

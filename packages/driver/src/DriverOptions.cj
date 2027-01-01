@@ -53,9 +53,9 @@ public class DriverOptions <: FrontendOutputs {
     }
 
     public override func IsObfuscationEnabled(): Bool {
-        return (enableStringObfuscation ?? false) || (enableConstObfuscation ?? false) ||
-            (enableLayoutObfuscation ?? false) || (enableCFflattenObfuscation ?? false) ||
-            (enableCFBogusObfuscation ?? false)
+        return (enableStringObfuscation ?? enableObfAll) || (enableConstObfuscation ?? enableObfAll) ||
+            (enableLayoutObfuscation ?? enableObfAll) || (enableCFflattenObfuscation ?? enableObfAll) ||
+            (enableCFBogusObfuscation ?? enableObfAll)
     }
 
     protected override func ParseOption(arg: OptionArgInstance): Option<Bool> {
@@ -153,9 +153,10 @@ public class DriverOptions <: FrontendOutputs {
             if (let None <- enableLayoutObfuscation) { enableLayoutObfuscation = true }
             if (let None <- enableCFflattenObfuscation) { enableCFflattenObfuscation = true }
             if (let None <- enableCFBogusObfuscation) { enableCFBogusObfuscation = true }
-            if (let None <- enableObfLineNumber) {
-                if (enableLayoutObfuscation ?? false) { enableObfLineNumber = true }
-            }
+        }
+        // Layout obfuscation covers line numbers unless --fno-obf-line-number is explicit.
+        if (enableObfLineNumber.isNone() && (enableLayoutObfuscation ?? false)) {
+            enableObfLineNumber = true
         }
         return true
     }

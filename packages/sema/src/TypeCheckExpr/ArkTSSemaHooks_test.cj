@@ -96,14 +96,16 @@ class ArkTSSemaHooksTest {
             generic.fullPackageName = "std.core"
             DesugarIntrinsicCallExpr(call)
             @Assert(call.desugarExpr.isSome())
-            var access = call.desugarExpr
-            if (setter) {
-                let assignment = (access.getOrThrow() as AssignExpr).getOrThrow()
+            let lowered = call.desugarExpr ?? throw IllegalStateException("Expected a lowered intrinsic")
+            let access = if (setter) {
+                let assignment = (lowered as AssignExpr) ?? throw IllegalStateException("Expected a setter assignment")
                 @Expect(refEq(assignment.rightExpr.getOrThrow(), value))
                 @Expect(assignment.GetTy() == ty)
-                access = assignment.leftValue
+                assignment.leftValue ?? throw IllegalStateException("Expected a setter target")
+            } else {
+                lowered
             }
-            let field = (access.getOrThrow() as MemberAccess).getOrThrow()
+            let field = (access as MemberAccess) ?? throw IllegalStateException("Expected payload field access")
             @Expect(refEq(field.baseExpr.getOrThrow(), receiver) && refEq(field.target.getOrThrow(), payload))
             @Expect(field.GetTy() == valueTy)
             @Expect(field.TestAttr(Attribute.LEFT_VALUE) == setter)

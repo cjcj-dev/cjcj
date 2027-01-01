@@ -249,27 +249,19 @@ extend ArenaAST2CHIR {
     private func ParentIsOtherExtendGrandParent(parent: ChirTypeId, curDef: DefId): Bool {
         let work = ArrayList<ChirTypeId>()
         let seen = HashSet<ChirTypeId>()
-        for (id in ArenaExtensions(types, types.ReadDefinition(curDef).extendedType) where id != curDef) {
-            for (ty in DeclarationIds(types, types.ReadDefinition(id).parents)) {
-                work.add(all: ArenaParents(types, ty))
+        let receiver = types.ReadDefinition(curDef).extendedType
+        let hierarchy = ArenaTypeHierarchy(types)
+        for (id in ArenaExtensions(types, receiver) where id != curDef) {
+            let bindings = hierarchy.ExtensionBindings(receiver, id, HashSet<UInt64>()) ?? continue
+            for (ty in hierarchy.DirectParents(types.ReadDefinition(id), bindings)) {
+                work.add(all: hierarchy.InstanceParents(ty, HashSet<UInt64>()))
             }
         }
         while (!work.isEmpty()) {
             let ty = work.remove(at: work.size - 1)
             if (!seen.add(ty)) { continue }
             if (parent == ty) { return true }
-            if (DefOf(types, ty) == DefOf(types, parent)) {
-                let args = TypeArgsOf(types, ty)
-                let actual = TypeArgsOf(types, parent)
-                var matches = args.size == actual.size
-                for (i in 0..args.size where matches) {
-                    if (args[i] != actual[i] && !IsGeneric(types, args[i]) && !IsGeneric(types, actual[i])) {
-                        matches = false
-                    }
-                }
-                if (matches) { return true }
-            }
-            work.add(all: ArenaParents(types, ty))
+            work.add(all: hierarchy.InstanceParents(ty, HashSet<UInt64>()))
         }
         return false
     }

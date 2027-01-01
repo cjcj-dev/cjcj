@@ -6,7 +6,6 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 import cjcj::utils.CJC_ASSERT
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:137-143 ParamMemUsage.
 private class ParamMemUsage {
     let id: String
     let sig: MemSig
@@ -21,10 +20,14 @@ private class ParamMemUsage {
     }
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:40-47 IsAnyParamTypeOmitted.
+private func LambdaParamList(le: LambdaExpr): FuncParamList {
+    let body = le.funcBody.getOrThrow()
+    CJC_ASSERT(!body.paramLists.isEmpty())
+    return body.paramLists[0]
+}
+
 private func IsAnyParamTypeOmitted(le: LambdaExpr): Bool {
-    CJC_ASSERT(le.funcBody.isSome() && !le.funcBody.getOrThrow().paramLists.isEmpty())
-    for (param in le.funcBody.getOrThrow().paramLists[0].params) {
+    for (param in LambdaParamList(le).params) {
         if (param.typeNode.isNone()) {
             return true
         }
@@ -36,14 +39,9 @@ private func IsLambdaIncompatible(le: LambdaExpr, paramsMismatched: Bool): Bool 
     return paramsMismatched && IsAnyParamTypeOmitted(le)
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:53-74 CollectPatternAliasNames.
-// Option<Pattern> stands in for Ptr<const Node>: Cangjie has no nullable pointer.
 private func CollectPatternAliasNames(patternRoot: Option<Pattern>): ArrayList<String> {
     let names = ArrayList<String>()
-    if (patternRoot.isNone()) {
-        return names
-    }
-    let root = patternRoot.getOrThrow()
+    let root = patternRoot ?? return names
     let walker = Walker(root, visitPre: { pat: Node =>
         if (let Some(vd) <- (pat as VarDecl)) {
             names.add(vd.identifier.Val())
@@ -56,7 +54,6 @@ private func CollectPatternAliasNames(patternRoot: Option<Pattern>): ArrayList<S
     return names
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:78-89 ClearAncestorCache.
 private func ClearAncestorCache(ctx: ASTContext, parentStack: ArrayList<Node>, clearedNodes: HashSet<Node>): Unit {
     var idx = parentStack.size
     while (idx > 0) {
@@ -70,26 +67,24 @@ private func ClearAncestorCache(ctx: ASTContext, parentStack: ArrayList<Node>, c
     }
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:98-112 GetAliasScope.
 private func GetAliasScope(decl: Node, parentStack: ArrayList<Node>): Node {
-    if ((decl as LetPatternDestructor).isNone()) {
+    if (!(decl is LetPatternDestructor)) {
         return parentStack[parentStack.size - 1]
     }
     var idx = parentStack.size
     while (idx > 0) {
         idx--
         let parent = parentStack[idx]
-        if ((parent as IfExpr).isSome()) {
+        if ((parent is IfExpr)) {
             return parent
         }
-        if ((parent as WhileExpr).isSome()) {
+        if ((parent is WhileExpr)) {
             return parent
         }
     }
     return parentStack[parentStack.size - 1]
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:119-143 RegisterNewAliases.
 private func RegisterNewAliases(decl: Node, scope: Node, aliases: HashSet<String>,
     aliasDecl: HashMap<Node, ArrayList<String>>): Unit {
     var newAliases = ArrayList<String>()
@@ -109,12 +104,11 @@ private func RegisterNewAliases(decl: Node, scope: Node, aliases: HashSet<String
             if (!aliasDecl.contains(scope)) {
                 aliasDecl[scope] = ArrayList<String>()
             }
-            aliasDecl.get(scope).getOrThrow().add(name)
+            aliasDecl[scope].add(name)
         }
     }
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:151-165 RegisterForInAliases.
 private func RegisterForInAliases(parentStack: ArrayList<Node>, aliases: HashSet<String>,
     aliasDecl: HashMap<Node, ArrayList<String>>): Unit {
     var idx = parentStack.size
@@ -127,14 +121,13 @@ private func RegisterForInAliases(parentStack: ArrayList<Node>, aliases: HashSet
                     if (!aliasDecl.contains(fie)) {
                         aliasDecl[fie] = ArrayList<String>()
                     }
-                    aliasDecl.get(fie).getOrThrow().add(name)
+                    aliasDecl[fie].add(name)
                 }
             }
         }
     }
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:167-219 ClearCacheForNames.
 private func ClearCacheForNames(ctx: ASTContext, le: LambdaExpr, paramNames: ArrayList<String>): Unit {
     let parentStack = ArrayList<Node>()
     let clearedNodes = HashSet<Node>()
@@ -145,14 +138,13 @@ private func ClearCacheForNames(ctx: ASTContext, le: LambdaExpr, paramNames: Arr
     let aliasDecl = HashMap<Node, ArrayList<String>>()
     let aliasShadow = HashMap<Node, ArrayList<String>>()
     let shadowName = { lambda: LambdaExpr =>
-        CJC_ASSERT(lambda.funcBody.isSome() && !lambda.funcBody.getOrThrow().paramLists.isEmpty())
-        for (param in lambda.funcBody.getOrThrow().paramLists[0].params) {
+        for (param in LambdaParamList(lambda).params) {
             let id = param.identifier.Val()
             if (aliases.contains(id)) {
                 if (!aliasShadow.contains(lambda)) {
                     aliasShadow[lambda] = ArrayList<String>()
                 }
-                aliasShadow.get(lambda).getOrThrow().add(id)
+                aliasShadow[lambda].add(id)
                 let _ = aliases.remove(id)
             }
         }
@@ -193,18 +185,15 @@ private func ClearCacheForNames(ctx: ASTContext, le: LambdaExpr, paramNames: Arr
     let _ = walker.Walk()
 }
 
-// C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:102-116 ClearInvalidTypeCheckCache.
 private func ClearInvalidTypeCheckCache(ctx: ASTContext, le: LambdaExpr, target: Ty): Unit {
     let targetChanged = if (let Some(lastTarget) <- ctx.lastTargetTypeMap.get(le)) {
-        Ptr<Ty>(lastTarget) != Ptr<Ty>(target)
+        !refEq(lastTarget, target)
     } else {
         true
     }
     if (targetChanged && IsAnyParamTypeOmitted(le)) {
         let names = ArrayList<String>()
-        let funcBody = le.funcBody.getOrThrow()
-        CJC_ASSERT(!funcBody.paramLists.isEmpty())
-        for (param in funcBody.paramLists[0].params) {
+        for (param in LambdaParamList(le).params) {
             if (param.typeNode.isNone()) {
                 names.add(param.identifier.Val())
             }
@@ -246,7 +235,7 @@ extend TypeChecker {
                     if (node is FuncParam && node.TestAttr(Attribute.HAS_INITIAL)) {
                         return VisitAction.WALK_CHILDREN
                     }
-                    if (((node as Decl).isSome() || (node as Expr).isSome()) && !Ty.IsInitialTy(node.GetTy())) {
+                    if (((node is Decl) || (node is Expr)) && !Ty.IsInitialTy(node.GetTy())) {
                         node.Clear()
                     }
                     VisitAction.WALK_CHILDREN
@@ -276,7 +265,6 @@ extend TypeChecker {
         return false
     }
 
-    // C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:147-158 FindCandidatesFromCall.
     private func FindCandidatesFromCall(ctx: ASTContext, callExpr: CallExpr,
         unsolvedParams: HashMap<String, FuncParam>, resultConstrained: Bool): ParamMemUsage {
         if (let Some(baseFunc) <- callExpr.baseFunc) {
@@ -300,7 +288,6 @@ extend TypeChecker {
         return ParamMemUsage("", MemSig(), HashSet<Decl>())
     }
 
-    // C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:162-173 FindCandidatesFromAccess.
     private func FindCandidatesFromAccess(ctx: ASTContext, memberAccess: MemberAccess,
         unsolvedParams: HashMap<String, FuncParam>, resultConstrained: Bool): ParamMemUsage {
         if (let Some(baseExpr) <- memberAccess.baseExpr) {
@@ -319,7 +306,6 @@ extend TypeChecker {
         return ParamMemUsage("", MemSig(), HashSet<Decl>())
     }
 
-    // C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:175-186 FindCandidatesFromSubscript.
     private func FindCandidatesFromSubscript(ctx: ASTContext, subscriptExpr: SubscriptExpr,
         unsolvedParams: HashMap<String, FuncParam>, resultConstrained: Bool): ParamMemUsage {
         if (let Some(baseExpr) <- subscriptExpr.baseExpr) {
@@ -338,7 +324,6 @@ extend TypeChecker {
         return ParamMemUsage("", MemSig(), HashSet<Decl>())
     }
 
-    // C++ src/Sema/TypeCheckExpr/LambdaExpr.cpp:225-310 TryInferFromSyntaxInfo.
     private func TryInferFromSyntaxInfo(ctx: ASTContext, le: LambdaExpr): Unit {
         if (impl.typeManager.GetInnermostUnsolvedTyVars().isEmpty()) {
             return
@@ -368,12 +353,12 @@ extend TypeChecker {
                 if (!memSigs.contains(candidate.id)) {
                     memSigs[candidate.id] = ArrayList<MemSig>()
                 }
-                memSigs.get(candidate.id).getOrThrow().add(candidate.sig)
+                memSigs[candidate.id].add(candidate.sig)
                 if (candidate.resultConstrained) {
                     if (!resultConstrainedMemSigs.contains(candidate.id)) {
                         resultConstrainedMemSigs[candidate.id] = HashSet<MemSig>()
                     }
-                    resultConstrainedMemSigs.get(candidate.id).getOrThrow().add(candidate.sig)
+                    resultConstrainedMemSigs[candidate.id].add(candidate.sig)
                 }
                 if (!candidates.contains(candidate.id)) {
                     candidates[candidate.id] = candidate.decls
@@ -553,8 +538,7 @@ extend TypeChecker {
 
     private func ChkLamParamTys(ctx: ASTContext, le: LambdaExpr, formal: FuncTy,
         outParamTys: ArrayList<Ty>): Bool {
-        CJC_ASSERT(le.funcBody.isSome() && !le.funcBody.getOrThrow().paramLists.isEmpty())
-        let paramList = le.funcBody.getOrThrow().paramLists[0]
+        let paramList = LambdaParamList(le)
         let targetParamTys = formal.paramTys
         if (paramList.params.size != targetParamTys.size) {
             if (let Some(diagValue) <- impl.diag) {
@@ -612,7 +596,7 @@ extend TypeChecker {
     }
 
     internal func ChkLamExpr(ctx: ASTContext, target: Ty, le: LambdaExpr): Bool {
-        CJC_ASSERT(le.funcBody.isSome() && !le.funcBody.getOrThrow().paramLists.isEmpty())
+        CJC_ASSERT(le.funcBody.map({ body => !body.paramLists.isEmpty() }) ?? false)
         ClearInvalidTypeCheckCache(ctx, le, target)
         ctx.lastTargetTypeMap[le] = target
         if (target.IsAny() || (le.TestAttr(Attribute.C) && target.IsCType())) {
@@ -629,7 +613,7 @@ extend TypeChecker {
             return Ty.IsTyCorrect(le.GetTy())
         }
         let targetTy = UnboxOptionType(target)
-        if (!Ty.IsTyCorrect(targetTy) || (targetTy as FuncTy).isNone()) {
+        if (!Ty.IsTyCorrect(targetTy) || !(targetTy is FuncTy)) {
             try (ds = DiagSuppressor(impl.diag)) {
                 let synTy = Synthesize(ctx, SynPos.EXPR_ARG, le)
                 le.SetTy(TypeManager.GetInvalidTy())

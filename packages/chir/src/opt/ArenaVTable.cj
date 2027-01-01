@@ -987,19 +987,16 @@ private class VTableGenerator {
     private func BindOwner(ty: ChirTypeId, bindings: VTableBindings): Unit {
         let def = types.ReadDefinition(types.ReadType(ty).defId)
         ArenaOptBind(types, def.typeId, ty, bindings)
-        for (ext in ArenaExtensions(types, ty)) {
-            let pattern = types.ReadDefinition(ext).extendedType
-            for (i in 0..types.ReadType(pattern).argLen) {
-                let param = types.TypeArgument(pattern, i)
-                if (ArenaOptKind(types, param, TypeKind.TYPE_GENERIC)) { bindings[param] = types.TypeArgument(ty, i) }
-            }
-        }
     }
 
     private func MergeType(rows: VTableRows, ty: ChirTypeId, bindings: VTableBindings, parent: ChirTypeId): Unit {
         let owner = types.ReadType(ty).defId
         if (owner != ARENA_INVALID_ID) { MergeMethods(rows, types.ReadDefinition(owner), bindings, parent) }
-        for (id in ArenaExtensions(types, ty)) { MergeMethods(rows, types.ReadDefinition(id), bindings, parent) }
+        let actual = ArenaOptSubstitute(types, ty, bindings)
+        for (id in ArenaExtensions(types, actual)) {
+            let subst = hierarchy.ExtensionBindings(actual, id, HashSet<UInt64>()) ?? continue
+            MergeMethods(rows, types.ReadDefinition(id), subst, parent)
+        }
     }
 
     private func FillAbstract(rows: VTableRows): Unit {

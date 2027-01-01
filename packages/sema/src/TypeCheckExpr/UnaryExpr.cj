@@ -99,15 +99,16 @@ extend TypeChecker {
         if (let Some(desugar) <- ue.desugarExpr) {
             return desugar.GetTy().getOrThrow()
         }
-        if ((let None <- ue.expr) || !Ty.IsTyCorrect(Synthesize(ctx, SynPos.EXPR_ARG, ue.expr.getOrThrow()))) {
+        let operand = ue.expr ?? return TcInvalid(ue)
+        if (!Ty.IsTyCorrect(Synthesize(ctx, SynPos.EXPR_ARG, operand))) {
             ue.SetTy(TypeManager.GetInvalidTy())
             return TypeManager.GetInvalidTy()
         }
         if (Ty.IsTyCorrect(SynBuiltinUnaryExpr(ctx, ue))) {
-            let operand = ue.expr.getOrThrow()
             let _ = ReplaceIdealTy(impl.typeManager, operand, diag: impl.diag)
-            ue.SetTy(operand.GetTy().getOrThrow())
-            return ue.GetTy().getOrThrow()
+            let ty = operand.GetTy().getOrThrow()
+            ue.SetTy(ty)
+            return ty
         }
         DesugarOperatorOverloadExpr(ctx, ue)
         if ((let Some(desugar2) <- ue.desugarExpr) &&

@@ -207,11 +207,10 @@ public func SynLitConstStringExpr(lce: LitConstExpr, stringTy!: Option<Ty> = Non
         let checkExpr = checker ?? return InvalidLitConstExpr(lce)
         var literalValid = true
         for (partExpr in siExpr.strPartExprs) {
-            if (let None <- (partExpr as InterpolationExpr)) {
+            let interpolationExpr = if (let Some(part) <- (partExpr as InterpolationExpr)) { part } else {
                 if (!checkExpr(stringDeclTy, partExpr)) { literalValid = false }
                 continue
             }
-            let interpolationExpr = (partExpr as InterpolationExpr).getOrThrow()
             let block = interpolationExpr.block ?? return InvalidLitConstExpr(lce)
             block.SetTy(synthesizeBlock(block))
             let blockTy = block.GetTy() ?? TypeManager.GetInvalidTy()

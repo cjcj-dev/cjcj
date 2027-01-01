@@ -1,6 +1,7 @@
 package cjcj::parse
 
 import cjcj::ast.{LitConstKindIndex, OverloadableExpr, PointerExpr, TypeKindIndex}
+import cjcj::utils.OverflowStrategyIndex
 
 extend ASTHasherImpl {
     func HashIfExpr(ifExpr: IfExpr, mode!: Int64 = ALL): Unit {
@@ -74,6 +75,9 @@ extend ASTHasherImpl {
 
     func HashLambdaExpr(le: LambdaExpr, mode!: Int64 = ALL): Unit {
         HashExpr(le, mode: mode)
+        if (le.TestAttr(Attribute.NUMERIC_OVERFLOW)) {
+            SuperHash(Int64(OverflowStrategyIndex(le.overflowStrategy)), mode: mode)
+        }
         SuperHash(le.funcBody, mode: mode)
     }
 

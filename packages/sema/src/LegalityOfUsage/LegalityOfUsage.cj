@@ -814,7 +814,8 @@ public func CheckDupInterfacesByFile(impl: TypeCheckerImpl, pkg: Package, jobs: 
         }
         RunByFileWithTypeManager(pkg.files, impl.diag.getOrThrow(), impl.typeManager, jobs,
             { file, diag, tm =>
-                TypeCheckerImpl(typeManager: tm, diag: Some(diag)).CheckInstDupSuperInterfacesEntry(file)
+                TypeCheckerImpl(typeManager: tm, diag: Some(diag), importManager: impl.importManager)
+                    .CheckInstDupSuperInterfacesEntry(file)
             })
     }
 }

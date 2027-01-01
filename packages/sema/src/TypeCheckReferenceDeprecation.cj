@@ -472,94 +472,48 @@ private func TypeCheckReferenceDeclHasFuncTy(funcDecl: FuncDecl): Bool {
     return false
 }
 
-private func TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecatedFunction(
-    diag: BasicDiagnosticEngine,
-    tm: TypeManager,
-    classDecl: ClassDecl,
-    member: Decl
-): Unit {
-    if (let None <- (member as FuncDecl)) {
-        return
-    }
-    let funcOverride = (member as FuncDecl).getOrThrow()
-    if (funcOverride.TestAttr(Attribute.GENERIC)) {
-        return
-    }
-    for (inheritedType in classDecl.inheritedTypes) {
-        if (let Some(inheritedDecl) <- Ty.GetDeclPtrOfTy(inheritedType.GetTy())) {
-            for (memberDecl in inheritedDecl.GetMemberDecls()) {
-                if (let Some(baseFuncDecl) <- (memberDecl as FuncDecl)) {
-                    if (TypeCheckReferenceDeclHasFuncTy(baseFuncDecl) &&
-                        TypeCheckReferenceDeclHasFuncTy(funcOverride) &&
-                        tm.IsFuncDeclSubType(funcOverride, baseFuncDecl)) {
-                        TypeCheckReferenceCheckOverridingOrRedefiningOfDeprecated(
-                            diag, baseFuncDecl, funcOverride, "function")
-                    }
-                }
-            }
-        }
-    }
-}
-
-private func TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecatedProperty(
-    diag: BasicDiagnosticEngine,
-    tm: TypeManager,
-    classDecl: ClassDecl,
-    member: Decl
-): Unit {
-    if (let None <- (member as PropDecl)) {
-        return
-    }
-    let propOverride = (member as PropDecl).getOrThrow()
-    let getterOverride = GetUsableGetterForProperty(propOverride)
-    var setterOverride: Option<FuncDecl> = None
-    if (propOverride.isVar) {
-        setterOverride = GetUsableSetterForProperty(propOverride)
-    }
-    for (inheritedType in classDecl.inheritedTypes) {
-        if (let Some(inheritedDecl) <- Ty.GetDeclPtrOfTy(inheritedType.GetTy())) {
-            for (memberDecl in inheritedDecl.GetMemberDecls()) {
-                if (let Some(basePropDecl) <- (memberDecl as PropDecl)) {
-                    if (basePropDecl.TestAttr(Attribute.GENERIC)) {
-                        return
-                    }
-                    if (let Some(baseGetter) <- GetUsableGetterForProperty(basePropDecl)) {
-                        if (let Some(currentGetter) <- getterOverride) {
-                            if (TypeCheckReferenceDeclHasFuncTy(currentGetter) &&
-                                TypeCheckReferenceDeclHasFuncTy(baseGetter) &&
-                                tm.IsFuncDeclSubType(currentGetter, baseGetter)) {
-                                TypeCheckReferenceCheckOverridingOrRedefiningOfDeprecated(
-                                    diag, basePropDecl, propOverride, "property")
-                            }
-                        }
-                    }
-                    if (basePropDecl.isVar) {
-                        if (let Some(baseSetter) <- GetUsableSetterForProperty(basePropDecl)) {
-                            if (let Some(currentSetter) <- setterOverride) {
-                                if (TypeCheckReferenceDeclHasFuncTy(currentSetter) &&
-                                    TypeCheckReferenceDeclHasFuncTy(baseSetter) &&
-                                    tm.IsFuncDeclSubType(currentSetter, baseSetter)) {
-                                    TypeCheckReferenceCheckOverridingOrRedefiningOfDeprecated(
-                                        diag, baseSetter, currentSetter, "setter")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+private func MatchesDeprecatedOverride(tm: TypeManager, current: FuncDecl, base: FuncDecl): Bool {
+    return TypeCheckReferenceDeclHasFuncTy(current) && TypeCheckReferenceDeclHasFuncTy(base) &&
+        tm.IsFuncDeclSubType(current, base)
 }
 
 private func TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecated(
-    diag: BasicDiagnosticEngine,
-    tm: TypeManager,
-    classDecl: ClassDecl
+    diag: BasicDiagnosticEngine, tm: TypeManager, owner: InheritableDecl
 ): Unit {
-    let body = classDecl.body ?? return ()
-    for (member in body.decls) {
-        TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecatedFunction(diag, tm, classDecl, member)
-        TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecatedProperty(diag, tm, classDecl, member)
+    let supers = owner.GetAllSuperDecls()
+    for (member in owner.GetMemberDecls()) {
+        if (member.TestAttr(Attribute.GENERIC) || (!member.IsFunc() && member.astKind != ASTKind.PROP_DECL)) {
+            continue
+        }
+        var matched: Option<Decl> = None
+        var setter: Option<(FuncDecl, FuncDecl)> = None
+        for (ancestor in supers) {
+            if (refEq(ancestor, owner)) { continue }
+            for (base in ancestor.GetMemberDecls()) {
+                if (base.identifier.Val() != member.identifier.Val() || !IsVirtualMember(base)) { continue }
+                let preferred = base.HasAnno(AstAnnotationKind.DEPRECATED) &&
+                    (matched.isNone() || TypeCheckReferenceIsDeprecatedStrict(base))
+                if ((let Some(fn) <- (member as FuncDecl)) && (let Some(parent) <- (base as FuncDecl))) {
+                    if (preferred && MatchesDeprecatedOverride(tm, fn, parent)) { matched = base }
+                } else if ((let Some(propDecl) <- (member as PropDecl)) && (let Some(parent) <- (base as PropDecl))) {
+                    if (parent.TestAttr(Attribute.GENERIC)) { continue }
+                    if (preferred && (let Some(getter) <- GetUsableGetterForProperty(propDecl)) &&
+                        (let Some(other) <- GetUsableGetterForProperty(parent)) &&
+                        MatchesDeprecatedOverride(tm, getter, other)) { matched = base }
+                    if (propDecl.isVar && parent.isVar && (let Some(current) <- GetUsableSetterForProperty(propDecl)) &&
+                        (let Some(other) <- GetUsableSetterForProperty(parent)) && other.HasAnno(AstAnnotationKind.DEPRECATED) &&
+                        (setter.isNone() || TypeCheckReferenceIsDeprecatedStrict(other)) &&
+                        MatchesDeprecatedOverride(tm, current, other)) { setter = (other, current) }
+                }
+            }
+        }
+        if (let Some(base) <- matched) {
+            TypeCheckReferenceCheckOverridingOrRedefiningOfDeprecated(diag, base, member,
+                if (member.IsFunc()) { "function" } else { "property" })
+        }
+        if (let Some((base, current)) <- setter) {
+            TypeCheckReferenceCheckOverridingOrRedefiningOfDeprecated(diag, base, current, "setter")
+        }
     }
 }
 
@@ -622,7 +576,7 @@ public func TypeCheckReferenceCheckUsageOfDeprecated(
                 return VisitAction.SKIP_CHILDREN
             }
             TypeCheckReferenceEnterDeprecatedContext(decl, usage, state)
-            if (let Some(classDecl) <- (decl as ClassDecl)) {
+            if (let Some(classDecl) <- (decl as InheritableDecl)) {
                 TypeCheckReferenceCheckOverridingOrRedefinitionOfDeprecated(diag, tm, classDecl)
             }
             if (decl.HasAnno(AstAnnotationKind.DEPRECATED)) {

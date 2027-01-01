@@ -321,20 +321,27 @@ public func ChkBinaryExpr(typeManager: TypeManager, target: Ty, be: BinaryExpr,
         synthesizer: synthesizer, checker: checker, diag: diag)
 }
 
+internal func SetOperatorTarget(expr: Expr, call: CallExpr): Unit {
+    ReplaceTarget(expr, call.resolvedFunction.map<Decl>({ fd => fd }))
+}
+
+internal func BinaryOperatorTypes(call: CallExpr): (Ty, Ty) {
+    let member = call.baseFunc.flatMap({ base => base as MemberAccess }) ??
+        throw NoneValueException("Expected a binary operator member access")
+    let left = member.baseExpr.flatMap({ expr => expr.GetTy() })
+    let right = call.args[0].expr.flatMap({ expr => expr.GetTy() })
+    return (left.getOrThrow(), right.getOrThrow())
+}
+
 extend TypeChecker {
     internal func TryCheckOperatorOverload(ctx: ASTContext, target: Ty, be: BinaryExpr): Bool {
         DesugarOperatorOverloadExpr(be, ctx: Some(ctx))
-        let desugar = be.desugarExpr.getOrThrow()
+        let desugar = RequireDesugaredCall(be)
         try (ds = DiagSuppressor(impl.diag)) {
             if (Check(ctx, target, desugar)) {
                 ds.ReportDiag()
                 be.SetTy(desugar.GetTy().getOrThrow())
-                let callExpr = (desugar as CallExpr).getOrThrow()
-                if (let Some(resolvedFunction) <- callExpr.resolvedFunction) {
-                    ReplaceTarget(be, Some<Decl>(resolvedFunction))
-                } else {
-                    ReplaceTarget(be, None)
-                }
+                SetOperatorTarget(be, desugar)
                 return true
             }
         }
@@ -346,17 +353,12 @@ extend TypeChecker {
 
     private func TrySynthesizeOperatorOverload(ctx: ASTContext, be: BinaryExpr): Bool {
         DesugarOperatorOverloadExpr(be, ctx: Some(ctx))
-        let desugar = be.desugarExpr.getOrThrow()
+        let desugar = RequireDesugaredCall(be)
         try (ds = DiagSuppressor(impl.diag)) {
             if (Ty.IsTyCorrect(Synthesize(ctx, SynPos.EXPR_ARG, desugar))) {
                 ds.ReportDiag()
                 be.SetTy(desugar.GetTy().getOrThrow())
-                let callExpr = (desugar as CallExpr).getOrThrow()
-                if (let Some(resolvedFunction) <- callExpr.resolvedFunction) {
-                    ReplaceTarget(be, Some<Decl>(resolvedFunction))
-                } else {
-                    ReplaceTarget(be, None)
-                }
+                SetOperatorTarget(be, desugar)
                 return true
             }
         }
@@ -398,7 +400,6 @@ extend TypeChecker {
                 be.SetTy(TypeManager.GetInvalidTy())
             }
             if (be.TestAttr(Attribute.IS_OUTERMOST)) {
-                // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:948-950,958-984.
                 let synthesizer: BinaryOperandSynthesizer = { operand: Expr =>
                     Synthesize(ctx, SynPos.EXPR_ARG, operand)
                 }
@@ -528,7 +529,6 @@ extend TypeChecker {
                 RecoverToBinaryExpr(be)
             }
             if (be.TestAttr(Attribute.IS_OUTERMOST)) {
-                // C++ src/Sema/TypeCheckExpr/BinaryExpr.cpp:285-286,958-984.
                 let synthesizer: BinaryOperandSynthesizer = { operand3: Expr =>
                     Synthesize(ctx, SynPos.EXPR_ARG, operand3)
                 }

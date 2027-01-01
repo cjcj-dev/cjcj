@@ -25,6 +25,38 @@ private class LSPDiagnosticHandlerTest <: DiagnosticHandler {
 @Test
 class EngineTest {
     @TestCase
+    func resetClearsPendingAndPrintedDiagnostics(): Unit {
+        let diag = DiagnosticEngine()
+        let handler = CompilerDiagnosticHandler(diag, noColor: true)
+        handler.SetOutToStringStream()
+        diag.RegisterHandler(handler)
+        let d = Diagnostic()
+        d.diagCategory = DiagCategory.CHIR
+        d.errorMessage = "missing source range"
+        diag.HandleDiagnostic(d)
+        @Expect(diag.GetErrorPrintCount(), 1u64)
+        diag.Prepare()
+        diag.HandleDiagnostic(Diagnostic())
+        diag.SetStoredDiags([Diagnostic()])
+        diag.Reset()
+        diag.Commit()
+        @Expect(diag.GetStoredDiags().isEmpty())
+        @Expect(handler.GetOutString().isEmpty())
+        @Expect(diag.GetErrorCount(), 0u64)
+    }
+
+    @TestCase
+    func targetStashDoesNotReplayOuterWarnings(): Unit {
+        let diag = DiagnosticEngine()
+        diag.SetStoredDiags([warning(WarnGroup.NONE)])
+        try (scope = diag.AutoStashDisableDiagnoseStatus(hasTargetType: true)) {
+            @Expect(diag.GetStoredDiags().isEmpty())
+        }
+        @Expect(diag.GetStoredDiags().size, 1)
+        @Expect(diag.GetWarningCount(), 0u64)
+    }
+
+    @TestCase
     func diagnosticStashCannotOverrideHardDisable(): Unit {
         let diag = DiagnosticEngine()
         diag.SetDiagnoseStatus(false)

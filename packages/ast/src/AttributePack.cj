@@ -112,6 +112,7 @@ public enum Attribute {
     | JS_EXPORT
     | JS_EXPORT_IGNORE
     | JS_ASYNC
+    | RECEIVER_INOUT
 }
 
 public func AttributeIndex(attr: Attribute): Int64 {
@@ -225,6 +226,7 @@ public func AttributeIndex(attr: Attribute): Int64 {
         case Attribute.JS_EXPORT => 106
         case Attribute.JS_EXPORT_IGNORE => 107
         case Attribute.JS_ASYNC => 108
+        case Attribute.RECEIVER_INOUT => 109
     }
 }
 
@@ -347,7 +349,8 @@ private let ATTRIBUTE_NAMES: Array<String> = [
     "JS_IMPORT",
     "JS_EXPORT",
     "JS_EXPORT_IGNORE",
-    "JS_ASYNC"
+    "JS_ASYNC",
+    "RECEIVER_INOUT"
 ]
 
 public func AttributeName(attr: Attribute): String {
@@ -443,7 +446,7 @@ public class AttributePack {
 
     public func ToString(): String {
         // AST_ATTR_END retains its historical ordinal in serialized attribute packs.
-        let expected = AttributeIndex(Attribute.JS_ASYNC) + 1
+        let expected = AttributeIndex(Attribute.RECEIVER_INOUT) + 1
         if (ATTRIBUTE_NAMES.size != expected) {
             return "ATTR2STR has invalid mapping(${ATTRIBUTE_NAMES.size}!=${expected})"
         }

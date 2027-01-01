@@ -300,6 +300,7 @@ struct SemaMessages {
     static const sema_extern_subscript_multiple_indices = "a dynamic subscript of 'Extern' takes a single index"
     static const sema_inaccessible_resource_member = "the 'Resource' method '%s' must be accessible on '%s' in a try-with-resources expression"
     static const sema_cfunc_cannot_capture_generic = "cannot capture generic parameter '%s' in CFunc lambda expression"
+    static const sema_cfunc_type_cannot_be_generic = "%s type of CFunc must be a concrete CType without generic parameters"
     static const sema_local_api_disabled = "cannot use local API '%s' when local mode is disabled"
     static const sema_arkts_requires_experimental = "ArkTS interop is an experimental feature and requires the '--experimental' compiler option"
     static const sema_arkts_requires_ohos_target = "ArkTS interop is only available when targeting OHOS; the current target is not OHOS"

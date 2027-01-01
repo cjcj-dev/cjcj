@@ -17,16 +17,21 @@ internal class ExternDesugaring {
         tm = impl.typeManager
     }
 
+    private func InstantiateMethod(ty: Ty, mapping: TypeSubst): FuncTy {
+        return (tm.GetInstantiatedTy(ty, mapping) as FuncTy) ??
+            throw NoneValueException("Expected a ForeignRuntime method type")
+    }
+
     private func MemberType(runtime: Ty, fd: FuncDecl): FuncTy {
         let parent = fd.outerDecl.getOrThrow().GetTy().getOrThrow()
         let mapping = GenerateTypeMappingByTy(parent, Promote(tm, runtime, parent))
-        return (tm.GetInstantiatedTy(fd.GetTy().getOrThrow(), mapping) as FuncTy).getOrThrow()
+        return InstantiateMethod(fd.GetTy().getOrThrow(), mapping)
     }
 
     private func Resolve(runtime: Ty, name: String, source: Expr): FuncDecl {
         let iface = impl.importManager.getOrThrow().GetCoreDecl<InterfaceDecl>("ForeignRuntime").getOrThrow()
-        let method = (iface.GetMemberDeclPtrs().iterator().filter({ d => d.identifier == name })
-            .next().getOrThrow() as FuncDecl).getOrThrow()
+        let method = iface.GetMemberDeclPtrs().iterator().filter({ d => d.identifier == name })
+            .next().flatMap({ d => d as FuncDecl }) ?? throw NoneValueException("Missing ForeignRuntime.${name}")
         if (runtime.IsGeneric()) { return method }
         let required = MemberType(runtime, method)
         let info = LookupInfo(baseTy: runtime, file: source.curFile)
@@ -34,7 +39,7 @@ internal class ExternDesugaring {
             if (let Some(fd) <- (decl as FuncDecl) && fd.TestAttr(Attribute.STATIC) &&
                 !fd.TestAttr(Attribute.ABSTRACT) && fd.TestAttr(Attribute.GENERIC) == method.TestAttr(Attribute.GENERIC)) {
                 let mapping = tm.GenerateGenericMappingFromGeneric(method, fd)
-                let expected = (tm.GetInstantiatedTy(required, mapping) as FuncTy).getOrThrow()
+                let expected = InstantiateMethod(required, mapping)
                 if (tm.IsFuncParameterTypesIdentical(expected, MemberType(runtime, fd))) { return fd }
             }
         }
@@ -56,13 +61,14 @@ internal class ExternDesugaring {
         if (!runtime.IsGeneric()) { ref.instTys.add(all: runtime.typeArgs) }
         let member = CreateMemberAccess(ref, fd)
         member.EnableAttr(Attribute.IMPLICIT_ADD)
-        if (fd.outerDecl.getOrThrow() is InterfaceDecl) {
-            member.matchedParentTy = Promote(tm, runtime, fd.outerDecl.getOrThrow().GetTy().getOrThrow())
+        let owner = fd.outerDecl.getOrThrow()
+        if (owner is InterfaceDecl) {
+            member.matchedParentTy = Promote(tm, runtime, owner.GetTy().getOrThrow())
         }
         var ty = MemberType(runtime, fd)
         if (name == "toExtern") {
             member.instTys.add(operands[0].GetTy().getOrThrow())
-            ty = (tm.GetInstantiatedTy(ty, GenerateTypeMapping(fd, member.instTys)) as FuncTy).getOrThrow()
+            ty = InstantiateMethod(ty, GenerateTypeMapping(fd, member.instTys))
         }
         member.SetTy(ty)
         let args = ArrayList<FuncArg>()
@@ -104,7 +110,8 @@ internal class ExternDesugaring {
         let ty = expr.GetTy() ?? return false
         if (!Ty.IsTyCorrect(ty) || ty.IsNothing() || tm.IsSubtype(ty, target)) { return false }
         if (let Some(base) <- DynamicExternReceiver(expr)) { expr.desugarExpr = Operation(expr, base) }
-        let value = expr.desugarExpr ?? (ASTCloner.Clone(expr) as Expr).getOrThrow()
+        let value = expr.desugarExpr ?? ((ASTCloner.Clone(expr) as Expr) ??
+            throw NoneValueException("Expected a cloned extern operand"))
         if (let Some(mapped) <- expr.mapExpr) {
             let shared = Innermost(value)
             shared.mapExpr = if (mapped == expr) { shared } else { mapped }
@@ -186,7 +193,10 @@ internal class ExternDesugaring {
         return decl
     }
 
-    private func Update(ae: AssignExpr, left: Expr, receiver: Expr, index: Option<Expr>): Expr {
+    private func Update(ae: AssignExpr, left: Expr, receiver: Expr): Expr {
+        let index = (left as SubscriptExpr).map({ se => se.indexExprs[0] })
+        let field = (left as MemberAccess).map({ ma => ma.field.Val() })
+        if (index.isNone() && field.isNone()) { throw NoneValueException("Expected an extern update target") }
         let ty = receiver.GetTy().getOrThrow()
         let rhs = ae.rightExpr.getOrThrow()
         let nodes = ArrayList<Node>()
@@ -202,7 +212,7 @@ internal class ExternDesugaring {
                 key = CreateRefExpr(idxTmp)
                 Call(left, ty, "indexedAccess", [CreateRefExpr(tmp), CreateRefExpr(idxTmp)])
             } else {
-                Call(left, ty, "memberAccess", [CreateRefExpr(tmp)], field: (left as MemberAccess).getOrThrow().field.Val())
+                Call(left, ty, "memberAccess", [CreateRefExpr(tmp)], field: field)
             }
             let op = TokenKindLiteral(GetCompoundAssignBaseOp(ae.op))
             let fn = Temp(nodes, "$externOp", Call(ae, ty, "memberAccess", [current], field: op))
@@ -213,7 +223,7 @@ internal class ExternDesugaring {
         let update = if (let Some(idx) <- key) {
             Call(ae, ty, "indexedUpdate", [base, idx, value])
         } else {
-            Call(ae, ty, "memberUpdate", [base, value], field: (left as MemberAccess).getOrThrow().field.Val())
+            Call(ae, ty, "memberUpdate", [base, value], field: field)
         }
         if (!ae.isCompound) {
             update.sourceExpr = ae
@@ -228,15 +238,14 @@ internal class ExternDesugaring {
         match (expr) {
             case ae: AssignExpr =>
                 let left = ae.leftValue.getOrThrow()
-                let index = (left as SubscriptExpr).map({ se => se.indexExprs[0] })
-                return Update(ae, left, base, index)
+                return Update(ae, left, base)
             case ma: MemberAccess => return Call(ma, ty, "memberAccess", [base], field: ma.field.Val())
             case se: SubscriptExpr => return Call(se, ty, "indexedAccess", [base, se.indexExprs[0]])
-            case _ =>
-                let ce = (expr as CallExpr).getOrThrow()
+            case ce: CallExpr =>
                 let args = ArrayList<Expr>()
                 for (arg in ce.args) { args.add(arg.expr.getOrThrow()) }
                 return Call(ce, ty, "functionCall", [base], arguments: args)
+            case _ => throw NoneValueException("Expected an extern operation")
         }
     }
 

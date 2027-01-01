@@ -35,6 +35,8 @@ class UtilsTest {
     func stringSplitTest(): Unit {
         expectArray(SplitString("a\nab\nabc\n", "\n"), ["a", "ab", "abc", ""])
         expectArray(SplitString("a;ab;abc", ";"), ["a", "ab", "abc"])
+        expectArray(SplitString("aa::::bb::", "::"), ["aa", "", "bb", ""])
+        expectArray(SplitString("abc", ""), ["abc"])
     }
 
     // C++ anchor: cangjie_compiler/unittests/Basic/UtilsTest.cpp:53 TEST(UtilsTest, SplitLinesTest0)

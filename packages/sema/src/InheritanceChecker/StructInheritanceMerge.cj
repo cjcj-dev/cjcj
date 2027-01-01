@@ -169,6 +169,18 @@ extend StructInheritanceChecker {
                     entry.signature = updated.Clone()
                 }
                 entry.signature.hasInheritedDefault = inheritedInterfaces && (parentDefault || childDefault)
+                if (inheritedInterfaces && bothInterfaces && parentDecl.IsFunc()) {
+                    let a = (parentDecl.outerDecl.getOrThrow() as InterfaceDecl).getOrThrow()
+                    let b = (childDecl.outerDecl.getOrThrow() as InterfaceDecl).getOrThrow()
+                    if (parentDecl.TestAttr(Attribute.MUT) != childDecl.TestAttr(Attribute.MUT) &&
+                        !refEq(a, b) && !a.GetAllSuperDecls().contains(b) && !b.GetAllSuperDecls().contains(a)) {
+                        entry.signature.conflictingMutFunc = if (refEq(entry.signature.decl.getOrThrow(), parentDecl)) {
+                            child.decl
+                        } else { parent.decl }
+                    } else if (entry.signature.conflictingMutFunc.isNone()) {
+                        entry.signature.conflictingMutFunc = parent.conflictingMutFunc ?? child.conflictingMutFunc
+                    }
+                }
                 if (parentDecl.astKind == ASTKind.PROP_DECL && (inheritedInterfaces ||
                     (bothInterfaces && parent.extendDecl.isSome() && child.extendDecl.isSome()))) {
                     let first = (parentDecl as PropDecl).getOrThrow()

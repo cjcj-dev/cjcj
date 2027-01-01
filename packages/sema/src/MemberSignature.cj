@@ -46,6 +46,7 @@ public class MemberSignature {
     public let upperBounds: ArrayList<TySet> = ArrayList<TySet>()
     public let inconsistentTypes: ModalTySet = ModalTySet()
     public var hasInheritedDefault: Bool = false
+    public var conflictingMutFunc: Option<Decl> = None
     public var conflictingProp: Option<PropDecl> = None
     public var shouldBeImplemented: Bool = false
     public var replaceOther: Bool = false
@@ -70,6 +71,7 @@ public class MemberSignature {
         }
         out.inconsistentTypes.AddAll(inconsistentTypes)
         out.hasInheritedDefault = hasInheritedDefault
+        out.conflictingMutFunc = conflictingMutFunc
         out.conflictingProp = conflictingProp
         out.shouldBeImplemented = shouldBeImplemented
         out.replaceOther = replaceOther

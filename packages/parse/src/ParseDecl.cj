@@ -551,7 +551,7 @@ extend Parser {
         if (SeeingAny([TokenKind.FUNC, TokenKind.MAIN, TokenKind.INIT, TokenKind.AT_EXCL]) || SeeingMacroCall()) {
             return
         }
-        if (SeeingPrimaryConstructor(scopeKind)) {
+        if (SeeingPrimaryConstructor(scopeKind) || SeeingFinalizer()) {
             return
         }
         for (anno in annos) {

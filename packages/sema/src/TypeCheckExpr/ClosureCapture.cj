@@ -9,7 +9,6 @@ import cjcj::sema.*
 import cjcj::sema.LegalityOfUsage.*
 import cjcj::utils.{TaskQueue, TaskResult}
 
-// C++ src/Sema/TypeCheckExpr.cpp:22-30.
 // A nested function or lambda in a finalizer must not extend the lifetime of a captured field.
 private func IsFieldCapturedOutside(decl: Decl, curFuncBody: FuncBody, finalizer: FuncDecl): Bool {
     let directUse = curFuncBody.funcDecl.map({ current => current == finalizer }) ?? false
@@ -48,7 +47,6 @@ extend TypeChecker {
         return false
     }
 
-    // C++ src/Sema/TypeCheckExpr.cpp:98-134.
     public func SetCaptureKind(ctx: ASTContext, nre: NameReferenceExpr, curFuncBody: FuncBody): Unit {
         let decl = nre.GetTarget() ?? return;
         if (decl.TestAnyAttr(Attribute.STATIC, Attribute.GLOBAL)) { return }
@@ -69,7 +67,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeCheckExpr.cpp:136-141.
     public func CanTargetOfRefBeCaptured(ctx: ASTContext, nre: NameReferenceExpr, decl: Decl,
         curFuncBody: FuncBody): Unit {
         CanTargetOfRefBeCapturedCaseNominalDecl(ctx, nre, decl, curFuncBody)
@@ -82,10 +79,12 @@ extend TypeChecker {
             !(owner.astKind == ASTKind.STRUCT_DECL && memberOwner.astKind == ASTKind.INTERFACE_DECL)) {
             return false
         }
-        if (!Ty.IsTyCorrect(owner.GetTy()) || !Ty.IsTyCorrect(memberOwner.GetTy())) {
+        let ownerTy = owner.GetTy() ?? return false
+        let memberTy = memberOwner.GetTy() ?? return false
+        if (!Ty.IsTyCorrect(ownerTy) || !Ty.IsTyCorrect(memberTy)) {
             return false
         }
-        if (impl.typeManager.IsSubtype(owner.GetTy().getOrThrow(), memberOwner.GetTy().getOrThrow())) {
+        if (impl.typeManager.IsSubtype(ownerTy, memberTy)) {
             return true
         }
         // A member of a generic declaration can be inherited through a concrete instantiation.
@@ -95,14 +94,11 @@ extend TypeChecker {
         return false
     }
 
-    // C++ src/Sema/TypeCheckExpr.cpp:143-168.
     public func CanTargetOfRefBeCapturedCaseNominalDecl(ctx: ASTContext, nre: NameReferenceExpr, decl: Decl,
         curFuncBody: FuncBody): Unit {
-        let funcSource = match (ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, nre.scopeName)) {
-            case Some(value) => value
-            case None => return
-        }
-        let funcDecl = (funcSource.node.getOrThrow() as FuncDecl).getOrThrow()
+        let funcSource = ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, nre.scopeName) ?? return ()
+        let funcDecl = funcSource.node.flatMap({ node => node as FuncDecl }) ??
+            throw NoneValueException("Expected an enclosing function")
         if (GetCurFuncBody(ctx, decl.scopeName).isSome()) {
             return
         }
@@ -131,7 +127,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeCheckExpr.cpp:170-191.
     public func CanTargetOfRefBeCapturedCaseMutFunc(ctx: ASTContext, nre: NameReferenceExpr, decl: Decl,
         curFuncBody: FuncBody): Unit {
         if (let Some(funcSource) <- ScopeManager.GetOutMostSymbol(ctx, SymbolKind.FUNC, nre.scopeName)) {
@@ -159,7 +154,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeCheckExpr.cpp:233-253.
     public func MarkAndCheckRefExprVarCaptureStatus(ctx: ASTContext, nre: NameReferenceExpr): Unit {
         let target = match (nre.GetTarget()) {
             case Some(value) => value
@@ -181,7 +175,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeCheckExpr.cpp:367-387.
     public func CheckWarningOfCaptureVariable(ctx: ASTContext, re: RefExpr): Unit {
         let target = match (re.GetTarget()) {
             case Some(value) => value
@@ -220,7 +213,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1666-1696.
     public func IsCapturedInCFuncLambda(ctx: ASTContext, re: RefExpr): Bool {
         let target = match (re.GetTarget()) {
             case Some(value) => value
@@ -262,7 +254,6 @@ extend TypeChecker {
         return false
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1698-1719.
     public func CheckLegalUseOfClosure(expr: Expr, kind: BasicDiagKindRefactor, lambdaSource: LambdaSource): Unit {
         if (expr.TestAttr(Attribute.IS_BROKEN)) {
             return
@@ -298,7 +289,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1721-1753.
     public func CheckLegalUseOfClosure(ctx: ASTContext, node: Node, lambdaSource: LambdaSource): Unit {
         if (let Some(varDecl) <- (node as VarDecl)) {
             if (let Some(initializer) <- varDecl.initializer) {
@@ -342,7 +332,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1755-1758.
     public func IsCapturedCStructOfClosure(decl: VarDecl): Bool {
         if (!IsDeclMarkedCaptured(decl)) {
             return false
@@ -417,7 +406,6 @@ extend TypeChecker {
         diagnoseWalker.Walk()
     }
 
-    // C++ src/Sema/LegalityOfUsage/LegalityOfUsage.cpp:202-259.
     public func CheckClosures(ctx: ASTContext, node: Node): Unit {
         let jobs = PostTypeCheckDiagJobs()
         if (jobs > 1 && (let Some(pkg) <- (node as Package)) && pkg.files.size > 1 &&

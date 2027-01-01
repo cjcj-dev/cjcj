@@ -6,12 +6,7 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
 private func IsLitConstExpr(expr: Option<Expr>): Bool {
-    if (let Some(realExpr) <- expr) {
-        if (let Some(_) <- (realExpr as LitConstExpr)) {
-            return true
-        }
-    }
-    return false
+    return expr.map({ value => value is LitConstExpr }) ?? false
 }
 extend TypeChecker {
     private func SynRangeExprInferElemTy(re: RangeExpr, ctx: ASTContext): Ty {
@@ -36,11 +31,9 @@ extend TypeChecker {
     private func CheckRangeElements(ctx: ASTContext, elemTy: Ty, re: RangeExpr): Bool {
         var isWellTyped = if (let Some(start) <- re.startExpr) { Check(ctx, elemTy, start) } else { true }
         isWellTyped = (if (let Some(stop) <- re.stopExpr) { Check(ctx, elemTy, stop) } else { true }) && isWellTyped
-        let inconsistent = !ctx.HasTargetTy(re) && re.startExpr.isSome() && re.stopExpr.isSome() && !isWellTyped
-        if (inconsistent && !CanSkipDiag(re.startExpr.getOrThrow()) && !CanSkipDiag(re.stopExpr.getOrThrow())) {
-            if (let Some(diag) <- impl.diag) {
-                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inconsistency_range_elemType, re).Emit()
-            }
+        if (!ctx.HasTargetTy(re) && !isWellTyped && let Some(start) <- re.startExpr && let Some(stop) <- re.stopExpr &&
+            !CanSkipDiag(start) && !CanSkipDiag(stop) && let Some(diag) <- impl.diag) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inconsistency_range_elemType, re).Emit()
         }
         let typeArgs = ArrayList<Ty>()
         typeArgs.add(elemTy)
@@ -73,9 +66,7 @@ extend TypeChecker {
         re.decl = if (let Some(manager) <- impl.importManager) {
             manager.GetCoreDecl<StructDecl>("Range")
         } else { GetCoreDecl(ctx, "Range") as StructDecl }
-        if (re.decl.isNone()) {
-            return re.GetTy().getOrThrow()
-        }
+        let decl = re.decl ?? return TypeManager.GetInvalidTy()
         var elemTy = SynRangeExprInferElemTy(re, ctx)
         if (Ty.IsTyCorrect(elemTy) && elemTy.IsIdeal() && elemTy.IsInteger()) {
             elemTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
@@ -83,7 +74,7 @@ extend TypeChecker {
         if (!CheckRangeElements(ctx, elemTy, re)) {
             return re.GetTy().getOrThrow()
         }
-        let rangeTy = impl.typeManager.GetStructTy(re.decl.getOrThrow(), [elemTy])
+        let rangeTy = impl.typeManager.GetStructTy(decl, [elemTy])
         re.SetTy(rangeTy)
         return rangeTy
     }
@@ -93,7 +84,7 @@ extend TypeChecker {
         re.decl = if (let Some(manager) <- impl.importManager) {
             manager.GetCoreDecl<StructDecl>("Range")
         } else { GetCoreDecl(ctx, "Range") as StructDecl }
-        if (re.decl.isNone()) {
+        let decl = if (let Some(value) <- re.decl) { value } else {
             if (let Some(diag) <- impl.diag) {
                 DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_no_core_object, re).Emit()
             }
@@ -103,9 +94,10 @@ extend TypeChecker {
             return false
         }
         let synAndCheckRangeTy = { =>
-            re.SetTy(SynRangeExpr(ctx, re))
-            let isWellTyped = impl.typeManager.IsSubtype(re.GetTy().getOrThrow(), target)
-            if (!isWellTyped && Ty.IsTyCorrect(re.GetTy())) {
+            let ty = SynRangeExpr(ctx, re)
+            re.SetTy(ty)
+            let isWellTyped = impl.typeManager.IsSubtype(ty, target)
+            if (!isWellTyped && Ty.IsTyCorrect(ty)) {
                 if (let Some(diag2) <- impl.diag) { DiagMismatchedTypes(diag2, re, target) }
             }
             isWellTyped
@@ -119,7 +111,7 @@ extend TypeChecker {
         var rangeTy = targetTy
         if (targetTy.IsInterface()) {
             let candiTys = Promotion(impl.typeManager).Downgrade(
-                re.decl.getOrThrow().GetTy().getOrThrow(), target)
+                decl.GetTy().getOrThrow(), target)
             if (candiTys.IsEmpty()) {
                 if (synAndCheckRangeTy()) { return true }
                 if (let Some(diag3) <- impl.diag) { DiagUnableToInferExpr(diag3, re) }
@@ -131,7 +123,7 @@ extend TypeChecker {
         }
         if (!CheckRangeElements(ctx, rangeTy.typeArgs[0], re)) { return false }
         re.SetTy(rangeTy)
-        let isWellTyped2 = impl.typeManager.IsSubtype(re.GetTy().getOrThrow(), target)
+        let isWellTyped2 = impl.typeManager.IsSubtype(rangeTy, target)
         if (!isWellTyped2) {
             if (let Some(diag4) <- impl.diag) { DiagMismatchedTypes(diag4, re, target) }
         }

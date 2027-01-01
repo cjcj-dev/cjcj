@@ -333,6 +333,20 @@ extend TypeManager {
         let _ = ensureInstTyVar(maps, uTv)
     }
 
+    // Alias expansion wraps each omitted parameter in a singleton intersection. Replace it, at any depth, with the
+    // alias parameter's instantiation variable so that every occurrence shares one inference result.
+    internal func BindAliasPlaceholders(maps: SubstPack, ty: Ty): Ty {
+        if (!ty.HasIntersectionTy()) { return ty }
+        if (let Some(intersection) <- (ty as IntersectionTy)) {
+            if (intersection.tys.size != 1) { return ty }
+            let param = (intersection.tys[0] as GenericsTy) ?? return ty
+            return if (let Some(inst) <- ensureInstTyVar(maps, param)) { inst } else { ty }
+        }
+        let args = ArrayList<Ty>(ty.typeArgs.size)
+        for (arg in ty.typeArgs) { args.add(BindAliasPlaceholders(maps, arg)) }
+        return substituteTypeArgs(ty, args.toArray())
+    }
+
     public func MakeInstTyVar(maps: SubstPack, d: Decl): Unit {
         if (let Some(generic) <- d.GetGeneric()) {
             for (param in generic.typeParameters) {

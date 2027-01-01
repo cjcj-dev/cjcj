@@ -7,6 +7,18 @@ import std.unittest.testmacro.*
 
 @Test
 class MacroContextTest {
+    @TestCase
+    func missingWorkerFieldsDoNotReuseEarlierItems(): Unit {
+        let items = ArrayList<ItemInfo>([ItemInfo("old", 1i64)])
+        MacroEvalMsgSerializer.DeSerializeItemsFromResult(items, ArrayList<UInt8>())
+        @Expect(items.isEmpty())
+        let bytes = ArrayList<UInt8>("ITEMS|absent;none,0,x;missing,2,;ok,2,7\n".toArray())
+        MacroEvalMsgSerializer.DeSerializeItemsFromResult(items, bytes)
+        @Assert(items.size, 1)
+        @Expect(items[0].key, "ok")
+        @Expect(items[0].iValue, 7)
+    }
+
     private func candidate(arity: Int64, marked!: Bool = true): FuncDecl {
         let fd = FuncDecl()
         fd.identifier = SrcIdentifier("Expand")

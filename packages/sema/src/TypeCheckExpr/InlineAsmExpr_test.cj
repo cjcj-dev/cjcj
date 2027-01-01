@@ -29,12 +29,25 @@ private func makeSemaEnv(source: String, arch!: ArchType = ArchType.X86_64,
     return (pkg, checker, diag, ctx)
 }
 
+private func asmFunction(pkg: Package): FuncDecl {
+    return (pkg.files[0].decls[0] as FuncDecl) ?? throw IllegalStateException("Expected asm fixture function")
+}
+
+private func firstStatement(pkg: Package): Node {
+    let body = asmFunction(pkg).funcBody.flatMap({ fn => fn.body }) ??
+        throw IllegalStateException("Expected asm fixture body")
+    return body.body[0]
+}
+
+private func globalAsmDecl(pkg: Package): GlobalAsmDecl {
+    return (pkg.files[0].decls[1] as GlobalAsmDecl) ?? throw IllegalStateException("Expected globalAsm after function")
+}
+
 private func checkFirstAsm(pkg: Package, checker: TypeChecker, ctx: ASTContext): InlineAsmExpr {
-    let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
-    let block = (fn.funcBody.getOrThrow().body.getOrThrow().body[0] as Block).getOrThrow()
-    let expr = (block.body[0] as Expr).getOrThrow()
+    let block = (firstStatement(pkg) as Block) ?? throw IllegalStateException("Expected unsafe block")
+    let expr = (block.body[0] as Expr) ?? throw IllegalStateException("Expected expression in unsafe block")
     let _ = checker.Synthesize(ctx, expr)
-    return ((expr.desugarExpr ?? expr) as InlineAsmExpr).getOrThrow()
+    return ((expr.desugarExpr ?? expr) as InlineAsmExpr) ?? throw IllegalStateException("Expected inline asm")
 }
 
 private func asmPairSource(args: String): String {
@@ -92,7 +105,7 @@ class InlineAsmSemaTest {
     @TestCase
     func globalAsmUsesBackendNamesBeforeAndAfterMangling(): Unit {
         let (pkg, checker, _, _) = makeSemaEnv("func f(x: Int32): Int32 { x }")
-        let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
+        let fn = asmFunction(pkg)
         fn.fullPackageName = "asmsym"
         fn.funcBody.getOrThrow().paramLists[0].params[0].SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32))
         fn.rawMangleName = "6asmsym1f_cache"
@@ -125,7 +138,7 @@ nop; ret"#"##
         for (args in [#""nop; nop; ret""#, #""nop\nnop; ret""#, #""nop", "nop; ret""#, multiline]) {
             let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource(args), arch: ArchType.AARCH64, os: OSType.DARWIN)
             @Assert(diag.GetErrorCount(), 0u64)
-            let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+            let decl = globalAsmDecl(pkg)
             @Expect(checkFirstAsm(pkg, checker, ctx).GetTy().getOrThrow().IsInvalid(), true)
             @Expect(checker.SynthesizeGlobalAsmDecl(ctx, decl).IsInvalid(), true)
             let kind = DiagKindRefactor.sema_inline_asm_invalid_template
@@ -148,7 +161,7 @@ nop; ret"#"##
         for (args in [#""nop", "ret""#, #""nop\nret""#]) {
             let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource(args), arch: ArchType.ARM64, os: OSType.DARWIN)
             let expr = checkFirstAsm(pkg, checker, ctx)
-            let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+            let decl = globalAsmDecl(pkg)
             @Expect(expr.TyKind() == TypeKind.TYPE_UNIT, true)
             @Expect(checker.SynthesizeGlobalAsmDecl(ctx, decl).kind == TypeKind.TYPE_UNIT, true)
             @Expect(diag.GetErrorCount(), 0u64)
@@ -162,7 +175,7 @@ nop; ret"#"##
         let data = #".ascii "a\";b""# + "\n.byte ';'"
         let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource("#\"${data}\"#, options(att_syntax)"))
         let expr = checkFirstAsm(pkg, checker, ctx)
-        let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+        let decl = globalAsmDecl(pkg)
         @Expect(expr.TyKind() == TypeKind.TYPE_UNIT, true)
         @Expect(checker.SynthesizeGlobalAsmDecl(ctx, decl).kind == TypeKind.TYPE_UNIT, true)
         @Expect(expr.loweredTemplate, data)
@@ -183,7 +196,7 @@ globalAsm(".globl foo", "foo:", ".functype foo () -> ()", "end_function")
 """
         let (pkg, checker, diag, ctx) = makeSemaEnv(src, arch: ArchType.WASM32, os: OSType.WASI)
         let expr = checkFirstAsm(pkg, checker, ctx)
-        let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+        let decl = globalAsmDecl(pkg)
         @Expect(expr.TyKind() == TypeKind.TYPE_UNIT, true)
         @Expect(expr.isIntelDialect, false)
         @Expect(expr.loweredConstraints, "~{memory}")
@@ -195,8 +208,7 @@ globalAsm(".globl foo", "foo:", ".functype foo () -> ()", "end_function")
     @TestCase
     func templateOnlyAssemblyRequiresUnsafeAndPlainStrings(): Unit {
         let (pkg, checker, diag, ctx) = makeSemaEnv(#"func f() { asm("nop") }"#)
-        let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
-        let call = (fn.funcBody.getOrThrow().body.getOrThrow().body[0] as CallExpr).getOrThrow()
+        let call = (firstStatement(pkg) as CallExpr) ?? throw IllegalStateException("Expected template-only asm call")
         @Expect(checker.Synthesize(ctx, call).IsInvalid())
         @Expect(hasDiagKind(diag, DiagKindRefactor.sema_inline_asm_requires_unsafe))
 
@@ -235,8 +247,7 @@ func f(): Unit {
 }
 """
         let (pkg, checker, diag, ctx) = makeSemaEnv(src)
-        let fn = (pkg.files[0].decls[0] as FuncDecl).getOrThrow()
-        let asmExpr = (fn.funcBody.getOrThrow().body.getOrThrow().body[0] as InlineAsmExpr).getOrThrow()
+        let asmExpr = (firstStatement(pkg) as InlineAsmExpr) ?? throw IllegalStateException("Expected inline asm")
         let resTy = checker.SynthesizeInlineAsmExpr(ctx, asmExpr)
         @Expect(resTy.IsInvalid(), true)
         @Expect(diag.GetErrorCount() > 0u64, true)
@@ -528,7 +539,7 @@ func f(): Unit {
     func templatesPreserveNonAsciiBytes(): Unit {
         let (pkg, checker, diag, ctx) = makeSemaEnv(asmPairSource("\"# é 中文\""))
         let expr = checkFirstAsm(pkg, checker, ctx)
-        let decl = (pkg.files[0].decls[1] as GlobalAsmDecl).getOrThrow()
+        let decl = globalAsmDecl(pkg)
         checker.SynthesizeGlobalAsmDecl(ctx, decl)
         @Expect(diag.GetErrorCount(), 0u64)
         @Expect(expr.loweredTemplate.contains("# é 中文"))

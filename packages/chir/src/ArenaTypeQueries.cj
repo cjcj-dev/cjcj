@@ -759,6 +759,11 @@ class ArenaTypeHierarchy {
     }
 }
 
+// Keep codegen's interface bitmap and method lookup on the same bounds check as CHIR.
+public func ArenaApplicableExtension(types: ChirTypeInterner, receiver: ChirTypeId, ext: DefId): Bool {
+    ArenaTypeHierarchy(types).ExtensionBindings(receiver, ext, HashSet<UInt64>()).isSome()
+}
+
 public func ArenaIsSubtype(types: ChirTypeInterner, child: ChirTypeId, parent: ChirTypeId,
     pkg!: Option<ChirArenaPackage> = None): Bool {
     ArenaTypeHierarchy(types, pkg: pkg).Subtype(child, parent)

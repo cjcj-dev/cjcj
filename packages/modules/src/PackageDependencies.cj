@@ -418,15 +418,16 @@ extend ImportManager {
     ): String {
         let stdDependencies = HashMap<String, HashSet<String>>()
         stdDependencies[CORE_PACKAGE_NAME] = HashSet<String>()
+        let path = ArrayList<String>([pkg.fullPackageName])
         if (exportCJO) {
             for (stdName in pkg.GetAllDependentStdPkgs()) {
-                CollectStdDependency(stdDependencies, stdName)
+                CollectStdDependency(stdDependencies, stdName, path)
             }
         } else {
             for (depName in dependencies.keys()) {
                 if (let Some(item) <- dependencies.get(depName)) {
                     if (item.isStd) {
-                        CollectStdDependency(stdDependencies, item.packageName)
+                        CollectStdDependency(stdDependencies, item.packageName, path)
                     }
                 }
             }
@@ -448,8 +449,24 @@ extend ImportManager {
         return "[" + JoinStrings(items, ",") + "]"
     }
 
-    private func CollectStdDependency(stdDependencies: HashMap<String, HashSet<String>>, stdPkg: String): Unit {
-        if (!STANDARD_LIBS.contains(stdPkg) || stdDependencies.contains(stdPkg)) {
+    internal func DiagnosePackageCycle(path: ArrayList<String>, start: Int64): Unit {
+        let cycle = ArrayList<String>()
+        for (idx in start..path.size) { cycle.add(path[idx]) }
+        cycle.add(path[start])
+        diag.DiagnoseRefactor(DiagKindRefactor.module_unsupport_circular_dependencies, DEFAULT_POSITION,
+            arguments: [JoinStrings(cycle, " -> ")])
+    }
+
+    private func CollectStdDependency(stdDependencies: HashMap<String, HashSet<String>>, stdPkg: String,
+        path: ArrayList<String>): Unit {
+        if (!STANDARD_LIBS.contains(stdPkg)) { return }
+        for (idx in 0..path.size) {
+            if (path[idx] == stdPkg) {
+                DiagnosePackageCycle(path, idx)
+                return
+            }
+        }
+        if (stdDependencies.contains(stdPkg)) {
             return
         }
         let importInfo = HashSet<String>()
@@ -483,9 +500,11 @@ extend ImportManager {
         for (importName in importInfo) {
             importNames.add(importName)
         }
+        path.add(stdPkg)
         for (importName in importNames) {
-            CollectStdDependency(stdDependencies, importName)
+            CollectStdDependency(stdDependencies, importName, path)
         }
+        path.remove(at: path.size - 1)
     }
 
     private func FeatureSetToJson(features: HashSet<String>): String {

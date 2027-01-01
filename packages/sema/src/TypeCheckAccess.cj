@@ -478,50 +478,38 @@ public func CheckNonFuncAccessControl(diag: BasicDiagnosticEngine, typeManager: 
 
 extend TypeCheckerImpl {
 public func CheckIfUseInout(decl: FuncDecl): Bool {
-    return CheckIfUseInoutImpl(decl, HashSet<FuncDecl>())
-}
-
-private func CheckIfUseInoutImpl(decl: FuncDecl, visiting: HashSet<FuncDecl>): Bool {
-    if (let Some(value) <- inoutCache.get(decl)) {
-        return value
-    }
-    if (!visiting.add(decl)) {
-        return false
-    }
-    let result = BoolBox(false)
-    if (let Some(body) <- decl.funcBody) {
-        let walker = Walker(body, visitPre: { node: Node =>
-            if (let Some(callExpr) <- (node as CallExpr)) {
-                if (let Some(_) <- callExpr.desugarExpr) {
-                    return VisitAction.WALK_CHILDREN
-                }
-                for (arg in callExpr.args) {
-                    if (!arg.withInout) {
-                        continue
-                    }
-                    if (let Some(expr) <- arg.expr) {
-                        if (InoutExprTouchesReceiver(expr, decl)) {
-                            result.value = true
-                            return VisitAction.STOP_NOW
-                        }
-                    }
-                }
-                if (let Some(callee) <- ResolveMutReceiverCallee(callExpr, decl)) {
-                    if (CheckIfUseInoutImpl(callee, visiting)) {
-                        result.value = true
-                        return VisitAction.STOP_NOW
-                    }
-                }
+    if (let Some(value) <- inoutCache.get(decl)) { return value }
+    let pending = ArrayList<FuncDecl>([decl])
+    let visited = HashSet<FuncDecl>()
+    while (!pending.isEmpty()) {
+        let current = pending.remove(at: pending.size - 1)
+        if (!visited.add(current)) { continue }
+        if (current.TestAttr(Attribute.RECEIVER_INOUT) || (inoutCache.get(current) ?? false)) {
+            inoutCache[decl] = true
+            return true
+        }
+        if (inoutCache.contains(current)) { continue }
+        let body = current.funcBody ?? continue
+        let result = Walker(body, localVisits: true, visitPre: { node: Node =>
+            if (let Some(arg) <- (node as FuncArg) && arg.withInout && let Some(expr) <- arg.expr &&
+                InoutExprTouchesReceiver(expr, current)) { return VisitAction.STOP_NOW }
+            if (let Some(call) <- (node as CallExpr) && let Some(callee) <- ResolveMutReceiverCallee(call, current)) {
+                pending.add(callee)
+            } else if (let Some(ref) <- (node as NameReferenceExpr) && ref.TestAttr(Attribute.LEFT_VALUE) &&
+                let Some(propDecl) <- ref.GetTarget().flatMap({ d => d as PropDecl }) &&
+                !propDecl.setters.isEmpty() && InoutExprTouchesReceiver(ref, current)) {
+                pending.add(propDecl.setters[0])
             }
             VisitAction.WALK_CHILDREN
-        })
-        let _ = walker.Walk()
+        }).Walk()
+        if (result == VisitAction.STOP_NOW) {
+            inoutCache[decl] = true
+            return true
+        }
     }
-    visiting.remove(decl)
-    if (result.value || visiting.isEmpty()) {
-        inoutCache[decl] = result.value
-    }
-    return result.value
+    // A recursive edge is not proof that the rest of its component is free of inout.
+    for (method in visited) { inoutCache[method] = false }
+    return false
 }
 
 }
@@ -620,7 +608,7 @@ public func CheckLetInstanceAccessMutableFunc(
     memberAccess: MemberAccess,
     target: Decl
 ): Unit {
-    if (!target.TestAttr(Attribute.MUT) || target.astKind != ASTKind.FUNC_DECL) {
+    if (!target.TestAttr(Attribute.MUT)) {
         return
     }
     if (let None <- memberAccess.baseExpr) {
@@ -634,23 +622,19 @@ public func CheckLetInstanceAccessMutableFunc(
         return
     }
 
-    let useInout = if (let Some(funcDecl) <- (target as FuncDecl)) { CheckIfUseInout(funcDecl) } else { false }
+    if (let Some(property) <- (target as PropDecl)) {
+        if (memberAccess.TestAttr(Attribute.LEFT_VALUE) && !property.setters.isEmpty() &&
+            CheckIfUseInout(property.setters[0])) { CheckInoutReceiver(diag, baseExpr) }
+        return
+    }
+    let method = (target as FuncDecl) ?? return ()
+    if (CheckIfUseInout(method)) { CheckInoutReceiver(diag, baseExpr) }
     var currentMember: Option<MemberAccess> = Some(memberAccess)
     while (let Some(current) <- currentMember) {
         if (let None <- current.baseExpr) {
             break
         }
         let currentBase = PeelParenExpr(current.baseExpr.getOrThrow())
-        if (useInout) {
-            if (let Some(baseTy) <- currentBase.GetTy()) {
-                if (IsClassLikeOrClassBounded(baseTy)) {
-                    let builder = DiagnoseRefactor(diag,
-                        BasicDiagKindRefactor.sema_inout_modify_heap_variable,
-                        currentBase)
-                    builder.Emit()
-                }
-            }
-        }
 
         if (let Some(baseTarget) <- currentBase.GetTarget()) {
             if (let Some(varDecl) <- (baseTarget as VarDecl)) {
@@ -679,22 +663,6 @@ public func CheckLetInstanceAccessMutableFunc(
         if (let Some(nextMember) <- (currentBase as MemberAccess)) {
             currentMember = Some(nextMember)
         } else if (currentBase.astKind == ASTKind.REF_EXPR) {
-            if (useInout) {
-                if (let Some(refTarget) <- currentBase.GetTarget()) {
-                    if (let Some(varDecl) <- (refTarget as VarDecl)) {
-                        if (let Some(outerDecl) <- varDecl.outerDecl) {
-                            if (let Some(outerTy) <- outerDecl.GetTy()) {
-                                if (IsClassLikeOrClassBounded(outerTy)) {
-                                    let builder = DiagnoseRefactor(diag,
-                                        BasicDiagKindRefactor.sema_inout_modify_heap_variable,
-                                        currentBase)
-                                    builder.Emit()
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             currentMember = None
         } else {
             if (let Some(baseTy) <- currentBase.GetTy()) {
@@ -813,7 +781,23 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
     }
 }
 
+private func CheckInoutReceiver(diag: BasicDiagnosticEngine, expr: Expr): Unit {
+    var base = UnwrapParenExpr(expr)
+    while (true) {
+        let field = base.GetTarget().flatMap({ d => d as VarDecl })
+        if (field.map({ d => d.TestAttr(Attribute.STATIC) }) ?? false) { return }
+        let implicitOwner = field.flatMap({ d => d.outerDecl }).flatMap({ owner => owner.GetTy() })
+        if ((base is RefExpr && (implicitOwner.map(IsClassLikeOrClassBounded) ?? false)) ||
+            (base.GetTy().map(IsClassLikeOrClassBounded) ?? false)) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inout_modify_heap_variable, base).Emit()
+            return
+        }
+        base = UnwrapParenExpr((base as MemberAccess).flatMap({ ma => ma.baseExpr }) ?? return ())
+    }
+}
+
 private func ReceiverNominalDecl(decl: Decl): Option<Decl> {
+    if (let Some(propDecl) <- (decl as PropDecl)) { return propDecl.outerDecl }
     if (let Some(ext) <- (decl as ExtendDecl)) {
         return ext.extendedType.flatMap({ t => Ty.GetDeclPtrOfTy(t.GetTy()) })
     }
@@ -821,7 +805,7 @@ private func ReceiverNominalDecl(decl: Decl): Option<Decl> {
 }
 
 private func ResolveMutReceiverCallee(callExpr: CallExpr, caller: FuncDecl): Option<FuncDecl> {
-    let baseFunc = callExpr.baseFunc ?? return None
+    let baseFunc = UnwrapParenExpr(callExpr.baseFunc ?? return None)
     let callee: FuncDecl = if (let Some(fd) <- callExpr.resolvedFunction) {
         fd
     } else if (let Some(fd) <- (baseFunc.GetTarget().flatMap({ d => d as FuncDecl }))) {
@@ -848,7 +832,8 @@ private func InoutExprTouchesReceiver(expr: Expr, decl: FuncDecl): Bool {
     var current: Option<Expr> = Some(expr)
     while (let Some(rawExpr) <- current) {
         let currentExpr = PeelParenExpr(rawExpr)
-        if (let Some(target) <- currentExpr.GetTarget()) {
+        if (let Some(target) <- currentExpr.GetTarget() && target.TestAttr(Attribute.STATIC)) { return false }
+        if (currentExpr is RefExpr && let Some(target) <- currentExpr.GetTarget()) {
             if (let Some(targetOwner) <- target.outerDecl.flatMap({ d => ReceiverNominalDecl(d) })) {
                 if (let Some(owner) <- declOwner) {
                     if (targetOwner == owner) {

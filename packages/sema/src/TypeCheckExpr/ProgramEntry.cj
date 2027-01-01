@@ -8,7 +8,6 @@ import cjcj::option.OutputMode as OptionOutputMode
 import cjcj::sema.*
 import cjcj::utils.MAIN_INVOKE
 
-// C++ src/Sema/Desugar/AfterTypeCheck.cpp:48-59 CreateConvInt64.
 private func CreateConvInt64(vd: VarDecl, ty: Ty): TypeConvExpr {
     let convType = PrimitiveType()
     convType.kind = TypeKind.TYPE_INT64
@@ -22,7 +21,6 @@ private func CreateConvInt64(vd: VarDecl, ty: Ty): TypeConvExpr {
     return numConv
 }
 
-// C++ src/Sema/Desugar/AfterTypeCheck.cpp:61-80 CreateMainInvokeDecl.
 private func CreateMainInvokeDecl(funcBody: FuncBody, mainFunc: FuncDecl, funcTy: Ty): FuncDecl {
     let mainInvokeFunc = FuncDecl()
     funcBody.funcDecl = mainInvokeFunc
@@ -187,10 +185,10 @@ extend TypeChecker {
     }
 
     internal func CheckEntryFunc(fd: FuncDecl): Unit {
-        if (fd.curFile.isNone() || fd.curFile.getOrThrow().curPackage.isNone() || !fd.TestAttr(Attribute.GLOBAL)) {
+        let file = fd.curFile ?? return ()
+        if (file.curPackage.isNone() || !fd.TestAttr(Attribute.GLOBAL)) {
             return
         }
-        let file = fd.curFile.getOrThrow()
         if (let Some(diagValue) <- impl.diag) {
             if (file.isCommon) {
                 DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_common_package_has_main, fd).Emit()
@@ -200,20 +198,10 @@ extend TypeChecker {
                 DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_redefinition_entry, fd).Emit()
             }
         }
-        if (let Some(body) <- fd.funcBody) {
-            if (let Some(retType) <- body.retType) {
-                if (let Some(retTy) <- retType.GetTy()) {
-                    if (Ty.IsTyCorrect(retTy) && !(retTy.IsInteger() || retTy.IsUnit())) {
-                        if (let Some(diagValue2) <- impl.diag) {
-                            DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_unexpected_return_type_for_entry, fd).Emit()
-                        }
-                    }
-                }
-            }
-        }
-        let body = match (fd.funcBody) {
-            case Some(value) => value
-            case None => return
+        let body = fd.funcBody ?? return ()
+        if (let Some(retType) <- body.retType && let Some(retTy) <- retType.GetTy() &&
+            Ty.IsTyCorrect(retTy) && !(retTy.IsInteger() || retTy.IsUnit()) && let Some(diag) <- impl.diag) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_unexpected_return_type_for_entry, fd).Emit()
         }
         if (body.paramLists.isEmpty()) {
             return
@@ -222,14 +210,12 @@ extend TypeChecker {
         var invalidParamTy = params.size > 1
         if (!invalidParamTy) {
             for (param in params) {
-                let paramTy = param.GetTy()
-                let isArrayTy = paramTy.isSome() && paramTy.getOrThrow().IsStructArray() &&
-                    !paramTy.getOrThrow().typeArgs.isEmpty()
-                let isArrayStringTy = isArrayTy && paramTy.getOrThrow().typeArgs[0].IsString()
-                if (!isArrayStringTy) {
-                    invalidParamTy = true
-                    break
+                if (let Some(ty) <- param.GetTy() && ty.IsStructArray() &&
+                    !ty.typeArgs.isEmpty() && ty.typeArgs[0].IsString()) {
+                    continue
                 }
+                invalidParamTy = true
+                break
             }
         }
         if (invalidParamTy) {
@@ -241,10 +227,7 @@ extend TypeChecker {
     }
 
     internal func CheckWhetherHasProgramEntry(): Unit {
-        if (let None <- impl.ci) {
-            return
-        }
-        let instance = impl.ci.getOrThrow()
+        let instance = impl.ci ?? return ()
         if (!instance.globalOptions.CompileExecutable() || instance.globalOptions.enableCompileTest ||
             instance.frontendDumpActionIsTypeCheck || !impl.mainFunctionMap.isEmpty() ||
             instance.globalOptions.compileCjd) {

@@ -38,7 +38,6 @@ private func checkReturnValue(typeManager: TypeManager, targetTy: Ty, expr: Expr
             actualTy = typeManager.ReplaceIdealTy(exprTy)
             expr.SetTy(actualTy)
         }
-        // C++ Check(ctx, retTy, expr) => actual <: target (ReturnExpr.cpp)
         return typeManager.IsSubtype(actualTy, targetTy)
     }
     return false

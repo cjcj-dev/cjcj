@@ -81,18 +81,14 @@ public func SplitString(str: String, delimiter: String): Array<String> {
         return Array<String>()
     }
     if (delimiter.isEmpty()) {
-        let emptySplits = ArrayList<String>()
-        for (_ in 0..(str.size + 1)) {
-            emptySplits.add("")
-        }
-        return emptySplits.toArray()
+        return [str]
     }
     let res = ArrayList<String>()
     var pos: Int64 = 0
     var foundPos = str.indexOf(delimiter)
     while (let Some(found) <- foundPos) {
         res.add(str[pos..found])
-        pos = found + 1
+        pos = found + delimiter.size
         foundPos = str.indexOf(delimiter, pos)
     }
     if (pos < str.size) {

@@ -158,10 +158,15 @@ public func CanScheduleBody(fd: FuncDecl): Bool {
     return CanPlanBody(fd, false)
 }
 
+private func HasResolvedBodyType(node: Node): Bool {
+    let ty = node.GetTy() ?? return false
+    return Ty.IsTyCorrect(ty) && !ty.HasQuestTy()
+}
+
 private func CanPlanBody(fd: FuncDecl, allowDefaults: Bool): Bool {
     let fb = fd.funcBody ?? return false
     if (fb.body.isNone() || (fb.retType.isNone() && !fd.TestAttr(Attribute.CONSTRUCTOR)) || fd.symbol.isNone() ||
-        !Ty.IsTyCorrect(fd.GetTy()) || fd.GetTy().getOrThrow().HasQuestTy() ||
+        !HasResolvedBodyType(fd) ||
         fd.ownerFunc.isSome() || fd.IsFinalizer() || fd.HasNonEmptyAnnotations() || fd.annotationsArray.isSome() ||
         fd.TestAnyAttr(Attribute.ENUM_CONSTRUCTOR, Attribute.IS_CHECK_VISITED, Attribute.MAIN_ENTRY) ||
         fd.TestAnyAttr(Attribute.IMPORTED, Attribute.IS_BROKEN, Attribute.HAS_BROKEN) ||
@@ -249,16 +254,17 @@ extend TypeChecker {
 
     internal func CheckPackageBodies(ctx: ASTContext, pkg: Package, decls: ArrayList<Decl>): Unit {
         let jobs = impl.ci.map({ ci => Int64(ci.globalOptions.GetJobs()) }) ?? 1
-        if (jobs <= 1 || decls.isEmpty() || impl.importManager.isNone() || impl.ci.isNone() ||
-            impl.ci.getOrThrow().sourcePackages.size > 1 || pkg.TestAttr(Attribute.IMPORTED) ||
-            !impl.typeManager.CanForkForBody() || !impl.diag.getOrThrow().GetEnableDiagnose() ||
-            impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
+        if (jobs <= 1 || decls.isEmpty() || impl.importManager.isNone() ||
+            (impl.ci.map({ ci => ci.sourcePackages.size > 1 }) ?? true) || pkg.TestAttr(Attribute.IMPORTED) ||
+            !impl.typeManager.CanForkForBody() || !requiredDiag.GetEnableDiagnose() ||
+            requiredDiag.IsCheckRangeErrorCodeRatherICE()) {
             if (!pkg.TestAttr(Attribute.IMPORTED)) { ctx.AssignPackageNodeIds(pkg) }
             for (decl in decls) { TypeCheckTopLevelDecl(ctx, decl) }
+            impl.CheckPendingConstructorCalls()
             return
         }
 
-        let plan = PackageBodyPlan(impl.diag.getOrThrow())
+        let plan = PackageBodyPlan(requiredDiag)
         let planner = TypeChecker(this, impl.typeManager, plan.buffer)
         planner.bodyPlan = Some(plan)
         SetBodyTrashBuffer(Some(plan.trashBin))
@@ -270,6 +276,7 @@ extend TypeChecker {
                     planner.TypeCheckTopLevelDecl(ctx, decl)
                 }
             }
+            planner.AfterPackageBodies({ => planner.impl.CheckPendingConstructorCalls() })
             plan.FlushDiagnostics()
         } finally {
             SetBodyTrashBuffer(None)
@@ -350,9 +357,7 @@ extend TypeChecker {
         let plan = bodyPlan ?? return false
         let fd = plan.preparingDefaults ?? return false
         if (!refEq(fd.funcBody.getOrThrow(), fb) || !impl.typeManager.CanForkForBody() ||
-            !Ty.IsTyCorrect(fb.GetTy()) || fb.GetTy().getOrThrow().HasQuestTy() ||
-            !Ty.IsTyCorrect(fb.retType.getOrThrow().GetTy()) ||
-            fb.retType.getOrThrow().GetTy().getOrThrow().HasQuestTy()) { return false }
+            !HasResolvedBodyType(fb) || !HasResolvedBodyType(fb.retType.getOrThrow())) { return false }
         EnqueueBody(ctx, plan, BodyWork(fd, plan.work.size, preparedBlock: fb.body))
         return true
     }
@@ -368,7 +373,7 @@ extend TypeChecker {
                 replay.typeUsage(impl.typeManager)
                 for (diag in replay.diags) { plan.diagnostics.HandleDiagnostic(diag) }
             } else {
-                let buffer = impl.diag.getOrThrow()
+                let buffer = requiredDiag
                 CheckPlannedBody(ctx, item)
                 for (diag in buffer.TakeBodyEmissions()) { plan.diagnostics.HandleDiagnostic(diag) }
             }

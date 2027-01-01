@@ -59,13 +59,18 @@ extend ArenaClosureConversionPass {
         while (current != ARENA_INVALID_ID) {
             if (ArenaKind(body, current) == ExprKind.LAMBDA) {
                 let payload = ArenaLambdaPayload(body, body.Payload(current))
-                inCFunc = inCFunc || !IsCJFunction(payload.signature)
                 scopes.add(Ids(body, payload.generics.span))
+                // A lifted C function has no type arguments from its enclosing CJ function.
+                if (!IsCJFunction(payload.signature)) {
+                    inCFunc = true
+                    break
+                }
             }
             let block = body.ReadLink(current).parent
             current = body.ReadGroup(body.ReadBlock(block).group).ownerExpr
         }
-        let args = ArrayList<ChirTypeId>(VisibleGenerics(owner))
+        let args = ArrayList<ChirTypeId>()
+        if (!inCFunc) { args.add(all: VisibleGenerics(owner)) }
         for (i in 0..scopes.size) { args.add(all: scopes[scopes.size - 1 - i]) }
         let outside = HostClass(owner)
         if (!inCFunc && outside != ARENA_INVALID_ID) {

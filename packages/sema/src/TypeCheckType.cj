@@ -29,6 +29,8 @@ private func CheckCFuncParamType(diag: BasicDiagnosticEngine, typeNode: Type, ac
         diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_cannot_have_unit_args, typeNode.begin, typeNode.end).Emit()
     } else if (!Ty.IsMetCType(ty)) {
         diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_invalid_cfunc_arg_type, typeNode.begin, typeNode.end).Emit()
+    } else if (ty.HasGeneric()) {
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_type_cannot_be_generic, typeNode, "parameter").Emit()
     }
 }
 
@@ -597,6 +599,10 @@ public func TypeCheckTypeCheckCFuncReturnType(diag: BasicDiagnosticEngine, typeN
             typeNode)
         builder.AddNote("return type is " + ty.String())
         builder.Emit()
+        return false
+    }
+    if (ty.HasGeneric()) {
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_type_cannot_be_generic, typeNode, "return").Emit()
         return false
     }
     if (let Some(_) <- (ty as VArrayTy)) {

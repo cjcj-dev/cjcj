@@ -509,7 +509,12 @@ extend Parser {
             if (anno.kind == AnnotationKind.NUMERIC_OVERFLOW) {
                 lambda.EnableAttr(Attribute.NUMERIC_OVERFLOW)
                 lambda.overflowStrategy = anno.overflowStrategy
-                break
+            } else if (anno.kind == AnnotationKind.ENSURE_PREPARED_TO_MOCK) {
+                lambda.EnableAttr(Attribute.MOCK_SUPPORTED)
+            } else if (IsWasmJsAnnotationKind(anno.kind)) {
+                DiagnoseWasmJsPlacement(anno, "a JavaScript import or export declaration")
+            } else {
+                DiagExpectedDeclaration(lambda.begin, "lambda expression")
             }
         }
         CheckBaseOfTrailingClosureExpr(baseExpr)

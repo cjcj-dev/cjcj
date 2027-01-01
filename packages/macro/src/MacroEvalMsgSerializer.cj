@@ -106,7 +106,8 @@ private func decodePosition(value: String): Position {
     if (parts.size != 3) {
         return INVALID_POSITION
     }
-    return Position(UInt64.parse(parts[0]), Int64.parse(parts[1]), Int64.parse(parts[2]))
+    return Position(UInt64.tryParse(parts[0]) ?? return INVALID_POSITION,
+        Int64.tryParse(parts[1]) ?? return INVALID_POSITION, Int64.tryParse(parts[2]) ?? return INVALID_POSITION)
 }
 
 private func encodeStringList(values: ArrayList<String>): String {
@@ -178,13 +179,13 @@ private func decodeItems(value: String, out: ArrayList<ItemInfo>): Unit {
             continue
         }
         let key = unescapeField(fields[0])
-        let kindID = Int64.parse(fields[1])
+        let kindID = Int64.tryParse(fields[1]) ?? continue
         if (kindID == ItemKindIndex(ItemKind.STRING)) {
             out.add(ItemInfo(key, unescapeField(fields[2])))
         } else if (kindID == ItemKindIndex(ItemKind.INT)) {
-            out.add(ItemInfo(key, Int64.parse(fields[2])))
+            out.add(ItemInfo(key, Int64.tryParse(fields[2]) ?? continue))
         } else if (kindID == ItemKindIndex(ItemKind.BOOL)) {
-            out.add(ItemInfo(key, fields[2] == "1"))
+            if (fields[2] == "0" || fields[2] == "1") { out.add(ItemInfo(key, fields[2] == "1")) }
         } else if (kindID == ItemKindIndex(ItemKind.TKS)) {
             let tokens = ArrayList<Token>()
             decodeTokens(fields[2], tokens)
@@ -254,9 +255,9 @@ private func decodeDiagnostics(value: String, out: ArrayList<Diagnostic>): Unit 
         if (fields.size < 9) {
             continue
         }
-        let severity = diagSeverityFromIndex(Int64.parse(fields[0]))
-        let begin = Position(UInt64.parse(fields[1]), Int64.parse(fields[2]), Int64.parse(fields[3]))
-        let end = Position(UInt64.parse(fields[4]), Int64.parse(fields[5]), Int64.parse(fields[6]))
+        let severity = diagSeverityFromIndex(Int64.tryParse(fields[0]) ?? continue)
+        let begin = decodePosition(fields[1] + "," + fields[2] + "," + fields[3])
+        let end = decodePosition(fields[4] + "," + fields[5] + "," + fields[6])
         let message = unescapeField(fields[7])
         let hint = unescapeField(fields[8])
         let diag = Diagnostic(true, Range(begin, end), diagnosticKindForSeverity(severity), arguments: [message])
@@ -470,6 +471,7 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeDeflibMsg(macroLibs: ArrayList<String>, bufferData: ArrayList<UInt8>): Unit {
+        macroLibs.clear()
         let lines = bytesToString(bufferData).split("\n")
         if (let Some(value) <- lineValue(lines, "PATHS")) {
             decodeStringList(value, macroLibs)
@@ -496,6 +498,8 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeRangeFromCall(begin: Box<Position>, end: Box<Position>, text: String): Unit {
+        begin.value = INVALID_POSITION
+        end.value = INVALID_POSITION
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "CALL_BEGIN")) {
             begin.value = decodePosition(value)
@@ -506,6 +510,8 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeIdInfoFromCall(id: Box<String>, pos: Box<Position>, text: String): Unit {
+        id.value = ""
+        pos.value = INVALID_POSITION
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "ID")) {
             id.value = unescapeField(value)
@@ -516,6 +522,7 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeArgsFromCall(args: ArrayList<Token>, text: String): Unit {
+        args.clear()
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "ARGS")) {
             decodeTokens(value, args)
@@ -523,6 +530,7 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeAttrsFromCall(attrs: ArrayList<Token>, text: String): Unit {
+        attrs.clear()
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "ATTRS")) {
             decodeTokens(value, attrs)
@@ -530,6 +538,7 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeParentNamesFromCall(parentNames: ArrayList<String>, text: String): Unit {
+        parentNames.clear()
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "PARENTS")) {
             decodeStringList(value, parentNames)
@@ -537,6 +546,7 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeFullNameFromCall(fullName: Box<String>, text: String): Unit {
+        fullName.value = ""
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "FULL")) {
             fullName.value = unescapeField(value)
@@ -553,6 +563,9 @@ public class MacroEvalMsgSerializer {
 
     public static func DeSerializeMethodInfoFromCall(methodName: Box<String>, packageName: Box<String>,
         libPath: Box<String>, text: String): Unit {
+        methodName.value = ""
+        packageName.value = ""
+        libPath.value = ""
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "METHOD")) {
             methodName.value = unescapeField(value)
@@ -566,6 +579,7 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeChildMsgesFromCall(childMsges: ArrayList<ChildMessage>, text: String): Unit {
+        childMsges.clear()
         let lines = text.split("\n")
         if (let Some(value) <- lineValue(lines, "CHILDREN")) {
             decodeChildMessages(value, childMsges)
@@ -573,16 +587,11 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeIdInfoFromResult(id: Box<String>, pos: Box<Position>, bufferData: ArrayList<UInt8>): Unit {
-        let lines = bytesToString(bufferData).split("\n")
-        if (let Some(value) <- lineValue(lines, "ID")) {
-            id.value = unescapeField(value)
-        }
-        if (let Some(value) <- lineValue(lines, "ID_POS")) {
-            pos.value = decodePosition(value)
-        }
+        DeSerializeIdInfoFromCall(id, pos, bytesToString(bufferData))
     }
 
     public static func DeSerializeTksFromResult(tks: ArrayList<Token>, bufferData: ArrayList<UInt8>): Unit {
+        tks.clear()
         let lines = bytesToString(bufferData).split("\n")
         if (let Some(value) <- lineValue(lines, "TOKENS")) {
             decodeTokens(value, tks)
@@ -597,12 +606,13 @@ public class MacroEvalMsgSerializer {
     public static func DeSerializeStatusFromResult(bufferData: ArrayList<UInt8>): MacroEvalStatus {
         let lines = bytesToString(bufferData).split("\n")
         if (let Some(value) <- lineValue(lines, "STATUS")) {
-            return statusFromIndex(Int64.parse(value))
+            return statusFromIndex(Int64.tryParse(value) ?? return MacroEvalStatus.REEVALFAILED)
         }
         return MacroEvalStatus.REEVALFAILED
     }
 
     public static func DeSerializeItemsFromResult(items: ArrayList<ItemInfo>, bufferData: ArrayList<UInt8>): Unit {
+        items.clear()
         let lines = bytesToString(bufferData).split("\n")
         if (let Some(value) <- lineValue(lines, "ITEMS")) {
             decodeItems(value, items)
@@ -610,6 +620,7 @@ public class MacroEvalMsgSerializer {
     }
 
     public static func DeSerializeAssertParentsFromResult(assertParents: ArrayList<String>, bufferData: ArrayList<UInt8>): Unit {
+        assertParents.clear()
         let lines = bytesToString(bufferData).split("\n")
         if (let Some(value) <- lineValue(lines, "ASSERT_PARENTS")) {
             decodeStringList(value, assertParents)

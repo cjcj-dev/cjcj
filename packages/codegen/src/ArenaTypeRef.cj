@@ -118,8 +118,7 @@ public struct ArenaTypeRef <: Hashable & Equatable<ArenaTypeRef> {
     func GetDeclareAndExtendMethods(builder: ArenaCGDeclarations): ArrayList<ArenaFunction> {
         let methods = GetCustomTypeDef().GetMethods()
         for (ext in GetCustomTypeDef().GetExtends()) {
-            let target = ext.GetExtendedType() ?? continue
-            if (ArenaOptBind(builder.interner, target.id, id, HashMap<ChirTypeId, ChirTypeId>())) {
+            if (ArenaApplicableExtension(builder.interner, id, ext.id)) {
                 methods.add(all: ext.GetMethods())
             }
         }

@@ -28,7 +28,7 @@ private func JoinTryTy(typeManager: TypeManager, currentTy: Ty, branchTy: Ty, cu
 private func ChkTryWildcardPattern(target: Ty, pattern: WildcardPattern, included: ArrayList<Ty>,
     diag!: Option<BasicDiagnosticEngine> = None): Bool {
     pattern.SetTy(target)
-    if ((target as ClassTy).isSome()) {
+    if ((target is ClassTy)) {
         for (includedTy in included) {
             if (refEq(includedTy, target)) {
                 if (let Some(diagValue) <- diag) {
@@ -126,7 +126,7 @@ private func ChkCommandTypePattern(typeManager: TypeManager, commandPattern: Com
         commandPattern.SetTy(TypeManager.GetInvalidTy())
         return None
     }
-    if (let None <- commandTy) {
+    let expected = if (let Some(ty) <- commandTy) { ty } else {
         if (let Some(diagValue) <- diag) {
             let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_command_handle_type_error,
                 commandPattern.types[0])
@@ -136,7 +136,7 @@ private func ChkCommandTypePattern(typeManager: TypeManager, commandPattern: Com
     }
     let cmdTypePat = commandPattern.types[0]
     let cmdTypePatTy = cmdTypePat.GetTy() ?? TypeManager.GetInvalidTy()
-    let promotedTys = Promotion(typeManager).Promote(cmdTypePatTy, commandTy.getOrThrow())
+    let promotedTys = Promotion(typeManager).Promote(cmdTypePatTy, expected)
     if (cmdTypePatTy.IsNothing() || promotedTys.IsEmpty()) {
         if (let Some(diagValue2) <- diag) {
             let builder2 = DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_command_handle_type_error,
@@ -165,19 +165,10 @@ private func ChkCommandTypePattern(typeManager: TypeManager, commandPattern: Com
 private func ChkHandlePatterns(typeManager: TypeManager, handler: Handler, included: ArrayList<Ty>,
     commandTy: Option<Ty>, diag!: Option<BasicDiagnosticEngine> = None,
     patternChecker!: Option<(Ty, Pattern) -> Bool> = None): Bool {
-    if (let None <- handler.commandPattern) {
-        return false
-    }
-    let commandPattern = handler.commandPattern.getOrThrow()
-    if (let None <- (commandPattern as CommandTypePattern)) {
-        return false
-    }
-    let commandTypePattern = (commandPattern as CommandTypePattern).getOrThrow()
-    let maybeCommandTyAsCommand = ChkCommandTypePattern(typeManager, commandTypePattern, included, commandTy, diag: diag)
-    if (let None <- maybeCommandTyAsCommand) {
-        return false
-    }
-    let commandTyAsCommand = maybeCommandTyAsCommand.getOrThrow()
+    let commandPattern = handler.commandPattern ?? return false
+    let commandTypePattern = (commandPattern as CommandTypePattern) ?? return false
+    let commandTyAsCommand = ChkCommandTypePattern(typeManager, commandTypePattern, included, commandTy,
+        diag: diag) ?? return false
     if (commandTyAsCommand.typeArgs.isEmpty()) {
         return false
     }
@@ -196,13 +187,11 @@ private func ChkTryExprCatchPatterns(typeManager: TypeManager, te: TryExpr,
     let includedCatchTys = ArrayList<Ty>()
     for (pattern in te.catchPatterns) {
         if (let Some(wildcardPattern) <- (pattern as WildcardPattern)) {
-            if (let None <- exceptionTy) {
+            let ty = exceptionTy ?? return false
+            if (!ChkTryWildcardPattern(ty, wildcardPattern, includedCatchTys, diag: diag)) {
                 return false
             }
-            if (!ChkTryWildcardPattern(exceptionTy.getOrThrow(), wildcardPattern, includedCatchTys, diag: diag)) {
-                return false
-            }
-            includedCatchTys.add(exceptionTy.getOrThrow())
+            includedCatchTys.add(ty)
         } else if (let Some(exceptPattern) <- (pattern as ExceptTypePattern)) {
             if (!ChkExceptTypePattern(typeManager, exceptPattern, includedCatchTys, exceptionTy, errorTy,
                 diag: diag, patternChecker: patternChecker)) {
@@ -266,10 +255,7 @@ private func ValidateBlockInTryHandle(block: Block, diag!: Option<BasicDiagnosti
 }
 
 private func ValidateHandler(handler: Handler, diag!: Option<BasicDiagnosticEngine> = None): Bool {
-    if (let None <- handler.block) {
-        return false
-    }
-    let block = handler.block.getOrThrow()
+    let block = handler.block ?? return false
     if (!ValidateBlockInTryHandle(block, diag: diag)) {
         return false
     }
@@ -355,11 +341,7 @@ private func SynTryWithResourcesExpr(typeManager: TypeManager, te: TryExpr,
     resourceSynthesizer!: Option<(VarDecl) -> Bool> = None,
     synthesizer!: Option<(SynPos, Expr) -> Ty> = None,
     checker!: Option<(Ty, Expr) -> Bool> = None): Ty {
-    if (let None <- resourceTy) {
-        te.SetTy(TypeManager.GetInvalidTy())
-        return te.GetTy().getOrThrow()
-    }
-    let expectedResourceTy = resourceTy.getOrThrow()
+    let expectedResourceTy = resourceTy ?? return TryInvalid(te)
     var isWellTyped = true
     for (resource in te.resourceSpec) {
         if (!resourceSynthesizer.getOrThrow()(resource)) {
@@ -374,11 +356,12 @@ private func SynTryWithResourcesExpr(typeManager: TypeManager, te: TryExpr,
             resource.SetTy(TypeManager.GetInvalidTy())
         }
     }
-    isWellTyped = Ty.IsTyCorrect(synthesizer.getOrThrow()(SynPos.EXPR_ARG, te.tryBlock.getOrThrow())) && isWellTyped
+    let synthesize = synthesizer.getOrThrow()
+    isWellTyped = Ty.IsTyCorrect(synthesize(SynPos.EXPR_ARG, te.tryBlock.getOrThrow())) && isWellTyped
     isWellTyped = ChkTryExprCatchPatterns(typeManager, te, exceptionTy: exceptionTy, errorTy: errorTy,
         diag: diag, patternChecker: patternChecker) && isWellTyped
     for (catchBlock in te.catchBlocks) {
-        isWellTyped = Ty.IsTyCorrect(synthesizer.getOrThrow()(SynPos.EXPR_ARG, catchBlock)) && isWellTyped
+        isWellTyped = Ty.IsTyCorrect(synthesize(SynPos.EXPR_ARG, catchBlock)) && isWellTyped
     }
     isWellTyped = ChkTryExprFinallyBlock(typeManager, te, diag: diag, synthesizer: synthesizer,
         checker: checker) && isWellTyped
@@ -639,7 +622,7 @@ extend TypeChecker {
             lookupResolvedPackageDecl(ctx, "stdx.effect", "Command")) {
             commandDecl.GetTy()
         } else { None }
-        let tryTy = SynTryExpr(impl.typeManager, te, impl.diag.getOrThrow(),
+        let tryTy = SynTryExpr(impl.typeManager, te, requiredDiag,
             resourceTy: LookupCoreTy(ctx, "Resource"), exceptionTy: LookupCoreTy(ctx, "Exception"),
             errorTy: LookupCoreTy(ctx, "Error"),
             commandTy: commandTy,

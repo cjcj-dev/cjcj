@@ -10,22 +10,16 @@ private func typeCheckExprGetCurInheritableDecl(ctx: ASTContext, scopeName: Stri
     currentFuncBody: Option<FuncBody>): Option<InheritableDecl> {
     var scopeGateName = GetScopeGateName(scopeName)
     while (!scopeGateName.isEmpty()) {
-        if (let Some(symbol) <- GetScopeGate(ctx, scopeGateName)) {
-            if (let Some(node) <- symbol.node) {
-                if (let Some(decl) <- (node as InheritableDecl)) {
-                    return Some(decl)
-                }
-            }
+        if (let Some(symbol) <- GetScopeGate(ctx, scopeGateName) && let Some(node) <- symbol.node &&
+            let Some(decl) <- (node as InheritableDecl)) {
+            return Some(decl)
         }
         scopeGateName = GetScopeGateName(scopeGateName)
     }
     if (let Some(funcBody) <- currentFuncBody) {
-        if (let Some(funcDecl) <- funcBody.funcDecl) {
-            if (let Some(outer) <- funcDecl.outerDecl) {
-                if (let Some(inheritable) <- (outer as InheritableDecl)) {
-                    return Some(inheritable)
-                }
-            }
+        if (let Some(funcDecl) <- funcBody.funcDecl && let Some(outer) <- funcDecl.outerDecl &&
+            let Some(inheritable) <- (outer as InheritableDecl)) {
+            return Some(inheritable)
         }
         if (let Some(classLike) <- funcBody.parentClassLike) {
             return Some(classLike)
@@ -41,12 +35,11 @@ private func typeCheckExprGetCurInheritableDecl(ctx: ASTContext, scopeName: Stri
 }
 
 extend TypeChecker {
-    private func TryInitializeBaseSum(ctx: ASTContext, ma: MemberAccess): Unit {
-        let baseTy = ma.baseExpr.getOrThrow().GetTy().getOrThrow()
-        if (!baseTy.IsPlaceholder()) {
+    private func TryInitializeBaseSum(ctx: ASTContext, ma: MemberAccess, base: Expr): Unit {
+        let typeVar = (base.GetTy().getOrThrow() as GenericsTy) ?? return ()
+        if (!typeVar.IsPlaceholder()) {
             return
         }
-        let typeVar = (baseTy as GenericsTy).getOrThrow()
         let sum = impl.typeManager.constraints.GetOrCreate(typeVar).sum
         if (sum.values.size != 1 || !sum.values[0].IsAny()) {
             return
@@ -62,17 +55,13 @@ extend TypeChecker {
         for (candidate in ctx.Mem2Decls(signature)) {
             candidates.add(candidate)
         }
-        // C++ src/Sema/TypeCheckExpr/NameReferenceExpr.cpp:519-536 TryInitializeBaseSum.
         let memSigs = ArrayList<MemSig>()
         memSigs.add(signature)
         TryEnforceCandidate(typeVar, candidates, impl.typeManager, memSigs: memSigs)
     }
 
-    private func CheckExtendField(ctx: ASTContext, ma: MemberAccess): Unit {
-        ma.SetTy(TypeManager.GetInvalidTy())
-        let file = ma.curFile.getOrThrow()
-        let targets = impl.ExtendFieldLookup(ctx, file, ma.baseExpr.getOrThrow().GetTy(), ma.field.Val())
-        if (!FilterAndCheckTargetsOfNameAccess(impl.diag.getOrThrow(), impl.typeManager,
+    private func SelectMemberTarget(ctx: ASTContext, ma: MemberAccess, targets: ArrayList<Decl>): Unit {
+        if (!FilterAndCheckTargetsOfNameAccess(requiredDiag, impl.typeManager,
             ctx, ma, targets, importManager: impl.importManager)) {
             return
         }
@@ -82,69 +71,54 @@ extend TypeChecker {
         AddFuncTargetsForMemberAccess(ma, targets)
     }
 
-    private func InferBuiltInStaticAccess(ctx: ASTContext, ma: MemberAccess, builtInDecl: BuiltInDecl): Unit {
+    private func CheckExtendField(ctx: ASTContext, ma: MemberAccess, base: Expr): Unit {
+        ma.SetTy(TypeManager.GetInvalidTy())
+        let targets = impl.ExtendFieldLookup(ctx, ma.curFile.getOrThrow(), base.GetTy(), ma.field.Val())
+        SelectMemberTarget(ctx, ma, targets)
+    }
+
+    private func InferBuiltInStaticAccess(ctx: ASTContext, ma: MemberAccess, base: Expr, builtInDecl: BuiltInDecl): Unit {
         if (builtInDecl.IsType(BuiltInType.ARRAY)) {
-            InferArrayStaticAccess(ctx, ma)
+            InferArrayStaticAccess(ctx, ma, base)
         } else if (builtInDecl.IsType(BuiltInType.POINTER) || builtInDecl.IsType(BuiltInType.CSTRING)) {
-            CheckExtendField(ctx, ma)
+            CheckExtendField(ctx, ma, base)
         } else if (builtInDecl.IsType(BuiltInType.CFUNC)) {
             ma.SetTy(TypeManager.GetInvalidTy())
-            DiagMemberAccessNotFound(impl.diag.getOrThrow(), impl.typeManager, ma, impl.importManager)
+            DiagMemberAccessNotFound(requiredDiag, impl.typeManager, ma, impl.importManager)
         }
     }
 
-    private func InferArrayStaticAccess(ctx: ASTContext, ma: MemberAccess): Unit {
-        let baseExpr = ma.baseExpr.getOrThrow()
-        let typeArgs = GetSyntaxTypeArguments(baseExpr)
-        if ((typeArgs.map({ args => args.size }) ?? 0) == 0) {
-            let builder = DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_generic_type_without_type_argument, ma)
+    private func InferArrayStaticAccess(ctx: ASTContext, ma: MemberAccess, baseExpr: Expr): Unit {
+        if (let Some(args) <- GetSyntaxTypeArguments(baseExpr) && !args.isEmpty()) {
+            baseExpr.SetTy(impl.typeManager.GetArrayTy(args[0].GetTy().getOrThrow(), 1u64))
+        } else {
+            let builder = DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_generic_type_without_type_argument, ma)
             builder.Emit()
             ma.SetTy(TypeManager.GetInvalidTy())
             return
         }
-        baseExpr.SetTy(impl.typeManager.GetArrayTy(typeArgs.getOrThrow()[0].GetTy().getOrThrow(), 1u64))
         let targets = impl.ExtendFieldLookup(ctx, ma.curFile.getOrThrow(), baseExpr.GetTy(), ma.field.Val())
-        if (!FilterAndCheckTargetsOfNameAccess(impl.diag.getOrThrow(), impl.typeManager,
-            ctx, ma, targets, importManager: impl.importManager)) {
-            return
-        }
-        let target = GetAccessibleDecl(impl.typeManager, ctx, ma, targets,
-            importManager: impl.importManager) ?? targets[0]
-        ReplaceTarget(ma, Some(target))
-        AddFuncTargetsForMemberAccess(ma, targets)
+        SelectMemberTarget(ctx, ma, targets)
     }
 
     private func GetUpperBoundTargets(ctx: ASTContext, ma: MemberAccess, baseExprTy: Ty,
         isStaticAccess: Bool): ArrayList<Decl> {
         let file = ma.curFile.getOrThrow()
         let isSetter = ma.TestAttr(Attribute.LEFT_VALUE)
-        let targets = if (let Some(classTy) <- (baseExprTy as ClassTy)) {
-            let decl: Decl = classTy.decl.getOrThrow()
-            impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
-                info: LookupInfo(baseTy: Some(classTy), file: Some(file), isSetter: isSetter))
-        } else if (let Some(interfaceTy) <- (baseExprTy as InterfaceTy)) {
-            let decl: Decl = interfaceTy.decl.getOrThrow()
-            impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
-                info: LookupInfo(baseTy: Some(interfaceTy), file: Some(file), isSetter: isSetter))
-        } else if (let Some(structTy) <- (baseExprTy as StructTy)) {
-            let decl: Decl = structTy.decl.getOrThrow()
-            impl.FieldLookup(ctx, Some(decl), ma.field.Val(), info: LookupInfo(file: Some(file), isSetter: isSetter))
-        } else if (let Some(enumTy) <- (baseExprTy as EnumTy)) {
-            let decl: Decl = enumTy.decl.getOrThrow()
-            impl.FieldLookup(ctx, Some(decl), ma.field.Val(), info: LookupInfo(file: Some(file)))
+        let info: Option<LookupInfo> = match (baseExprTy) {
+            case _: EnumTy => Some(LookupInfo(file: Some(file)))
+            case _: StructTy => Some(LookupInfo(file: Some(file), isSetter: isSetter))
+            case _: ClassTy | _: InterfaceTy =>
+                Some(LookupInfo(baseTy: Some(baseExprTy), file: Some(file), isSetter: isSetter))
+            case _ => None
+        }
+        let targets = if (let Some(lookup) <- info) {
+            let decl = Ty.GetDeclOfTy(baseExprTy).getOrThrow()
+            impl.FieldLookup(ctx, Some(decl), ma.field.Val(), info: lookup)
         } else {
             impl.ExtendFieldLookup(ctx, file, Some(baseExprTy), ma.field.Val())
         }
-        var idx: Int64 = 0
-        while (idx < targets.size) {
-            let remove = (!isStaticAccess && targets[idx].TestAttr(Attribute.STATIC)) ||
-                (isStaticAccess && !targets[idx].TestAttr(Attribute.STATIC))
-            if (remove) {
-                targets.remove(at: idx)
-            } else {
-                idx++
-            }
-        }
+        targets.removeIf({ target => target.TestAttr(Attribute.STATIC) != isStaticAccess })
         return targets
     }
 
@@ -178,7 +152,7 @@ extend TypeChecker {
                 for (ty in targetTys) {
                     typeStrings.add(ty.String())
                 }
-                let builder = DiagnoseRefactor(impl.diag.getOrThrow(),
+                let builder = DiagnoseRefactor(requiredDiag,
                     BasicDiagKindRefactor.sema_ambiguous_match_primitive_extend, ma,
                     arguments: [ma.field.Val(), JoinStrings(typeStrings, " ")])
                 builder.Emit()
@@ -187,12 +161,12 @@ extend TypeChecker {
         } else if (candidates.size == 1) {
             ma.baseExpr.getOrThrow().SetTy(targetTys[targetTys.size - 1])
             ReplaceTarget(ma, Some(candidates[0]))
-            if (candidates[0].astKind == ASTKind.FUNC_DECL) {
-                ma.targets.add(Some((candidates[0] as FuncDecl).getOrThrow()))
+            if (candidates[0].astKind == ASTKind.FUNC_DECL && let Some(fd) <- (candidates[0] as FuncDecl)) {
+                ma.targets.add(Some(fd))
             }
             return Some(candidates[0])
         }
-        DiagMemberAccessNotFound(impl.diag.getOrThrow(), impl.typeManager, ma, impl.importManager)
+        DiagMemberAccessNotFound(requiredDiag, impl.typeManager, ma, impl.importManager)
         return None
     }
 
@@ -208,7 +182,7 @@ extend TypeChecker {
                 lookupExtend: searchExtend, isSetter: ma.TestAttr(Attribute.LEFT_VALUE))
             let decl: Decl = classTy.declPtr.getOrThrow()
             let targets = impl.FieldLookup(ctx, Some(decl), ma.field.Val(), info: info)
-            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }
         if (let Some(interfaceTy) <- (baseExprTy as InterfaceTy)) {
@@ -216,7 +190,7 @@ extend TypeChecker {
             let targets = impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
                 info: LookupInfo(baseTy: Some(interfaceTy), file: Some(file),
                     isSetter: ma.TestAttr(Attribute.LEFT_VALUE)))
-            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }
         if (let Some(structTy) <- (baseExprTy as StructTy)) {
@@ -224,37 +198,37 @@ extend TypeChecker {
             let targets = impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
                 info: LookupInfo(file: Some(file), lookupExtend: searchExtend,
                     isSetter: ma.TestAttr(Attribute.LEFT_VALUE)))
-            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }
         if (let Some(enumTy) <- (baseExprTy as EnumTy)) {
             let decl: Decl = enumTy.declPtr.getOrThrow()
             let targets = impl.FieldLookup(ctx, Some(decl), ma.field.Val(),
                 info: LookupInfo(file: Some(file), lookupExtend: searchExtend))
-            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }
         if (let Some(arrayTy) <- (baseExprTy as ArrayTy)) {
             let targets = impl.ExtendFieldLookup(ctx, file, Some(arrayTy), ma.field.Val())
-            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }
         if (let Some(varrayTy) <- (baseExprTy as VArrayTy)) {
             if (ma.field.Val() == "size") {
-                ma.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
-                let literalExpr = CreateLitConstExpr(LitConstKind.INTEGER, varrayTy.size.toString(),
-                    ma.GetTy().getOrThrow())
+                let sizeTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+                ma.SetTy(sizeTy)
+                let literalExpr = CreateLitConstExpr(LitConstKind.INTEGER, varrayTy.size.toString(), sizeTy)
                 ma.desugarExpr = literalExpr
-                literalExpr.SetTy(ma.GetTy().getOrThrow())
+                literalExpr.SetTy(sizeTy)
             } else {
                 DiagMemberAccessNotFound(
-                    impl.diag.getOrThrow(), impl.typeManager, ma, impl.importManager)
+                    requiredDiag, impl.typeManager, ma, impl.importManager)
             }
             return None
         }
         if (let Some(pointerTy) <- (baseExprTy as PointerTy)) {
             let targets = impl.ExtendFieldLookup(ctx, file, Some(pointerTy), ma.field.Val())
-            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+            return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
                 ctx, ma, targets, importManager: impl.importManager)
         }
         if (let Some(genericsTy) <- (baseExprTy as GenericsTy)) {
@@ -282,7 +256,7 @@ extend TypeChecker {
             return GetIdealTypeFuncTargetFromExtend(ctx, ma, baseExprTy)
         }
         let targets = impl.ExtendFieldLookup(ctx, file, Some(baseExprTy), ma.field.Val())
-        return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+        return TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
             ctx, ma, targets, importManager: impl.importManager)
     }
 
@@ -295,7 +269,8 @@ extend TypeChecker {
         for (entry in GetUpperBoundTargetsWithGivenKind(allTargets, funcKinds)) {
             ma.foundUpperBoundMap.add(entry)
         }
-        let functionTargets = if (ma.baseExpr.getOrThrow().GetTy().getOrThrow().IsPlaceholder()) {
+        let base = ma.baseExpr.getOrThrow()
+        let functionTargets = if (base.GetTy().getOrThrow().IsPlaceholder()) {
             MergeFuncTargetsInSum(impl.typeManager, ma)
         } else {
             MergeFuncTargetsInUpperBounds(impl.typeManager, ma)
@@ -307,12 +282,11 @@ extend TypeChecker {
                 Ordering.EQ
             }
         })
-        let base = ma.baseExpr.getOrThrow()
         if (base.GetTarget().map({ d => d.astKind == ASTKind.GENERIC_PARAM_DECL }) ?? false) {
-            let _ = FilterAndCheckTargetsOfNameAccess(impl.diag.getOrThrow(), impl.typeManager,
+            let _ = FilterAndCheckTargetsOfNameAccess(requiredDiag, impl.typeManager,
                 ctx, ma, functionTargets, importManager: impl.importManager)
         } else {
-            let selected = TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+            let selected = TypeCheckReferenceFilterAndGetTargetsOfObjAccess(requiredDiag, impl.typeManager,
                 ctx, ma, functionTargets, importManager: impl.importManager)
             // For an inferred bound reference the object lookup already chose the
             // declaration. Keep its upper bound instead of reverting to lookup order.
@@ -333,7 +307,8 @@ extend TypeChecker {
             return None
         }
         for (target in functionTargets) {
-            ma.targets.add(Some((target as FuncDecl).getOrThrow()))
+            let fd = (target as FuncDecl) ?? throw NoneValueException("Expected an upper-bound function")
+            ma.targets.add(Some(fd))
         }
         if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
             for ((target, upperBounds) in upperBoundEntries) {
@@ -355,8 +330,7 @@ extend TypeChecker {
             }
         }
         if (let Some(expectedTy) <- targetTy) {
-            // C++ NameReferenceExpr.cpp:801-805 uses map assignment, so a
-            // repeated Decl keeps the last upper bound written for that key.
+            // For repeated declarations, the last upper bound wins.
             let declToUpperBound = HashMap<Decl, Ty>()
             for ((upperBound, decls) in allTargets) {
                 for (decl in decls) {
@@ -366,24 +340,17 @@ extend TypeChecker {
             let filteredTargets = ArrayList<Decl>()
             var validTy: Option<Ty> = None
             for (decl in targets) {
-                let upperBound = declToUpperBound.get(decl)
-                var isUnfilteredUpperBound = false
-                if (let None <- decl.outerDecl) {
-                    isUnfilteredUpperBound = true
-                } else {
-                    for (constraintUpperBound in impl.typeManager.constraints.GetOrCreate(typeVar).ubs.values) {
-                        if (constraintUpperBound == upperBound.getOrThrow()) {
-                            isUnfilteredUpperBound = true
-                            break
-                        }
-                    }
+                let outer = if (let Some(owner) <- decl.outerDecl) { owner } else {
+                    filteredTargets.add(decl)
+                    continue
                 }
-                if (isUnfilteredUpperBound) {
+                let upperBound = declToUpperBound.get(decl).getOrThrow()
+                if (impl.typeManager.constraints.GetOrCreate(typeVar).ubs.values.contains(upperBound)) {
                     filteredTargets.add(decl)
                     continue
                 }
                 let instCtx = InstCtxScope(impl.typeManager)
-                instCtx.SetRefDecl(decl.outerDecl.getOrThrow(), upperBound.getOrThrow())
+                instCtx.SetRefDecl(outer, upperBound)
                 let instantiatedTy = impl.typeManager.InstOf(decl.GetTy().getOrThrow())
                 if (impl.typeManager.IsSubtype(instantiatedTy, expectedTy)) {
                     if (let Some(previousTy) <- validTy) {
@@ -404,7 +371,7 @@ extend TypeChecker {
         }
         if (targets.size == 1 && !impl.FilterSumUpperbound(ma, typeVar, targets[0])) {
             ma.SetTy(TypeManager.GetInvalidTy())
-            DiagMismatchedTypesWithFoundTy(impl.diag.getOrThrow(), ma,
+            DiagMismatchedTypesWithFoundTy(requiredDiag, ma,
                 targetTy.getOrThrow(), ma.GetTy().getOrThrow())
         }
     }
@@ -432,7 +399,7 @@ extend TypeChecker {
             }
         })
         // Compare properties across all bounds before merging declarations with the same data type.
-        if (!TypeCheckReferenceFilterPropertyReceivers(impl.diag.getOrThrow(), impl.typeManager, ctx, ma, upperDecls)) {
+        if (!TypeCheckReferenceFilterPropertyReceivers(requiredDiag, impl.typeManager, ctx, ma, upperDecls)) {
             return None
         }
         let tempTargets = ArrayList<Decl>()
@@ -452,13 +419,12 @@ extend TypeChecker {
                 tempTargets.add(decl)
             }
         }
-        if (let Some(typeVar) <- (ma.baseExpr.getOrThrow().GetTy().getOrThrow() as GenericsTy)) {
-            if (typeVar.isPlaceholder) {
-                FilterSumUpperbound(ctx, ma, typeVar, tempTargets, allTargets)
-            }
+        let baseTy = ma.baseExpr.flatMap({ expr => expr.GetTy() }).getOrThrow()
+        if (let Some(typeVar) <- (baseTy as GenericsTy) && typeVar.isPlaceholder) {
+            FilterSumUpperbound(ctx, ma, typeVar, tempTargets, allTargets)
         }
         if (tempTargets.isEmpty()) {
-            let builder = DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_generic_no_member_match_in_upper_bounds, ma, ma.field.Begin())
+            let builder = DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_generic_no_member_match_in_upper_bounds, ma, ma.field.Begin())
             builder.Emit()
             return None
         }
@@ -483,7 +449,7 @@ extend TypeChecker {
                 Ordering.EQ
             }
         })
-        DiagAmbiguousUpperBoundTargets(impl.diag.getOrThrow(), ma, candidates)
+        DiagAmbiguousUpperBoundTargets(requiredDiag, ma, candidates)
         return None
     }
 
@@ -505,10 +471,10 @@ extend TypeChecker {
         }
         if (allTargets.isEmpty()) {
             if (isStaticAccess) {
-                DiagForGenericParamMemberNotFound(impl.diag.getOrThrow(), ma, genericsTy.decl.getOrThrow())
+                DiagForGenericParamMemberNotFound(requiredDiag, ma, genericsTy.decl.getOrThrow())
             } else {
                 DiagMemberAccessNotFound(
-                    impl.diag.getOrThrow(), impl.typeManager, ma, impl.importManager)
+                    requiredDiag, impl.typeManager, ma, impl.importManager)
             }
             return None
         }
@@ -529,7 +495,7 @@ extend TypeChecker {
                     Ordering.EQ
                 }
             })
-            DiagAmbiguousUpperBoundTargets(impl.diag.getOrThrow(), ma, candidates)
+            DiagAmbiguousUpperBoundTargets(requiredDiag, ma, candidates)
             return None
         }
         return if (kind == ASTKind.FUNC_DECL) {
@@ -543,91 +509,46 @@ extend TypeChecker {
         let memberRange = if (ma.field.ZeroPos()) { MakeRange(ma.begin, ma.end) } else {
             MakeRange(ma.field.Begin(), ma.field.End())
         }
-        let decls = impl.importManager.getOrThrow().GetPackageMembersByName(
+        let decls = requiredImports.GetPackageMembersByName(
             packageDecl.srcPackage, ma.field.Val())
         let builder = if (decls.isEmpty()) {
-            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_not_member_of, ma, memberRange,
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_not_member_of, ma, memberRange,
                 arguments: [ma.field.Val(), "package", packageDecl.identifier.Val()])
         } else {
-            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_member_not_imported, ma, memberRange,
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_member_not_imported, ma, memberRange,
                 arguments: [packageDecl.identifier.Val() + "." + ma.field.Val()])
         }
         builder.Emit()
     }
 
-    private func InferStaticAccess(ctx: ASTContext, ma: MemberAccess, targetOfBaseExpr: Decl): Unit {
+    private func InferStaticAccess(ctx: ASTContext, ma: MemberAccess, baseExpr: Expr, targetOfBaseExpr: Decl): Unit {
         ma.SetTy(TypeManager.GetInvalidTy())
+        if (targetOfBaseExpr.astKind == ASTKind.GENERIC_PARAM_DECL) {
+            let genericTy = (baseExpr.GetTy().getOrThrow() as GenericsTy) ?? return ()
+            if (let Some(selected) <- GetMemberAccessExposedTarget(ctx, ma, genericTy, true)) {
+                ReplaceTarget(ma, Some(selected))
+            }
+            return
+        }
         let targets = ArrayList<Decl>()
-        let baseExpr = ma.baseExpr.getOrThrow()
-        if (targetOfBaseExpr.astKind != ASTKind.GENERIC_PARAM_DECL) {
-            for (target in impl.FieldLookup(ctx, Some(targetOfBaseExpr), ma.field.Val(),
-                info: LookupInfo(baseTy: baseExpr.GetTy(), file: ma.curFile, lookupInherit: true,
-                    lookupExtend: true, isSetter: ma.TestAttr(Attribute.LEFT_VALUE)))) {
-                targets.add(target)
-            }
-            var hasRemovedMacros = !targets.isEmpty()
-            if (targetOfBaseExpr.astKind == ASTKind.PACKAGE_DECL &&
-                !ma.TestAttr(Attribute.MACRO_INVOKE_BODY)) {
-                var idx: Int64 = 0
-                while (idx < targets.size) {
-                    if (targets[idx].TestAttr(Attribute.MACRO_FUNC)) {
-                        targets.remove(at: idx)
-                    } else {
-                        idx++
-                    }
-                }
-                if (!targets.isEmpty()) {
-                    hasRemovedMacros = false
-                }
-            }
-            if (targets.isEmpty()) {
-                if (targetOfBaseExpr.astKind == ASTKind.PACKAGE_DECL) {
-                    if (hasRemovedMacros) {
-                        let memberRange = MakeRange(ma.field.Begin(), ma.field.End())
-                        let builder = impl.diag.getOrThrow().DiagnoseRefactor(
-                            BasicDiagKindRefactor.sema_undeclared_identifier, memberRange,
-                            arguments: [ma.field.Val()])
-                        builder.Emit()
-                    } else {
-                        DiagPackageMemberNotFound(ma, (targetOfBaseExpr as PackageDecl).getOrThrow())
-                    }
-                } else {
-                    DiagMemberAccessNotFound(
-                        impl.diag.getOrThrow(), impl.typeManager, ma, impl.importManager)
-                }
-                return
-            }
-            if (!FilterAndCheckTargetsOfNameAccess(impl.diag.getOrThrow(), impl.typeManager,
-                ctx, ma, targets, importManager: impl.importManager)) {
-                return
-            }
-            let target = GetAccessibleDecl(impl.typeManager, ctx, ma, targets,
-                importManager: impl.importManager) ?? targets[0]
-            ReplaceTarget(ma, Some(target))
-            AddFuncTargetsForMemberAccess(ma, targets)
-            return
+        targets.add(all: impl.FieldLookup(ctx, Some(targetOfBaseExpr), ma.field.Val(),
+            info: LookupInfo(baseTy: baseExpr.GetTy(), file: ma.curFile, lookupInherit: true,
+                lookupExtend: true, isSetter: ma.TestAttr(Attribute.LEFT_VALUE))))
+        let hadTargets = !targets.isEmpty()
+        if (targetOfBaseExpr.astKind == ASTKind.PACKAGE_DECL && !ma.TestAttr(Attribute.MACRO_INVOKE_BODY)) {
+            targets.removeIf({ target => target.TestAttr(Attribute.MACRO_FUNC) })
         }
-        if (let None <- (baseExpr.GetTy().getOrThrow() as GenericsTy)) {
-            return
-        }
-        let genericTy = (baseExpr.GetTy().getOrThrow() as GenericsTy).getOrThrow()
-        let target = GetMemberAccessExposedTarget(ctx, ma, genericTy, true)
-        if (let None <- target) {
-            return
-        }
-        ReplaceTarget(ma, target)
-        let selected = target.getOrThrow()
-        if (selected.astKind == ASTKind.FUNC_DECL) {
-            if (let Some(functionTargets) <- ma.GetTargetsOrNone()) {
-                for (functionTarget in functionTargets) {
-                    if (let Some(value) <- functionTarget) {
-                        targets.add(value)
-                    }
-                }
-            }
-        }
-        if (selected.astKind == ASTKind.VAR_DECL || selected.astKind == ASTKind.PROP_DECL) {
-            targets.add(selected)
+        if (!targets.isEmpty()) {
+            SelectMemberTarget(ctx, ma, targets)
+        } else if (hadTargets) {
+            // All matches were macros hidden outside macro invocation bodies.
+            requiredDiag.DiagnoseRefactor(BasicDiagKindRefactor.sema_undeclared_identifier,
+                MakeRange(ma.field.Begin(), ma.field.End()), arguments: [ma.field.Val()]).Emit()
+        } else if (targetOfBaseExpr.astKind == ASTKind.PACKAGE_DECL &&
+            let Some(pkg) <- (targetOfBaseExpr as PackageDecl)) {
+            DiagPackageMemberNotFound(ma, pkg)
+        } else {
+            DiagMemberAccessNotFound(requiredDiag, impl.typeManager, ma, impl.importManager)
         }
     }
 
@@ -647,7 +568,8 @@ extend TypeChecker {
     private func GetBaseDeclInMemberAccess(ctx: ASTContext, ma: MemberAccess): Option<Decl> {
         let baseExpr = ma.baseExpr ?? return None
         let _ = SynthesizeWithNegCache(ctx, SynPos.EXPR_ARG, baseExpr)
-        return GetRealTarget(baseExpr, baseExpr.GetTarget())
+        let inner = UnwrapParenExpr(baseExpr)
+        return GetRealTarget(inner, inner.GetTarget())
     }
 
     private func IsAllFuncDecl(results: ArrayList<Option<FuncDecl>>): Bool {
@@ -671,66 +593,59 @@ extend TypeChecker {
                 isWellTyped = Ty.IsTyCorrect(GetTyFromASTType(impl.typeManager, ctx, typeArgument)) && isWellTyped
             }
         }
-        if (ma.baseExpr.isNone() || !isWellTyped) {
+        let baseExpr = if (isWellTyped && let Some(base) <- ma.baseExpr) {
+            base
+        } else {
             ma.SetTy(TypeManager.GetInvalidTy())
             return
         }
-        let baseExpr = ma.baseExpr.getOrThrow()
         SetReceiverIsNotAlone(baseExpr)
+        if (baseExpr is ParenExpr && let Some(ref) <- (UnwrapParenExpr(baseExpr) as RefExpr) &&
+            let Some(pkg) <- ref.GetTarget() && pkg.astKind == ASTKind.PACKAGE_DECL) {
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_cannot_ref_to_pkg_name, ref).Emit()
+            ma.SetTy(TypeManager.GetInvalidTy())
+            return
+        }
         let targetOfBase = GetBaseDeclInMemberAccess(ctx, ma)
         if (IsExternValue(baseExpr) && ma.field.Val() != "&&" && ma.field.Val() != "||") {
             let ty = baseExpr.GetTy().getOrThrow()
-            let diag = impl.diag.getOrThrow()
+            let diag = requiredDiag
             ma.SetTy(if (CheckExternMember(diag, ma) && CheckExternRuntime(diag, ma, ty)) {
                 ty
             } else { TypeManager.GetInvalidTy() })
             return
         }
-        TryInitializeBaseSum(ctx, ma)
+        TryInitializeBaseSum(ctx, ma, baseExpr)
         let isPrimitiveTypeAlias = if (let Some(baseTarget) <- targetOfBase) {
             baseTarget.astKind == ASTKind.TYPE_ALIAS_DECL &&
                 (baseExpr.GetTy().map({ ty => ty.IsPrimitive() }) ?? false)
         } else {
             false
         }
-        let isStaticAccessByName = if (let Some(baseTarget) <- targetOfBase) {
-            !IsThisOrSuper(baseExpr) &&
-                (baseTarget.IsTypeDecl() || baseTarget.astKind == ASTKind.PACKAGE_DECL)
-        } else {
-            false
-        }
-        let isBuiltInStaticAccess = if (let Some(baseTarget) <- targetOfBase) {
-            baseTarget.IsBuiltIn()
-        } else {
-            false
-        }
-        let isPartialPackagePath = targetOfBase.isNone() && Ty.IsInitialTy(baseExpr.GetTy()) &&
-            (ma.isAlone || ma.callOrPattern.isSome())
-        if (isBuiltInStaticAccess) {
-            InferBuiltInStaticAccess(ctx, ma, (targetOfBase.getOrThrow() as BuiltInDecl).getOrThrow())
+        if (let Some(decl) <- targetOfBase && decl.IsBuiltIn() && let Some(builtin) <- (decl as BuiltInDecl)) {
+            InferBuiltInStaticAccess(ctx, ma, baseExpr, builtin)
         } else if (baseExpr.astKind == ASTKind.PRIMITIVE_TYPE_EXPR || isPrimitiveTypeAlias) {
-            CheckExtendField(ctx, ma)
-        } else if (isStaticAccessByName) {
-            InferStaticAccess(ctx, ma, targetOfBase.getOrThrow())
-        } else if (isPartialPackagePath) {
+            CheckExtendField(ctx, ma, baseExpr)
+        } else if (let Some(decl) <- targetOfBase && !IsThisOrSuper(baseExpr) &&
+            (decl.IsTypeDecl() || decl.astKind == ASTKind.PACKAGE_DECL)) {
+            InferStaticAccess(ctx, ma, baseExpr, decl)
+        } else if (targetOfBase.isNone() && Ty.IsInitialTy(baseExpr.GetTy()) &&
+            (ma.isAlone || ma.callOrPattern.isSome())) {
             let memberRange = if (ma.field.ZeroPos()) { MakeRange(ma.begin, ma.end) } else {
                 MakeRange(ma.field.Begin(), ma.field.End())
             }
-            let builder = DiagnoseRefactor(impl.diag.getOrThrow(),
+            let builder = DiagnoseRefactor(requiredDiag,
                 BasicDiagKindRefactor.sema_undeclared_identifier, ma, memberRange, arguments: [ma.field.Val()])
             builder.Emit()
         } else {
             InferInstanceAccess(ctx, ma)
         }
-        if (ma.target.isNone()) {
-            return
-        }
+        let target = ma.target ?? return ()
         if ((ma.callOrPattern.isSome() || ctx.HasTargetTy(ma)) &&
             (let Some(targets) <- ma.GetTargetsOrNone()) && targets.size > 1 && IsAllFuncDecl(targets)) {
             ma.SetTy(TypeManager.GetQuestTy())
             return
         }
-        let target = ma.target.getOrThrow()
         if (!SynTargetOnUsed(ctx, ma, target)) {
             ma.SetTy(TypeManager.GetInvalidTy())
             return

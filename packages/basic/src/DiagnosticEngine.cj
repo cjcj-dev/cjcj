@@ -479,7 +479,7 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
     private let diagsJsonBuff = ArrayList<Diagnostic>()
     private var diagNumJsonBuff: String = ""
     private var outToStringStream: Bool = false
-    private let strStream: StringBuilder = StringBuilder()
+    private var strStream: StringBuilder = StringBuilder()
 
     public init(diag: DiagnosticEngine, noColor!: Bool = false, jsonFormat!: Bool = false) {
         super(diag, DiagHandlerKind.COMPILER_HANDLER)
@@ -506,6 +506,7 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
 
     public override func Clear(): Unit {
         super.Clear()
+        strStream = StringBuilder()
         diagnostics.clear()
         diagnosticOrder.clear()
         diagsJsonBuff.clear()
@@ -588,7 +589,7 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
             diag.IncreaseWarningCount(diagnostic.diagCategory)
         }
         if (diagnostic.diagCategory == DiagCategory.LEX || diagnostic.diagCategory == DiagCategory.PARSE ||
-            diagnostic.diagCategory == DiagCategory.CHIR) {
+            (diagnostic.diagCategory == DiagCategory.CHIR && !diagnostic.mainHint.range.IsDefault())) {
             return
         }
         EmitDiagnose(diagnostic)
@@ -706,16 +707,20 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
     }
 
     public override func CacheTheCountInJsonFormat(): Unit {
-        diagNumJsonBuff = jsonFormatter.FormatDiagnosticCountToJsonString()
+        synchronized(diag.printMtx) {
+            diagNumJsonBuff = jsonFormatter.FormatDiagnosticCountToJsonString()
+        }
     }
 
     public override func EmitDiagnosesInJson(): Unit {
         if (!diag.GetIsEmitter()) {
             return
         }
-        WriteError(jsonFormatter.FormatDiagnosticsToJson(diagsJsonBuff.toArray(), diagNumJsonBuff))
-        diagsJsonBuff.clear()
-        diagNumJsonBuff = ""
+        synchronized(diag.printMtx) {
+            WriteError(jsonFormatter.FormatDiagnosticsToJson(diagsJsonBuff.toArray(), diagNumJsonBuff))
+            diagsJsonBuff.clear()
+            diagNumJsonBuff = ""
+        }
     }
 
     private func removeCategory(cate: DiagCategory): Unit {
@@ -929,11 +934,11 @@ public class StashDisableDiagnoseStatus <: Resource {
         this.enableDiagnose = engine.enableDiagnose
         this.disableDiagDeep = engine.disableDiagDeep
         this.storedDiags = engine.GetStoredDiags()
+        engine.storedDiags.clear()
         this.hasTargetType = hasTargetType
         if (!hasTargetType) {
             engine.enableDiagnose = !engine.HardDisable()
             engine.disableDiagDeep = 0
-            engine.storedDiags.clear()
         }
     }
 
@@ -942,25 +947,19 @@ public class StashDisableDiagnoseStatus <: Resource {
             return
         }
         closed = true
-        if (hasTargetType && !engine.HardDisable()) {
-            engine.enableDiagnose = true
-            engine.disableDiagDeep = 0
-            var idx: Int64 = 0
-            while (idx < engine.storedDiags.size) {
-                if (engine.storedDiags[idx].diagSeverity == DiagSeverity.DS_ERROR) {
-                    engine.storedDiags.remove(at: idx)
-                } else {
-                    idx++
+        try {
+            if (hasTargetType && !engine.HardDisable()) {
+                engine.enableDiagnose = true
+                engine.disableDiagDeep = 0
+                for (diagnostic in engine.storedDiags where diagnostic.diagSeverity != DiagSeverity.DS_ERROR) {
+                    engine.Diagnose(diagnostic).Emit()
                 }
             }
-            for (diagnostic in engine.storedDiags) {
-                let builder = engine.Diagnose(diagnostic)
-                builder.Emit()
-            }
+        } finally {
+            engine.enableDiagnose = enableDiagnose && !engine.HardDisable()
+            engine.disableDiagDeep = disableDiagDeep
+            engine.SetStoredDiags(storedDiags)
         }
-        engine.enableDiagnose = enableDiagnose && !engine.HardDisable()
-        engine.disableDiagDeep = disableDiagDeep
-        engine.SetStoredDiags(storedDiags)
     }
 
     public func isClosed(): Bool {
@@ -1376,6 +1375,13 @@ public class DiagnosticEngine <: Resource {
     }
 
     public func Reset(): Unit {
+        synchronized(transactionMutex) {
+            // Keep open transactions valid for Commit, but discard their pending messages.
+            for ((_, pending) in transactionMap) { pending.clear() }
+            storedDiags.clear()
+            pos2MacroCallDiagInfoMap.clear()
+            diagEngineErrorCode = DiagEngineErrorCode.NO_ERRORS
+        }
         synchronized(firstErrorCategoryMtx) {
             warningCount = 0
             warningByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]

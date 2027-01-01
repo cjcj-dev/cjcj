@@ -110,10 +110,14 @@ extend Parser {
             list.leftParenPos = lastView.Begin()
             if (!ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_GETTER_BODY) &&
                 !ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_SETTER_BODY) &&
-                Seeing(TokenKind.THIS) && (let Some(_) <- PeekLocalMode(1))) {
+                Seeing(TokenKind.THIS)) {
                 Next()
                 list.receiverPos = lastView.Begin()
                 list.receiverModal = ParseLocalModeSuffix(receiverOrCall: true)
+                if (list.receiverModal.isNone() && !compileOptions.enableLocalMode) {
+                    ParseDiagnoseRefactor(DiagKindRefactor.parse_local_mode_disabled,
+                        MakeRange(list.receiverPos, lastView.End())).Emit()
+                }
                 if (Skip(TokenKind.COMMA)) {
                     list.receiverCommaPos = lastView.Begin()
                 } else if (!Seeing(TokenKind.RPAREN)) {

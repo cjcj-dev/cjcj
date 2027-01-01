@@ -6,10 +6,15 @@ import cjcj::flatbuffers.{FlatBufferString, Offset, Vector, Table, ReadScalar, V
 import cjcj::utils.FileUtil
 
 public class ChirArenaDeserializer {
-    public static func Deserialize(file: String): ChirArenaWirePackage {
+    private static func ReadBuffer(file: String): Array<UInt8> {
+        ArenaRequire(FileUtil.GetFileSize(file) < VerifierOptions().maxSize, "CR01 file exceeds buffer limit")
         let (ok, data, reason) = FileUtil.ReadBinaryFileToBuffer(file)
         if (!ok) { throw IllegalArgumentException(reason) }
-        return Deserialize(data)
+        return data
+    }
+
+    public static func Deserialize(file: String): ChirArenaWirePackage {
+        return Deserialize(ReadBuffer(file))
     }
 
     public static func Deserialize(data: CPointer<UInt8>, size: Int64): ChirArenaWirePackage {
@@ -33,9 +38,7 @@ public class ChirArenaDeserializer {
         var first: Option<ChirArenaWirePackage> = None
         var last: Option<ChirArenaWirePackage> = None
         for (file in files) {
-            let (ok, bytes, reason) = FileUtil.ReadBinaryFileToBuffer(file)
-            if (!ok) { throw IllegalArgumentException(reason) }
-            let part = Decode(bytes, Some(common))
+            let part = Decode(ReadBuffer(file), Some(common))
             ArenaRequire(part.literalInit != ARENA_INVALID_ID, "missing common CHIR literal initializer")
             if (first.isNone()) { first = Some(part) }
             last = Some(part)
@@ -56,9 +59,11 @@ public class ChirArenaDeserializer {
     }
 
     private static func Decode(data: Array<UInt8>, common: Option<CommonArenaDirectory>): ChirArenaWirePackage {
-        ArenaRequire(HasCurrentConstructorABI(data), "invalid CR01 file identifier")
         var options = VerifierOptions()
-        options.maxTables = UInt32.Max
+        ArenaRequire(data.size >= 8 && data.size < options.maxSize, "invalid CR01 buffer size")
+        ArenaRequire(HasCurrentConstructorABI(data), "invalid CR01 file identifier")
+        let budget = UInt32(data.size / 4)
+        if (budget > options.maxTables) { options.maxTables = budget }
         let verifier = VerifierTemplate(data, opts: options)
         ArenaRequire(verifier.VerifyBuffer({ p, v => PackageFormat_CHIRPackage(data, p).Verify(v) }),
             "invalid CR01 FlatBuffer")
@@ -631,7 +636,7 @@ private class ArenaWireDecoder {
 
     func Extra(anno: Option<PackageFormat_AnnoInfo>): WireDeclExtra {
         var extra = WireDeclExtra()
-        if (let Some(info) <- anno) {
+        if ((let Some(info) <- anno) && info.GetMangledName().isSome()) {
             extra.factory = S(info.GetMangledName())
             extra.instances = metadata.instances.Append(WireOffsets(info.GetAnnoInstances()).map({ p =>
                 let raw = PackageFormat_CustomAnnoInstance(data, p)

@@ -18,6 +18,9 @@ public class StructInheritanceChecker {
     internal let checkingDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
     private let extendVisibility = HashMap<ExtendDecl, Bool>()
     internal let visibleInstantiatedExtends = HashMap<DeclTySeqKey, ArrayList<ExtendDecl>>()
+    internal let activeExtensions = HashMap<Decl, ExtendDecl>()
+    internal var signatureTarget: Option<Decl> = None
+    internal let checkedBounds = HashMap<Node, Bool>()
     internal let instantiatedOverloads = HashMap<InheritableDecl, ArrayList<InstantiatedOverloadGroup>>()
     private let instantiatedKeys: HashSet<DeclTySeqKey> = HashSet<DeclTySeqKey>()
     // A completed signature scan (including a visible extend) is independent of AST visitation.
@@ -48,7 +51,7 @@ public class StructInheritanceChecker {
             return false
         }
         if (let Some(visible) <- extendVisibility.get(extendDecl)) { return visible }
-        let visible = importManager.IsExtendAccessible(pkg.files[0], extendDecl, None)
+        let visible = pkg.files.iterator().any({ file => importManager.IsExtendAccessible(file, extendDecl, None) })
         extendVisibility[extendDecl] = visible
         return visible
     }

@@ -9,7 +9,6 @@ import cjcj::sema.NativeFFI.*
 import cjcj::sema.NativeFFI.ObjC.InteropLibBridge as ObjCInteropLibBridge
 import cjcj::utils.CJC_ASSERT
 
-// C++ src/Sema/TypeChecker.cpp:1518-1549.
 private func HasNonParamCtorForClass(classDecl: ClassDecl): Bool {
     let body = classDecl.body.getOrThrow()
     for (decl in body.decls) {
@@ -79,7 +78,6 @@ private func questTy(): Ty {
 }
 
 extend TypeChecker {
-    // C++ src/Sema/TypeChecker.cpp:1297-1329.
     private func CheckConstructor(ctx: ASTContext, decl: Decl, fd: FuncDecl): Unit {
         if (decl.astKind != ASTKind.CLASS_DECL && decl.astKind != ASTKind.STRUCT_DECL) {
             return
@@ -90,10 +88,10 @@ extend TypeChecker {
         }
         var hasBrokenBody = funcBody.generic.isSome() && !fd.TestAttr(Attribute.STATIC)
         if (hasBrokenBody) {
-            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_forbid_generic_constructor, fd, arguments: [fd.identifier.Val()]).Emit()
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_forbid_generic_constructor, fd, arguments: [fd.identifier.Val()]).Emit()
         }
         if (funcBody.paramLists.size > 1) {
-            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["constructor"]).Emit()
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["constructor"]).Emit()
             hasBrokenBody = true
         }
         if (hasBrokenBody) {
@@ -115,7 +113,6 @@ extend TypeChecker {
         CheckCallsInConstructor(ctx, decl, fd, firstExprOrDecl, needEraseSuper)
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1331-1380.
     private func CheckCallsInConstructor(ctx: ASTContext, decl: Decl, fd: FuncDecl,
         firstExprOrDecl: Node, needEraseSuper: Bool): Unit {
         let funcBody = fd.funcBody.getOrThrow()
@@ -143,7 +140,7 @@ extend TypeChecker {
                 continue
             }
             if (refExpr.isThis && fd.TestAttr(Attribute.PRIMARY_CONSTRUCTOR)) {
-                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_illegal_place_of_calling_this_primary_constructor, callExpr).Emit()
+                DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_illegal_place_of_calling_this_primary_constructor, callExpr).Emit()
             } else if (match (firstExprOrDeclPtr) {
                 case Some(first) => callExpr != first
                 case None => true
@@ -160,7 +157,7 @@ extend TypeChecker {
                     }
                 }
                 if (notIllegalPlace) {
-                    DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_illegal_place_of_calling_this_or_super, callExpr, arguments: [refExpr.ref.identifier.Val(),
+                    DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_illegal_place_of_calling_this_or_super, callExpr, arguments: [refExpr.ref.identifier.Val(),
                             if (decl.astKind == ASTKind.CLASS_DECL) { "class" } else { "struct" },
                             decl.identifier.Val()]).Emit()
                 }
@@ -180,7 +177,6 @@ extend TypeChecker {
         }
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1551-1576.
     private func CheckConstructorSuper(ce: CallExpr, decl: Decl, fd: FuncDecl): Bool {
         let baseFunc = match (ce.baseFunc) {
             case Some(value) => value
@@ -212,13 +208,12 @@ extend TypeChecker {
         } else {
             MakeRange(fd.identifier.Begin(), fdName)
         }
-        DiagnoseRefactor(impl.diag.getOrThrow(),
+        DiagnoseRefactor(requiredDiag,
             BasicDiagKindRefactor.sema_no_non_param_constructor_in_super_class, fd, range).Emit()
         fd.constructorCall = ConstructorCall.NONE
         return true
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1578-1596.
     private func CheckFinalizer(fd: FuncDecl): Unit {
         let funcBody = match (fd.funcBody) {
             case Some(value) => value
@@ -226,19 +221,18 @@ extend TypeChecker {
         }
         let invalidGeneric = funcBody.generic.isSome() && !fd.TestAttr(Attribute.STATIC) && fd.outerDecl.isSome()
         if (invalidGeneric) {
-            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_forbid_generic_finalizer, fd, arguments: [fd.identifier.Val()]).Emit()
+            DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_forbid_generic_finalizer, fd, arguments: [fd.identifier.Val()]).Emit()
         }
         if (!funcBody.paramLists.isEmpty()) {
             if (funcBody.paramLists.size > 1) {
-                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["finalizer"]).Emit()
+                DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["finalizer"]).Emit()
             }
             if (!funcBody.paramLists[0].params.isEmpty()) {
-                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_have_parameter, fd, arguments: ["finalizer"]).Emit()
+                DiagnoseRefactor(requiredDiag, BasicDiagKindRefactor.sema_cannot_have_parameter, fd, arguments: ["finalizer"]).Emit()
             }
         }
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1632-1646.
     private func TypeCheckCompositeBody(ctx: ASTContext, structDecl: Decl, body: ArrayList<Decl>): Unit {
         for (decl in body) {
             if (let Some(fd) <- (decl as FuncDecl)) {
@@ -250,26 +244,23 @@ extend TypeChecker {
                 }
             }
             let _ = SynthesizeBodyMember(ctx, decl)
-            AfterPackageBodies({ => CheckCTypeMember(decl, impl.diag.getOrThrow()) })
+            AfterPackageBodies({ => CheckCTypeMember(decl, requiredDiag) })
         }
     }
 
     private func CheckJavaInteropLibImport(decl: Decl): Unit {
-        if (!InteropLibBridge.IsInteropLibAccessible(impl.importManager.getOrThrow())) {
-            DiagnoseRefactor(impl.diag.getOrThrow(),
+        if (!InteropLibBridge.IsInteropLibAccessible(requiredImports)) {
+            DiagnoseRefactor(requiredDiag,
                 BasicDiagKindRefactor.sema_java_mirror_interoplib_must_be_imported, decl).Emit()
             decl.EnableAttr(Attribute.IS_BROKEN)
         }
     }
 
-    // C++ src/Sema/TypeChecker.cpp:1659-1664.
     private func CheckObjCInteropLibImport(decl: Decl): Unit {
-        let importManager = impl.importManager.getOrThrow()
-        // C++ calls the static overload here. Cangjie forbids mixing static and instance same-name overloads;
-        // the bridge constructor only stores these two references, so an instance call preserves the semantics.
-        let bridge = ObjCInteropLibBridge(importManager, impl.diag.getOrThrow())
+        let importManager = requiredImports
+        let bridge = ObjCInteropLibBridge(importManager, requiredDiag)
         if (!bridge.IsInteropLibAccessible(importManager)) {
-            DiagnoseRefactor(impl.diag.getOrThrow(),
+            DiagnoseRefactor(requiredDiag,
                 BasicDiagKindRefactor.sema_objc_mirror_interoplib_must_be_imported, decl).Emit()
             decl.EnableAttr(Attribute.IS_BROKEN)
         }
@@ -326,8 +317,8 @@ extend TypeChecker {
     }
 
     private func EnsureEnumDeclTy(enumDecl: EnumDecl): Ty {
-        if (Ty.IsTyCorrect(enumDecl.GetTy())) {
-            return enumDecl.GetTy().getOrThrow()
+        if (let Some(ty) <- enumDecl.GetTy() && Ty.IsTyCorrect(ty)) {
+            return ty
         }
         impl.SetDeclTy(enumDecl)
         return enumDecl.GetTy() ?? TypeManager.GetInvalidTy()
@@ -599,7 +590,6 @@ extend TypeChecker {
         return propTy
     }
 
-    // Mirrors C++ src/Sema/TypeCheckDecl.cpp:248-262 and :301-357.
     private func CheckVarDecl(ctx: ASTContext, vd: VarDeclAbstract): Ty {
         if (vd.TestAttr(Attribute.IS_CHECK_VISITED)) {
             if (IsGlobalOrMember(vd) && Ty.IsInitialTy(vd.GetTy())) {
@@ -660,8 +650,8 @@ extend TypeChecker {
         if (bodyRootStarted && IsCurrentWorkDecl(decl)) { return decl.GetTy().getOrThrow() }
         if ((let Some(results) <- currentBodyResults) && !results.Owns(decl)) {
             if ((decl.TestAnyAttr(Attribute.IMPORTED, Attribute.IS_CHECK_VISITED)) &&
-                Ty.IsTyCorrect(decl.GetTy()) && !decl.GetTy().getOrThrow().HasQuestTy()) {
-                return decl.GetTy().getOrThrow()
+                let Some(ty) <- decl.GetTy() && Ty.IsTyCorrect(ty) && !ty.HasQuestTy()) {
+                return ty
             }
             throw DeferBodyToSerialException()
         }
@@ -674,10 +664,10 @@ extend TypeChecker {
             (let Some(packageContext) <- instance.GetASTContextByPackage(Some(packageValue)))) {
             currentContext = packageContext
         }
-        try (stashDiagnoseStatus = impl.diag.getOrThrow().AutoStashDisableDiagnoseStatus()) {
+        try (stashDiagnoseStatus = requiredDiag.AutoStashDisableDiagnoseStatus()) {
             CheckAnnotations(currentContext, decl)
         }
-        // Mirrors C++ TypeChecker.cpp:740-748: imported decls with a correct loaded type are already checked.
+        // Imported decls with a correct loaded type are already checked.
         if (decl.TestAttr(Attribute.IMPORTED) && Ty.IsTyCorrect(decl.GetTy()) && decl.TyKind() != TypeKind.TYPE_QUEST) {
             return decl.GetTy() ?? TypeManager.GetInvalidTy()
         }
@@ -694,9 +684,9 @@ extend TypeChecker {
             return SynthesizePropDecl(ctx, propDecl)
         }
         if (let Some(vd) <- (decl as VarDeclAbstract)) {
-            // C++ src/Sema/TypeChecker.cpp:1018-1026 restores the outer diagnostic state around global/member checks.
+            // Restore the outer diagnostic state around global/member checks.
             if (IsGlobalOrMember(vd)) {
-                try (stashDiagnoseStatus = impl.diag.getOrThrow().AutoStashDisableDiagnoseStatus()) {
+                try (stashDiagnoseStatus = requiredDiag.AutoStashDisableDiagnoseStatus()) {
                     return CheckVarDecl(ctx, vd)
                 }
             }
@@ -704,8 +694,8 @@ extend TypeChecker {
         }
         if (let Some(funcDecl) <- (decl as FuncDecl)) {
             if (funcDecl.funcBody.isSome()) {
-                // C++ src/Sema/TypeChecker.cpp:793-801 restores the outer diagnostic state while checking a function.
-                try (stashDiagnoseStatus = impl.diag.getOrThrow().AutoStashDisableDiagnoseStatus()) {
+                // Restore the outer diagnostic state while checking a function.
+                try (stashDiagnoseStatus = requiredDiag.AutoStashDisableDiagnoseStatus()) {
                     if (funcDecl.ownerFunc.isSome()) {
                         try (ds = DiagSuppressor(impl.diag)) {
                             CheckFuncDecl(ctx, funcDecl)
@@ -748,7 +738,7 @@ extend TypeChecker {
             SynthesizeInheritedTypes(ctx, classDecl)
             for (inheritedType in classDecl.inheritedTypes) {
                 if ((inheritedType is RefType || inheritedType is QualifiedType) && inheritedType.GetTarget().isSome()) {
-                    let diagValue = impl.diag.getOrThrow()
+                    let diagValue = requiredDiag
                     let _ = TypeCheckClassLikeCheckSealedInheritance(diagValue, classDecl, inheritedType)
                     let _ = TypeCheckClassLikeCheckThreadContextInheritance(diagValue, classDecl, inheritedType)
                 }
@@ -761,7 +751,6 @@ extend TypeChecker {
                 Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
                 CheckJavaInteropLibImport(classDecl)
             }
-            // C++ src/Sema/TypeCheckClassLike.cpp:136-138.
             if (classDecl.TestAnyAttr(
                 Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT)) {
                 CheckObjCInteropLibImport(classDecl)
@@ -770,7 +759,7 @@ extend TypeChecker {
         }
         if (let Some(structDecl) <- (decl as StructDecl)) {
             SynthesizeInheritedTypes(ctx, structDecl)
-            let _ = TypeCheckDeclCheckStructInheritedTypes(impl.diag.getOrThrow(), structDecl)
+            let _ = TypeCheckDeclCheckStructInheritedTypes(requiredDiag, structDecl)
             if (let Some(body2) <- structDecl.body) {
                 TypeCheckCompositeBody(ctx, structDecl, body2.decls)
                 AfterPackageBodies({ => impl.CheckRecursiveConstructorCall(body2.decls) })
@@ -780,14 +769,13 @@ extend TypeChecker {
         if (let Some(interfaceDecl) <- (decl as InterfaceDecl)) {
             SynthesizeInheritedTypes(ctx, interfaceDecl)
             let _ = TypeCheckClassLikeCheckInterfaceInheritedTypes(
-                impl.diag.getOrThrow(), impl.typeManager, interfaceDecl)
+                requiredDiag, impl.typeManager, interfaceDecl)
             if (let Some(body3) <- interfaceDecl.body) {
                 TypeCheckCompositeBody(ctx, interfaceDecl, body3.decls)
             }
             if (interfaceDecl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
                 CheckJavaInteropLibImport(interfaceDecl)
             }
-            // C++ src/Sema/TypeCheckClassLike.cpp:268-270.
             if (interfaceDecl.TestAnyAttr(Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT)) {
                 CheckObjCInteropLibImport(interfaceDecl)
             }
@@ -800,7 +788,7 @@ extend TypeChecker {
             for (constructor in enumDecl.constructors) {
                 let _ = PrepareEnumConstructorSignature(ctx, enumDecl, constructor)
             }
-            return CheckEnumDecl(impl.diag.getOrThrow(), enumDecl,
+            return CheckEnumDecl(requiredDiag, enumDecl,
                 { typeNode: Type =>
                     SynthesizeTypeNode(ctx, Some(typeNode))
                     typeNode.GetTy() ?? TypeManager.GetInvalidTy()
@@ -903,23 +891,13 @@ extend TypeChecker {
                 }
                 BindPatternBindings(ctx, pattern)
             }
-            if (vpd.isConst) {
-                if (let Some(tuplePattern) <- (pattern as TuplePattern)) {
-                    if (let Some(initializer3) <- vpd.initializer) {
-                        if (let Some(tupleLit) <- (initializer3 as TupleLit)) {
-                            if (tuplePattern.patterns.size != tupleLit.children.size) {
-                                return declTy
-                            }
-                            var idx: Int64 = 0
-                            while (idx < tuplePattern.patterns.size) {
-                                if (let Some(varPattern) <- (tuplePattern.patterns[idx] as VarPattern)) {
-                                    if (let Some(varDecl) <- varPattern.varDecl) {
-                                        varDecl.initializer = ASTCloner.Clone(tupleLit.children[idx]) as Expr
-                                    }
-                                }
-                                idx++
-                            }
-                        }
+            if (vpd.isConst && let Some(tuplePattern) <- (pattern as TuplePattern) &&
+                let Some(initializer) <- vpd.initializer && let Some(tupleLit) <- (initializer as TupleLit) &&
+                tuplePattern.patterns.size == tupleLit.children.size) {
+                for (idx in 0..tuplePattern.patterns.size) {
+                    if (let Some(varPattern) <- (tuplePattern.patterns[idx] as VarPattern) &&
+                        let Some(varDecl) <- varPattern.varDecl) {
+                        varDecl.initializer = ASTCloner.Clone(tupleLit.children[idx]) as Expr
                     }
                 }
             }

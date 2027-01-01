@@ -1045,16 +1045,17 @@ public func ChkCFuncCall(typeManager: TypeManager, target: Ty, ce: CallExpr,
     } else {
         return false
     }
-    if (!target.IsInvalid() && !target.IsCFunc()) {
+    ce.baseFunc.getOrThrow().SetTarget(realTarget)
+    if (!SynCFuncCall(typeManager, ce, argSynthesizer: argSynthesizer, diag: diag)) {
         ce.SetTy(TypeManager.GetInvalidTy())
         return false
     }
-    ce.baseFunc.getOrThrow().SetTarget(realTarget)
-    let ok = SynCFuncCall(typeManager, ce, argSynthesizer: argSynthesizer, diag: diag)
-    if (!ok) {
+    if (Ty.IsTyCorrect(target) && !typeManager.IsSubtype(ce.GetTy().getOrThrow(), target)) {
+        if (let Some(engine) <- diag) { DiagMismatchedTypes(engine, ce, target) }
         ce.SetTy(TypeManager.GetInvalidTy())
+        return false
     }
-    return ok
+    return true
 }
 
 internal func NumericTypeAliasCallTy(typeManager: TypeManager, ce: CallExpr): Option<Ty> {
@@ -1075,6 +1076,11 @@ private func ChkNumericTypeAliasCall(typeManager: TypeManager, ctx: Option<ASTCo
     let arg = ce.args[0]
     if (!arg.name.Val().isEmpty()) {
         let _ = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_unknown_named_argument, ToBasicPosition(arg.name.Begin()), ToBasicPosition(arg.name.End()), arguments: [arg.name.Val()]).Emit()
+        ce.SetTy(TypeManager.GetInvalidTy())
+        return false
+    }
+    if (arg.withInout) {
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inout_can_only_used_in_cfunc_calling, arg).Emit()
         ce.SetTy(TypeManager.GetInvalidTy())
         return false
     }

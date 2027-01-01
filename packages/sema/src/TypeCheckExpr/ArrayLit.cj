@@ -5,7 +5,6 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
 extend TypeChecker {
-    // C++ src/Sema/TypeCheckBuiltinExpr.cpp:64-78.
     private func GetArrayTypeByInterface(interfaceTy: Ty): Ty {
         let invalid = TypeManager.GetInvalidTy()
         if (let Some(manager) <- impl.importManager) {
@@ -20,7 +19,6 @@ extend TypeChecker {
         return invalid
     }
 
-    // C++ src/Sema/TypeCheckBuiltinExpr.cpp:80-133.
     internal func ChkArrayLit(ctx: ASTContext, target: Ty, arrayLit: ArrayLit): Bool {
         var targetTy = UnboxOptionType(target)
         arrayLit.SetTy(TypeManager.GetInvalidTy())

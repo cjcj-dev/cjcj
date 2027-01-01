@@ -85,6 +85,14 @@ class CopyReturnExclaveTest {
         LocalModeAnalysis(diag, tm).Resolve(pkg)
     }
 
+    private func capturedExclave(block: Block): (VarDecl, ExclaveExpr) {
+        @Assert(block.body.size, 2)
+        let temporary = (block.body[0] as VarDecl) ?? throw IllegalStateException("Expected capture temporary")
+        let exclave = (block.body[1] as ExclaveExpr) ?? throw IllegalStateException("Expected exclave after capture")
+        @Expect(exclave.TestAttr(Attribute.COMPILER_ADD), true)
+        return (temporary, exclave)
+    }
+
     @TestCase
     func ConditionalExplicitReturnBoxesSomeInsideExclave(): Unit {
         let optionTy = OptionTy(intTy)
@@ -112,21 +120,22 @@ class CopyReturnExclaveTest {
         @Expect(ret.expr.isNone(), true)
         @Expect(refEq(block.body[0], branch), true)
         @Expect(refEq(arm.body[0], ret), true)
-        let captured = (ret.desugarExpr.getOrThrow() as Block).getOrThrow()
-        @Assert(captured.body.size, 2)
-        let temporary = (captured.body[0] as VarDecl).getOrThrow()
+        let captured = ret.desugarExpr.flatMap({ expr => expr as Block }) ??
+            throw IllegalStateException("Expected a capture block on the return")
+        let (temporary, exclave) = capturedExclave(captured)
         @Expect(refEq(temporary.initializer.getOrThrow(), value), true)
         @Expect(refEq(value.GetTy().getOrThrow(), intTy), true)
-        let exclave = (captured.body[1] as ExclaveExpr).getOrThrow()
-        @Expect(exclave.TestAttr(Attribute.COMPILER_ADD), true)
         let inner = exclave.body.getOrThrow().body
         @Assert(inner.size, 1)
-        let some = ((inner[0] as Expr).getOrThrow().desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+        let boxed = (inner[0] as Expr) ?? throw IllegalStateException("Expected an exclave expression")
+        let some = boxed.desugarExpr.flatMap({ expr => expr as CallExpr }) ??
+            throw IllegalStateException("Expected a boxing call")
         @Expect(some.resolvedMode == ASTMode.FULL, true)
         @Expect(some.resolvedFunction.getOrThrow().identifier.Val(), "Some")
         @Assert(some.args.size, 1)
         @Expect(refEq(some.args[0].expr.getOrThrow().GetTarget().getOrThrow(), temporary), true)
-        @Expect((block.body[1] as ReturnExpr).getOrThrow().desugarExpr.isNone(), true)
+        let last = (block.body[1] as ReturnExpr) ?? throw IllegalStateException("Expected a final return")
+        @Expect(last.desugarExpr.isNone(), true)
     }
 
     @TestCase
@@ -156,18 +165,15 @@ class CopyReturnExclaveTest {
         DesugarDeclsForPackage(pkg, false)
         AddOptionBox(tm, pkg)
 
-        @Assert(block.body.size, 2)
-        let temporary = (block.body[0] as VarDecl).getOrThrow()
+        let (temporary, exclave) = capturedExclave(block)
         @Expect(refEq(temporary.initializer.getOrThrow(), original), true)
-        let exclave = (block.body[1] as ExclaveExpr).getOrThrow()
-        @Expect(exclave.TestAttr(Attribute.COMPILER_ADD), true)
         ExtendBoxMarker.Mark(tm, pkg)
         @Expect(exclave.TestAttr(Attribute.NEED_AUTO_BOX), true)
         let conversion = exclave.body.getOrThrow()
         @Expect(refEq(conversion.GetTy().getOrThrow(), viewTy), true)
         @Expect(conversion.resolvedMode == ASTMode.FULL, true)
         @Assert(conversion.body.size, 1)
-        let reference = (conversion.body[0] as RefExpr).getOrThrow()
+        let reference = (conversion.body[0] as RefExpr) ?? throw IllegalStateException("Expected a capture reference")
         @Expect(refEq(reference.GetTy().getOrThrow(), dataTy), true)
         @Expect(refEq(reference.GetTarget().getOrThrow(), temporary), true)
     }

@@ -8,6 +8,20 @@ private let INOUT_TEMP_VALUE: String = "temporary value"
 private let INOUT_IMMUTABLE: String = "is a immutable variable"
 
 extend TypeChecker {
+    private func DiagnoseNonCTypeInout(arg: FuncArg, ty: Ty): Unit {
+        let diag = impl.diag ?? return ()
+        var element = ty
+        while (let Some(array) <- (element as VArrayTy) && !array.typeArgs.isEmpty()) {
+            element = array.typeArgs[0]
+        }
+        if (element.IsUnit()) {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inout_modify_cstring_or_zerosized,
+                arg, "zero-sized type").Emit()
+        } else {
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inout_modify_non_ctype, arg).Emit()
+        }
+    }
+
     internal func SynthesizeFuncArg(ctx: ASTContext, arg: FuncArg): Ty {
         if (let Some(expr) <- arg.expr) {
             let _ = Synthesize(ctx, SynPos.EXPR_ARG, expr)
@@ -15,9 +29,7 @@ extend TypeChecker {
                 if (!Ty.IsTyCorrect(expr.GetTy()) || !ChkInoutFuncArg(arg)) {
                     arg.SetTy(TypeManager.GetInvalidTy())
                 } else if (!Ty.IsMetCType(expr.GetTy().getOrThrow())) {
-                    if (let Some(diagValue) <- impl.diag) {
-                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_inout_modify_non_ctype, arg).Emit()
-                    }
+                    DiagnoseNonCTypeInout(arg, expr.GetTy().getOrThrow())
                     arg.SetTy(TypeManager.GetInvalidTy())
                 } else if (expr.GetTy().getOrThrow().IsCString()) {
                     if (let Some(diagValue2) <- impl.diag) {
@@ -105,6 +117,11 @@ extend TypeChecker {
             arg.SetTy(TypeManager.GetInvalidTy())
             return false
         }
+        if (!Ty.IsMetCType(exprTy)) {
+            DiagnoseNonCTypeInout(arg, exprTy)
+            arg.SetTy(TypeManager.GetInvalidTy())
+            return false
+        }
         if (exprTy.IsCString()) {
             if (let Some(diagValue) <- impl.diag) {
                 DiagnoseRefactor(diagValue,
@@ -135,25 +152,16 @@ extend TypeChecker {
 
     private func ChkInoutFuncArg(arg: FuncArg): Bool {
         let expr = arg.expr.getOrThrow()
-        match (expr.astKind) {
-            case ASTKind.REF_EXPR =>
-                return ChkInoutRefExpr((expr as RefExpr).getOrThrow(), isBase: false)
-            case ASTKind.MEMBER_ACCESS =>
-                return ChkInoutMemberAccess((expr as MemberAccess).getOrThrow())
-            case ASTKind.LIT_CONST_EXPR =>
-                if (let Some(diagValue) <- impl.diag) {
-                    let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,
-                        MakeRange(expr.begin, expr.end))
-                    builder.AddMainHintArguments("literal")
-                    builder.Emit()
-                }
-                return false
+        match (expr) {
+            case ref: RefExpr where ref.astKind == ASTKind.REF_EXPR => return ChkInoutRefExpr(ref, isBase: false)
+            case ma: MemberAccess where ma.astKind == ASTKind.MEMBER_ACCESS => return ChkInoutMemberAccess(ma)
             case _ =>
-                if (let Some(diagValue2) <- impl.diag) {
-                    let builder2 = diagValue2.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,
+                if (let Some(diag) <- impl.diag) {
+                    let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,
                         MakeRange(expr.begin, expr.end))
-                    builder2.AddMainHintArguments(INOUT_TEMP_VALUE)
-                    builder2.Emit()
+                    let hint = if (expr.astKind == ASTKind.LIT_CONST_EXPR) { "literal" } else { INOUT_TEMP_VALUE }
+                    builder.AddMainHintArguments(hint)
+                    builder.Emit()
                 }
                 return false
         }
@@ -165,12 +173,11 @@ extend TypeChecker {
         if (isBase && thisOrSuper) {
             return true
         }
-        let targetIsVarOrParam = if (let Some(targetDecl) <- target) {
-            targetDecl.astKind == ASTKind.VAR_DECL || targetDecl.astKind == ASTKind.FUNC_PARAM
+        let varDecl = if (!thisOrSuper && let Some(decl) <- target &&
+            (decl.astKind == ASTKind.VAR_DECL || decl.astKind == ASTKind.FUNC_PARAM) &&
+            let Some(variable) <- (decl as VarDeclAbstract)) {
+            variable
         } else {
-            false
-        }
-        if (thisOrSuper || !targetIsVarOrParam) {
             if (let Some(diagValue) <- impl.diag) {
                 let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,
                     MakeRange(refExpr.begin, refExpr.end))
@@ -179,7 +186,6 @@ extend TypeChecker {
             }
             return false
         }
-        let varDecl = (target.getOrThrow() as VarDeclAbstract).getOrThrow()
         if (!varDecl.isVar) {
             if (let Some(diagValue2) <- impl.diag) {
                 let builder2 = diagValue2.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,
@@ -215,13 +221,9 @@ extend TypeChecker {
                 return false
             }
         }
-        let target = memberAccess.GetTarget()
-        if (let None <- target) {
-            return false
-        }
+        let target = memberAccess.GetTarget() ?? return false
         var meetConstraints = true
-        if (target.getOrThrow().astKind == ASTKind.VAR_DECL) {
-            let varDecl = (target.getOrThrow() as VarDecl).getOrThrow()
+        if (target.astKind == ASTKind.VAR_DECL && let Some(varDecl) <- (target as VarDecl)) {
             if (!varDecl.isVar) {
                 if (let Some(diagValue2) <- impl.diag) {
                     let builder2 = diagValue2.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,
@@ -238,7 +240,7 @@ extend TypeChecker {
             if (let Some(diagValue3) <- impl.diag) {
                 let builder3 = diagValue3.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,
                     MakeRange(memberAccess.begin, memberAccess.end))
-                if (target.getOrThrow().astKind == ASTKind.FUNC_DECL) {
+                if (target.astKind == ASTKind.FUNC_DECL) {
                     builder3.AddMainHintArguments("function declaration")
                 } else {
                     builder3.AddMainHintArguments(INOUT_TEMP_VALUE)
@@ -247,11 +249,8 @@ extend TypeChecker {
             }
             meetConstraints = false
         }
-        let baseExpr = match (memberAccess.baseExpr) {
-            case Some(value) => value
-            case None => return false
-        }
-        if (Ty.IsTyCorrect(baseExpr.GetTy()) && (baseExpr.GetTy().getOrThrow()).IsClassLike()) {
+        let baseExpr = memberAccess.baseExpr ?? return false
+        if (let Some(ty) <- baseExpr.GetTy() && Ty.IsTyCorrect(ty) && ty.IsClassLike()) {
             if (let Some(diagValue4) <- impl.diag) {
                 let builder4 = diagValue4.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_modify_heap_variable,
                     MakeRange(baseExpr.begin, baseExpr.end))
@@ -260,6 +259,11 @@ extend TypeChecker {
             return false
         }
         if (let Some(baseRef) <- (baseExpr as RefExpr)) {
+            // A package qualifier is not a variable; the accessed member was checked above.
+            if (let Some(baseTarget) <- GetRealTarget(baseExpr.GetTarget()) &&
+                baseTarget.astKind == ASTKind.PACKAGE_DECL) {
+                return meetConstraints
+            }
             return ChkInoutRefExpr(baseRef, isBase: true) && meetConstraints
         }
         if (let Some(baseMember) <- (baseExpr as MemberAccess)) {
@@ -268,7 +272,7 @@ extend TypeChecker {
                     return ChkInoutMemberAccess(baseMember) && meetConstraints
                 }
             }
-            return false
+            return meetConstraints
         }
         if (let Some(diagValue5) <- impl.diag) {
             let builder5 = diagValue5.DiagnoseRefactor(BasicDiagKindRefactor.sema_inout_must_be_var_variable,

@@ -300,6 +300,7 @@ struct SemaMessagesZh {
     static const sema_extern_subscript_multiple_indices = "'Extern' 的动态下标访问只接受一个索引"
     static const sema_inaccessible_resource_member = "在 try-with-resources 表达式中，必须能访问 '%s' 方法，资源为 '%s'"
     static const sema_cfunc_cannot_capture_generic = "无法捕获 CFunc lambda 表达式中的泛型参数 '%s'"
+    static const sema_cfunc_type_cannot_be_generic = "CFunc 的 %s 类型必须是不含泛型参数的具体 CType"
     static const sema_local_api_disabled = "禁用本地模式时无法使用本地 API '%s'"
     static const sema_arkts_requires_experimental = "ArkTS 互操作是一项实验性功能，需要 '--experimental' 编译器选项"
     static const sema_arkts_requires_ohos_target = "ArkTS 互操作仅在针对 OHOS 时可用；当前目标不是 OHOS"

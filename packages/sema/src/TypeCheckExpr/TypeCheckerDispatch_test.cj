@@ -8,6 +8,20 @@ import std.unittest.testmacro.*
 @Test
 class TypeCheckerDispatchTest {
     @TestCase
+    func bareResumeSuppliesUnit(): Unit {
+        let tm = TypeManager()
+        let handler = Handler()
+        let expr = ResumeExpr()
+        expr.enclosing = handler
+        handler.commandResultTy = TypeManager.GetNothingTy()
+        @Expect(SynResumeExpr(tm, expr).IsInvalid())
+        handler.commandResultTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
+        @Expect(SynResumeExpr(tm, expr).IsNothing())
+        handler.commandResultTy = tm.GetAnyTy()
+        @Expect(SynResumeExpr(tm, expr).IsNothing())
+    }
+
+    @TestCase
     func standaloneOptionalFailsSynthesisWithoutAborting(): Unit {
         let expr = OptionalExpr()
         @Expect(TypeChecker(None).Synthesize(ASTContext(Package()), expr).IsInvalid())

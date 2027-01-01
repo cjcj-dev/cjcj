@@ -73,7 +73,10 @@ extend StructInheritanceChecker {
                 continue
             }
             let areAllFromOtherPkg = otherExtend.fullPackageName != pkg.fullPackageName &&
-                curDecl.fullPackageName != pkg.fullPackageName && IsExtendVisibleInCurpkg(otherExtend)
+                curDecl.fullPackageName != pkg.fullPackageName && pkg.files.iterator().any({ file =>
+                    importManager.IsExtendAccessible(file, otherExtend, None) &&
+                        importManager.IsExtendAccessible(file, curDecl, None)
+                })
             if (otherExtend.fullPackageName != curDecl.fullPackageName && !areAllFromOtherPkg) {
                 if (let Some(curFile) <- curDecl.curFile) {
                     if (importManager.IsExtendAccessible(curFile, otherExtend, None)) {

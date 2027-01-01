@@ -59,7 +59,6 @@ public func SynResumeExpr(typeManager: TypeManager, re: ResumeExpr,
                 let _ = invalidResumeExpr(re)
             }
         } else if (let Some(withTy) <- withExpr.GetTy()) {
-            // C++ Check(ctx, resumptionParamTy, withExpr) => with <: param (ResumeExpr.cpp:35-38)
             if (!typeManager.IsSubtype(withTy, resumptionParamTy)) {
                 let _ = invalidResumeExpr(re)
             }
@@ -68,7 +67,7 @@ public func SynResumeExpr(typeManager: TypeManager, re: ResumeExpr,
         }
     } else {
         let unitTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
-        if (!typeManager.IsSubtype(resumptionParamTy, unitTy)) {
+        if (!typeManager.IsSubtype(unitTy, resumptionParamTy)) {
             if (let Some(diagValue3) <- diag) {
                 let builder3 = DiagnoseRefactor(diagValue3, BasicDiagKindRefactor.sema_resume_no_with,
                     re, arguments: [resumptionParamTy.String()])

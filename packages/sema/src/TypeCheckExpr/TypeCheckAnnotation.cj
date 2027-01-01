@@ -10,12 +10,10 @@ import cjcj::sema.*
 import cjcj::sema.NativeFFI.Java.CheckJavaHasDefaultAnnotation
 import cjcj::utils.CJC_ASSERT
 
-// C++ src/Sema/TypeCheckAnnotation.cpp:27-30.
 internal func DiagAnnotationArgTarget(diag: BasicDiagnosticEngine, node: Node): Unit {
     DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_annotation_arg_target, node).Emit()
 }
 
-// C++ src/Sema/TypeCheckAnnotation.cpp:32-42.
 private func DesugarCustomAnnotation(annotation: Annotation): Option<CallExpr> {
     let baseExpr = annotation.baseExpr ?? return None
     let callExpr = CreateCallExpr(baseExpr, annotation.args)
@@ -25,7 +23,6 @@ private func DesugarCustomAnnotation(annotation: Annotation): Option<CallExpr> {
     return Some(callExpr)
 }
 
-// C++ src/Sema/TypeCheckAnnotation.cpp:44-55.
 private func RecoverToCustomAnnotation(annotation: Annotation, callExpr: CallExpr): Unit {
     RecoverToCallExpr(callExpr)
     if (let Some(baseExpr) <- annotation.baseExpr) {
@@ -37,7 +34,6 @@ private func RecoverToCustomAnnotation(annotation: Annotation, callExpr: CallExp
     }
 }
 
-// C++ src/Sema/TypeCheckAnnotation.cpp:57-75.
 private func DesugarAnnotationsArray(
     importManager: SemaImportManager,
     typeManager: TypeManager,
@@ -55,17 +51,14 @@ private func DesugarAnnotationsArray(
             arrayLit.EnableAttr(Attribute.IS_ANNOTATION)
         } else {
             CJC_ASSERT(annotations.size == annotationsArray.size)
-            var idx: Int64 = 0
-            while (idx < annotations.size) {
-                RecoverToCustomAnnotation(annotations[idx],
-                    (annotationsArray[idx] as CallExpr).getOrThrow())
-                idx++
+            for (idx in 0..annotations.size) {
+                let call = (annotationsArray[idx] as CallExpr) ?? throw NoneValueException("Expected annotation call")
+                RecoverToCustomAnnotation(annotations[idx], call)
             }
         }
     }
 }
 
-// C++ src/Sema/TypeCheckAnnotation.cpp:77-93.
 private func CheckCustomAnnotationPlace(
     diag: BasicDiagnosticEngine,
     decl: Decl,
@@ -73,7 +66,7 @@ private func CheckCustomAnnotationPlace(
 ): Bool {
     let declsInType = decl.TestAnyAttr(Attribute.IN_CLASSLIKE, Attribute.IN_STRUCT, Attribute.IN_ENUM) ||
         decl.TestAttr(Attribute.IN_EXTEND)
-    let isVarOrFunc = (decl as VarDeclAbstract).isSome() || (decl as FuncDecl).isSome()
+    let isVarOrFunc = (decl is VarDeclAbstract) || (decl is FuncDecl)
     let validCustomAnnotationPlace = decl.IsNominalDecl() || IsInstanceConstructor(decl) ||
         decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) || declsInType ||
         (decl.astKind == ASTKind.FUNC_PARAM && decl.outerDecl.isSome()) ||
@@ -88,7 +81,6 @@ private func CheckCustomAnnotationPlace(
     return validCustomAnnotationPlace
 }
 
-// C++ src/Sema/NativeFFI/ObjC/TypeCheck/TypeCheckAnnotation.cpp:18-30.
 private func CheckForeignSetterNameAnnotation(
     diag: BasicDiagnosticEngine,
     annotation: Annotation,
@@ -102,7 +94,6 @@ private func CheckForeignSetterNameAnnotation(
 }
 
 extend TypeChecker {
-    // C++ src/Sema/TypeCheckAnnotation.cpp:132-154.
     private func CheckCustomAnnotation(
         ctx: ASTContext,
         decl: Decl,
@@ -111,7 +102,7 @@ extend TypeChecker {
         CJC_ASSERT(annotation.kind == AstAnnotationKind.CUSTOM)
         let callExpr = DesugarCustomAnnotation(annotation) ?? return None
         if (Ty.IsTyCorrect(Synthesize(ctx, SynPos.EXPR_ARG, callExpr)) &&
-            CheckCustomAnnotationPlace(impl.diag.getOrThrow(), decl, annotation)) {
+            CheckCustomAnnotationPlace(requiredDiag, decl, annotation)) {
             CJC_ASSERT(callExpr.GetTy().getOrThrow().IsClass())
             return Some(callExpr)
         }
@@ -119,7 +110,6 @@ extend TypeChecker {
         return None
     }
 
-    // C++ src/Sema/TypeCheckAnnotation.cpp:156-208.
     internal func CheckAnnotations(ctx: ASTContext, decl: Decl): Unit {
         let annotations = ArrayList<Annotation>()
         let annotationsArray = ArrayList<Expr>()
@@ -142,9 +132,9 @@ extend TypeChecker {
                     annotation.kind == AstAnnotationKind.FROZEN) {
                     continue
                 } else if (annotation.kind == AstAnnotationKind.JAVA_HAS_DEFAULT) {
-                    CheckJavaHasDefaultAnnotation(impl.diag.getOrThrow(), annotation, decl)
+                    CheckJavaHasDefaultAnnotation(requiredDiag, annotation, decl)
                 } else if (annotation.kind == AstAnnotationKind.FOREIGN_SETTER_NAME) {
-                    CheckForeignSetterNameAnnotation(impl.diag.getOrThrow(), annotation, decl)
+                    CheckForeignSetterNameAnnotation(requiredDiag, annotation, decl)
                 } else {
                     for (arg in annotation.args) {
                         let _ = SynthesizeNode(ctx, SynPos.EXPR_ARG, arg)
@@ -152,11 +142,10 @@ extend TypeChecker {
                 }
             }
         }
-        DesugarAnnotationsArray(impl.importManager.getOrThrow(), impl.typeManager, decl,
+        DesugarAnnotationsArray(requiredImports, impl.typeManager, decl,
             annotations, annotationsArray)
     }
 
-    // C++ src/Sema/TypeCheckAnnotation.cpp:96-129.
     internal func CheckAnnotationDecl(ctx: ASTContext, annotation: Annotation): Unit {
         if (annotation.TestAttr(Attribute.TOOL_ADD)) {
             return
@@ -166,27 +155,25 @@ extend TypeChecker {
             return
         }
         if (annotation.args.size > 1) {
-            DiagAnnotationArgTarget(impl.diag.getOrThrow(), annotation)
+            DiagAnnotationArgTarget(requiredDiag, annotation)
             return
         }
         let arg = annotation.args[0]
         if (arg.name.Val() != "target") {
-            DiagAnnotationArgTarget(impl.diag.getOrThrow(), arg)
+            DiagAnnotationArgTarget(requiredDiag, arg)
             return
         }
         let expr = arg.expr.getOrThrow()
         if (expr.astKind != ASTKind.ARRAY_LIT) {
-            DiagnoseRefactor(impl.diag.getOrThrow(),
+            DiagnoseRefactor(requiredDiag,
                 BasicDiagKindRefactor.sema_annotation_arg_target_array_lit, expr).Emit()
             return
         }
-        let arrayStruct = impl.importManager.getOrThrow().GetCoreDecl<StructDecl>("Array")
-        let annotationKindEnum = impl.importManager.getOrThrow().GetCoreDecl<EnumDecl>("AnnotationKind")
-        if ((let None <- arrayStruct) || (let None <- annotationKindEnum)) {
-            return
+        let arrayStruct = requiredImports.GetCoreDecl<StructDecl>("Array")
+        let annotationKindEnum = requiredImports.GetCoreDecl<EnumDecl>("AnnotationKind")
+        if (let Some(array) <- arrayStruct && let Some(kind) <- annotationKindEnum) {
+            let targetTy = impl.typeManager.GetStructTy(array, [impl.typeManager.GetEnumTy(kind)])
+            let _ = CheckCallArgFromContext(ctx, targetTy, arg)
         }
-        let targetTy = impl.typeManager.GetStructTy(arrayStruct.getOrThrow(),
-            [impl.typeManager.GetEnumTy(annotationKindEnum.getOrThrow())])
-        let _ = CheckCallArgFromContext(ctx, targetTy, arg)
     }
 }

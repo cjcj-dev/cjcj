@@ -145,6 +145,8 @@ public class CollectDeclsInfo {
 public class TypeCheckerImpl {
     // C++ TypeCheckerImpl.h:1773: cache lifetime is the checker lifetime.
     internal let inoutCache = HashMap<FuncDecl, Bool>()
+    // Constructors whose cycles may run through helpers; checked once all package bodies are resolved.
+    internal let pendingConstructorCalls = ArrayList<FuncBody>()
     public var typeManager: TypeManager
     public var ci: Option<CompilerInstance> = None
     public var diag: Option<BasicDiagnosticEngine> = None
@@ -472,9 +474,22 @@ public class TypeCheckerImpl {
         }
         let extends = typeManager.GetDeclExtends(decl)
         if (extends.isEmpty()) { return None }
-        let args = typeManager.GetInstantiatedTy(decl.GetTy().getOrThrow(), instantiateMap).typeArgs
+        let actual = typeManager.GetInstantiatedTy(decl.GetTy().getOrThrow(), instantiateMap)
+        if (!Ty.IsTyCorrect(actual)) { return None }
+        let args = actual.typeArgs
+        var collected = false
         for (extendDecl in extends) {
+            if (extendDecl.GetGeneric().isNone() || extendDecl.inheritedTypes.isEmpty()) { continue }
+            if ((let Some(file) <- triggerNode.curFile) && (let Some(manager) <- importManager) &&
+                !manager.IsExtendAccessible(file, extendDecl, None)) { continue }
             if (!typeManager.CheckGenericDeclInstantiation(Some(extendDecl), args)) { continue }
+            // Ordinary interface diamonds are legal. Compare only extensions against the full hierarchy.
+            if (!collected) {
+                for (base in typeManager.GetAllSuperTys(actual, withExtended: false).values) {
+                    if ((let Some(iface) <- (base as InterfaceTy)) && !refEq(actual, base)) { res.add(iface) }
+                }
+                collected = true
+            }
             let extendInstMap = GenerateTypeMapping(extendDecl, args)
             for (interfaceType in extendDecl.inheritedTypes) {
                 if (!Ty.IsTyCorrect(interfaceType.GetTy())) {
@@ -532,30 +547,47 @@ public class TypeCheckerImpl {
     // C++ src/Sema/TypeChecker.cpp:2639-2651 TypeCheckerImpl::CheckInstDupSuperInterfaces.
     public func CheckInstDupSuperInterfaces(triggerNode: Node, decl: InheritableDecl, instantiateMap: TypeSubst,
         checkExtend!: Bool = true): Unit {
-        let passedClassLikeDecls = ArrayList<ClassLikeDecl>()
-        let interfaceDecl = GetDupSuperInterface(triggerNode, decl, instantiateMap, passedClassLikeDecls,
-            checkExtend: checkExtend)
-        EmitDupSuperInterfaceDiag(triggerNode, decl, interfaceDecl)
+        let (owner, duplicate) = FindInstDuplicate(triggerNode, decl, instantiateMap, checkExtend)
+        EmitDupSuperInterfaceDiag(triggerNode, owner, duplicate)
+    }
+
+    private func FindInstDuplicate(trigger: Node, decl: InheritableDecl, subst: TypeSubst,
+        checkExtend: Bool): (InheritableDecl, Option<Decl>) {
+        var owner = decl
+        var mapping = subst
+        let seen = HashSet<Int64>()
+        while (seen.add(owner.objectId)) {
+            let duplicate = GetDupSuperInterface(trigger, owner, mapping, ArrayList<ClassLikeDecl>(),
+                checkExtend: checkExtend)
+            if (duplicate.isSome() || mapping.IsEmpty()) { return (owner, duplicate) }
+            let ty = owner.GetTy().flatMap({ t => t as ClassTy }) ?? break
+            let parent = ty.GetSuperClassTy() ?? break
+            if (!parent.HasGeneric()) { break }
+            let actual = typeManager.GetInstantiatedTy(parent, mapping)
+            if (!Ty.IsTyCorrect(actual)) { break }
+            owner = parent.decl ?? break
+            mapping = GenerateTypeMapping(owner, actual.typeArgs)
+        }
+        return (decl, None)
     }
 
     private func CheckInstDupSuperInterfacesMemoized(triggerNode: Node, target: Decl, typeArgs: ArrayList<Ty>,
-        checkExtend: Bool, memo: HashMap<InstDupMemoKey, (Bool, Option<Decl>)>): VisitAction {
+        checkExtend: Bool, memo: HashMap<InstDupMemoKey, (Bool, InheritableDecl, Option<Decl>)>): VisitAction {
         let key = InstDupMemoKey(target.objectId, checkExtend, typeArgs)
         let inheritable = (target as InheritableDecl).getOrThrow()
-        if (let Some((mappingEmpty, dupDecl)) <- memo.get(key)) {
+        if (let Some((mappingEmpty, owner, dupDecl)) <- memo.get(key)) {
             if (mappingEmpty) { return VisitAction.SKIP_CHILDREN }
-            EmitDupSuperInterfaceDiag(triggerNode, inheritable, dupDecl)
+            EmitDupSuperInterfaceDiag(triggerNode, owner, dupDecl)
             return VisitAction.WALK_CHILDREN
         }
         let typeMapping = GenerateTypeMapping(target, typeArgs)
         if (typeMapping.IsEmpty()) {
-            memo[key] = (true, None)
+            memo[key] = (true, inheritable, None)
             return VisitAction.SKIP_CHILDREN
         }
-        let dupDecl = GetDupSuperInterface(triggerNode, inheritable, typeMapping, ArrayList<ClassLikeDecl>(),
-            checkExtend: checkExtend)
-        memo[key] = (false, dupDecl)
-        EmitDupSuperInterfaceDiag(triggerNode, inheritable, dupDecl)
+        let (owner, dupDecl) = FindInstDuplicate(triggerNode, inheritable, typeMapping, checkExtend)
+        memo[key] = (false, owner, dupDecl)
+        EmitDupSuperInterfaceDiag(triggerNode, owner, dupDecl)
         return VisitAction.WALK_CHILDREN
     }
 
@@ -574,7 +606,7 @@ public class TypeCheckerImpl {
             return VisitAction.SKIP_CHILDREN
         }
         CheckInstDupSuperInterfaces(typeNode, (target as InheritableDecl).getOrThrow(), typeMapping,
-            checkExtend: false)
+            checkExtend: !typeNode.GetTy().getOrThrow().HasGeneric())
         return VisitAction.WALK_CHILDREN
     }
 
@@ -605,7 +637,7 @@ public class TypeCheckerImpl {
 
     // C++ src/Sema/TypeChecker.cpp:2694-2722 TypeCheckerImpl::CheckInstDupSuperInterfacesEntry.
     public func CheckInstDupSuperInterfacesEntry(node: Node): Unit {
-        let memo = HashMap<InstDupMemoKey, (Bool, Option<Decl>)>()
+        let memo = HashMap<InstDupMemoKey, (Bool, InheritableDecl, Option<Decl>)>()
         let visitor = { current: Node =>
             match (current.astKind) {
                 case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
@@ -618,7 +650,8 @@ public class TypeCheckerImpl {
                         return VisitAction.WALK_CHILDREN
                     }
                     return CheckInstDupSuperInterfacesMemoized(
-                        typeNode, typeTarget.getOrThrow(), typeNode.GetTy().getOrThrow().typeArgs, false, memo)
+                        typeNode, typeTarget.getOrThrow(), typeNode.GetTy().getOrThrow().typeArgs,
+                        !typeNode.GetTy().getOrThrow().HasGeneric(), memo)
                 case ASTKind.REF_EXPR | ASTKind.MEMBER_ACCESS =>
                     let expr = (current as Expr).getOrThrow()
                     if (!Ty.IsTyCorrect(expr.GetTy())) {
@@ -640,7 +673,10 @@ public class TypeCheckerImpl {
             }
         }
         if (let Some(pkg) <- (node as Package)) {
-            for (file in pkg.files) { Walker(file, visitPre: visitor).Walk() }
+            for (file in pkg.files) {
+                memo.clear() // Private extension visibility is file-specific.
+                Walker(file, visitPre: visitor).Walk()
+            }
         } else {
             Walker(node, localVisits: typeManager.IsBodyWorker(), visitPre: visitor).Walk()
         }

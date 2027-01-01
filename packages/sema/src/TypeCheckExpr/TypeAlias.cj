@@ -7,27 +7,22 @@ import cjcj::sema.*
 extend TypeChecker {
     private func SubstituteTypeForTypeAliasTypeMapping(tad: TypeAliasDecl, typeArgs: ArrayList<Ty>,
         typeMapping: TypeSubst): Unit {
-        if (let None <- tad.generic) {
-            return
-        }
-        let typeParameters = tad.generic.getOrThrow().typeParameters
+        let generic = tad.generic ?? return ()
+        let typeParameters = generic.typeParameters
         if (typeParameters.size != typeArgs.size) {
             return
         }
         let aliasParamMapping = TypeSubst()
         for (idx in 0..typeArgs.size) {
-            if (Ty.IsTyCorrect(typeParameters[idx].GetTy()) && Ty.IsTyCorrect(typeArgs[idx])) {
-                if (let Some(declGenParam) <- (typeParameters[idx].GetTy().getOrThrow() as GenericsTy)) {
-                    aliasParamMapping.Put(declGenParam, typeArgs[idx])
-                }
+            if (let Some(ty) <- typeParameters[idx].GetTy() && Ty.IsTyCorrect(ty) &&
+                Ty.IsTyCorrect(typeArgs[idx]) && let Some(declGenParam) <- (ty as GenericsTy)) {
+                aliasParamMapping.Put(declGenParam, typeArgs[idx])
             }
         }
-        var mapIdx: Int64 = 0
-        while (mapIdx < typeMapping.entries.size) {
+        for (mapIdx in 0..typeMapping.entries.size) {
             typeMapping.entries.SetValueAt(mapIdx, impl.typeManager.SubstituteTypeAliasInTy(
                 typeMapping.entries.ValueAt(mapIdx), needSubstituteGeneric: true,
                 typeMapping: aliasParamMapping))
-            mapIdx++
         }
     }
 
@@ -38,27 +33,25 @@ extend TypeChecker {
     private func GenerateTypeMappingForTypeAliasDeclVisit(tad: TypeAliasDecl,
         visited: HashSet<Decl>): TypeSubst {
         let typeMapping = TypeSubst()
-        if (let None <- tad.typeNode) {
-            return typeMapping
-        }
+        let typeNode = tad.typeNode ?? return typeMapping
         if (visited.contains(tad)) {
             return typeMapping
         }
         visited.add(tad)
-        let typeNode = tad.typeNode.getOrThrow()
-        if ((let None <- typeNode.GetTarget()) || !Ty.IsTyCorrect(typeNode.GetTy())) {
+        let target = typeNode.GetTarget() ?? return typeMapping
+        let ty = typeNode.GetTy() ?? return typeMapping
+        if (!Ty.IsTyCorrect(ty)) {
             return typeMapping
         }
-        let target = typeNode.GetTarget().getOrThrow()
-        if (target.astKind != ASTKind.TYPE_ALIAS_DECL) {
-            for (ty in typeNode.GetTy().getOrThrow().typeArgs) {
-                if (let Some(genericTy) <- (ty as GenericsTy)) {
-                    typeMapping.Put(genericTy, ty)
-                }
+        let targetTad = if (target.astKind == ASTKind.TYPE_ALIAS_DECL && let Some(alias) <- (target as TypeAliasDecl)) {
+            alias
+        } else {
+            // Parameters nested in arguments, as in `Box<Array<X>>`, must also survive the next alias substitution.
+            for (genericTy in GetAllGenericTys(ty)) {
+                typeMapping.Put(genericTy, genericTy)
             }
             return typeMapping
         }
-        let targetTad = (target as TypeAliasDecl).getOrThrow()
         let nestedMapping = GenerateTypeMappingForTypeAliasDeclVisit(targetTad, visited)
         let typeArgs = ArrayList<Ty>()
         if (let Some(typeArguments) <- GetSyntaxTypeArguments(typeNode)) {
@@ -71,27 +64,22 @@ extend TypeChecker {
     }
 
     private func GenerateTypeMappingForTypeAliasUse(tad: TypeAliasDecl, usage: NameReferenceExpr): TypeSubst {
-        let typeMapping = TypeSubst()
-        if (let None <- tad.typeNode) {
-            return typeMapping
-        }
+        let typeNode = tad.typeNode ?? return TypeSubst()
         let typeArgs = ArrayList<Ty>()
         if (let Some(typeArguments) <- GetSyntaxTypeArguments(usage)) {
             for (typeArg in typeArguments) {
                 typeArgs.add(typeArg.GetTy().getOrThrow())
             }
         }
-        let target = tad.typeNode.getOrThrow().GetTarget()
-        if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {
+        let target = typeNode.GetTarget() ?? return GenerateTypeMapping(tad, typeArgs)
+        if (target.astKind != ASTKind.TYPE_ALIAS_DECL) {
             return GenerateTypeMapping(tad, typeArgs)
         }
         let nestedMapping = GenerateTypeMappingForTypeAliasDecl(tad)
         SubstituteTypeForTypeAliasTypeMapping(tad, typeArgs, nestedMapping)
         let directMapping = GenerateTypeMapping(tad, typeArgs)
-        var mapIdx: Int64 = 0
-        while (mapIdx < directMapping.entries.size) {
+        for (mapIdx in 0..directMapping.entries.size) {
             nestedMapping.Put(directMapping.entries.KeyAt(mapIdx).value, directMapping.entries.ValueAt(mapIdx))
-            mapIdx++
         }
         return nestedMapping
     }
@@ -105,14 +93,9 @@ extend TypeChecker {
             return decl
         }
         visited.add(decl)
-        if (let Some(typeNode) <- decl.typeNode) {
-            if (let Some(realTarget) <- typeNode.GetTarget()) {
-                if (let Some(innerAlias) <- (realTarget as TypeAliasDecl)) {
-                    if (innerAlias.typeNode.isSome()) {
-                        return GetLastTypeAliasTargetVisit(innerAlias, visited)
-                    }
-                }
-            }
+        if (let Some(typeNode) <- decl.typeNode && let Some(realTarget) <- typeNode.GetTarget() &&
+            let Some(innerAlias) <- (realTarget as TypeAliasDecl) && innerAlias.typeNode.isSome()) {
+            return GetLastTypeAliasTargetVisit(innerAlias, visited)
         }
         return decl
     }
@@ -128,17 +111,17 @@ extend TypeChecker {
         }
         if (let Some(sourceArgs) <- GetSyntaxTypeArguments(sourceType)) {
             for (sourceTypeArgument in sourceArgs) {
-                let newTypeArg = (ASTCloner.Clone(sourceTypeArgument) as Type).getOrThrow()
-                newTypeArg.SetTy(if (let Some(newTy) <- newTypeArg.GetTy()) {
+                let newTypeArg = (ASTCloner.Clone(sourceTypeArgument) as Type) ??
+                    throw NoneValueException("Expected a cloned type argument")
+                let substituted = if (let Some(newTy) <- newTypeArg.GetTy()) {
                     impl.typeManager.SubstituteTypeAliasInTy(newTy, needSubstituteGeneric: true,
                         typeMapping: typeMapping)
                 } else {
                     TypeManager.GetInvalidTy()
-                })
-                if (let Some(intersectionTy) <- (newTypeArg.GetTy().getOrThrow() as IntersectionTy)) {
-                    if (intersectionTy.tys.isEmpty()) {
-                        continue
-                    }
+                }
+                newTypeArg.SetTy(substituted)
+                if (let Some(intersectionTy) <- (substituted as IntersectionTy) && intersectionTy.tys.isEmpty()) {
+                    continue
                 }
                 newTypeArg.EnableAttr(Attribute.COMPILER_ADD)
                 typeArguments.add(newTypeArg)
@@ -162,45 +145,40 @@ extend TypeChecker {
     }
 
 
-    private func HandleAlias(expr: Expr, targets: ArrayList<Decl>): Unit {
-        var idx: Int64 = 0
-        while (idx < targets.size) {
-            if (let Some(aliasDecl) <- (targets[idx] as TypeAliasDecl)) {
-                if (aliasDecl.typeNode.isSome()) {
-                    let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
-                    if (let Some(innerType) <- innerTypeAliasTarget.typeNode) {
-                        if (let Some(realTarget) <- innerType.GetTarget()) {
-                            targets[idx] = realTarget
-                            if (let Some(reference) <- (expr as NameReferenceExpr)) {
-                                let wasEmpty = !reference.HasNonEmptyTypeArguments()
-                                if (!wasEmpty || HasSyntaxTypeArguments(innerType)) {
-                                    let typeMapping = GenerateTypeMappingForTypeAliasUse(aliasDecl, reference)
-                                    SubstituteTypeArguments(innerTypeAliasTarget, reference.typeArguments, typeMapping)
-                                }
-                                let _ = UpdateInstTysWithTypeArgs(reference)
-                                if (wasEmpty && reference.HasNonEmptyTypeArguments()) {
-                                    reference.compilerAddedTyArgs = true
-                                }
-                            }
-                        }
-                    }
-                }
+    // Omitted alias arguments are inference placeholders; explicitly supplied outer type variables stay as written.
+    private func MarkOmittedAliasArguments(reference: NameReferenceExpr): Unit {
+        for (arg in reference.typeArguments) {
+            let ty = arg.GetTy() ?? continue
+            if (Ty.IsTyCorrect(ty)) {
+                arg.SetTy(impl.typeManager.SubstituteTypeAliasInTy(ty, needSubstituteGeneric: true))
             }
-            idx++
         }
     }
 
     internal func GetRealTarget(node: Expr, target: Option<Decl>): Option<Decl> {
-        if (let None <- target) {
-            return None
-        }
-        // HandleAlias only rewrites TypeAliasDecl entries; skip the per-call ArrayList for every other target.
-        if ((target.getOrThrow() as TypeAliasDecl).isNone()) {
+        let decl = target ?? return None
+        let alias = (decl as TypeAliasDecl) ?? return target
+        if (alias.typeNode.isNone()) { return target }
+        let innerAlias = GetLastTypeAliasTarget(alias)
+        let innerType = innerAlias.typeNode ?? return target
+        let realTarget = innerType.GetTarget() ?? return target
+        if (realTarget is GenericParamDecl && IsNumericAliasCallee(impl.typeManager, alias, node)) {
             return target
         }
-        let targets = ArrayList<Decl>()
-        targets.add(target.getOrThrow())
-        HandleAlias(node, targets)
-        return Some(targets[0])
+        if (let Some(reference) <- (node as NameReferenceExpr)) {
+            let wasEmpty = !reference.HasNonEmptyTypeArguments()
+            if (!wasEmpty || HasSyntaxTypeArguments(innerType)) {
+                let mapping = GenerateTypeMappingForTypeAliasUse(alias, reference)
+                SubstituteTypeArguments(innerAlias, reference.typeArguments, mapping)
+                if (wasEmpty && alias.generic.isSome() && !mapping.IsEmpty()) {
+                    MarkOmittedAliasArguments(reference)
+                }
+            }
+            let _ = UpdateInstTysWithTypeArgs(reference)
+            if (wasEmpty && reference.HasNonEmptyTypeArguments()) {
+                reference.compilerAddedTyArgs = true
+            }
+        }
+        return Some(realTarget)
     }
 }

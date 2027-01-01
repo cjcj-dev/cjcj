@@ -24,7 +24,6 @@ public func ChkSyncExpr(typeManager: TypeManager, se: SynchronizedExpr,
             if (let Some(chk) <- checker) {
                 isWellTyped = chk(lockTargetTy, mutexExpr) && isWellTyped
             } else if (let Some(mutexTy) <- mutexExpr.GetTy()) {
-                // C++ Check(ctx, lockDecl->GetTy(), mutex) => mutex <: Lock
                 if (!typeManager.IsSubtype(mutexTy, lockTargetTy)) {
                     isWellTyped = false
                 }
@@ -69,7 +68,6 @@ public func ChkSyncExpr(typeManager: TypeManager, se: SynchronizedExpr,
                         if (let Some(chkTry) <- tryChecker) {
                             isWellTyped = chkTry(expectedTy, tryExpr) && isWellTyped
                         } else if (let Some(tryTy) <- tryExpr.GetTy()) {
-                            // C++ ChkTryExpr(ctx, *tgtTy, *te) => try <: expected
                             if (!typeManager.IsSubtype(tryTy, expectedTy)) {
                                 isWellTyped = false
                             }

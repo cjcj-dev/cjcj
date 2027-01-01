@@ -530,7 +530,7 @@ class LocalModeAnalysis {
         }
         if ((let Some(target) <- left.GetTarget()) && (let Some(owner) <- owners.get(target)) &&
             !scopes.isEmpty() && !refEq(owner, scopes[scopes.size - 1])) {
-            // TypeCheckModal.cpp:1166-1174: a captured non-copy HALF variable only accepts NOT.
+            // A captured non-copy HALF variable only accepts NOT.
             Check(right, ASTMode.NOT)
         }
     }
@@ -638,7 +638,7 @@ class LocalModeAnalysis {
         let owner = owners.get(decl) ?? return;
         let body = scopes[scopes.size - 1]
         if (refEq(body, owner)) { return }
-        // LambdaExpr.cpp:633-694. FULL is never capturable; HALF requires a HALF
+        // FULL is never capturable; HALF requires a HALF
         // closure or `@local? func`. Only a synthesized lambda may infer that mode.
         if (decl.resolvedMode == ASTMode.FULL) {
             Check(ref, ASTMode.NOT)
