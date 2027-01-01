@@ -351,7 +351,6 @@ struct MutexLockLower {
 
   static constexpr char StubFuncName[] = "CJMutexLockStub";
   static constexpr char RTSlowPathName[] = "CJ_MCC_MutexLockSlowPath";
-  static constexpr char GetCJThreadIDName[] = "GetCJThreadIdForMutexOpt";
 
   void eraseCallerTLSRefresh(CallInst *Lock) {
     auto *Load = dyn_cast<LoadInst>(Lock->getNextNode());
@@ -383,8 +382,8 @@ struct MutexLockLower {
       return F;
     F->setLinkage(GlobalValue::InternalLinkage);
     F->addFnAttr(Attribute::AlwaysInline);
-    if (NativeAddress)
-      F->setGC("cangjie");
+    // Both stubs read the reserved TLS register, even before inlining.
+    F->setGC("cangjie");
 
     // Create function body.
     BasicBlock *BB0 = BasicBlock::Create(F->getContext(), "entry", F);
@@ -426,19 +425,8 @@ struct MutexLockLower {
     Value *OwnCountInc =
         IRB.CreateAdd(MutexOwnCount, ConstantInt::get(IRB.getInt64Ty(), 1));
     IRB.CreateStore(OwnCountInc, MutexOwnCountPtr);
-    FunctionType *FuncType = FunctionType::get(IRB.getInt64Ty(), false);
-    auto *GetCJThreadIdFunc = dyn_cast<Function>(
-        F->getParent()
-            ->getOrInsertFunction(GetCJThreadIDName, FuncType)
-            .getCallee());
-    GetCJThreadIdFunc->addFnAttr(
-        Attribute::get(F->getContext(), "gc-leaf-function"));
-    GetCJThreadIdFunc->addFnAttr(Attribute::get(F->getContext(), "cj-runtime"));
-    GetCJThreadIdFunc->setCallingConv(CallingConv::CangjieGC);
-    GetCJThreadIdFunc->setUnnamedAddr(GlobalValue::UnnamedAddr::Local);
-    auto *CallInst = IRB.CreateCall(GetCJThreadIdFunc);
-    CallInst->setCallingConv(CallingConv::CangjieGC);
-    auto *StoreInst = IRB.CreateStore(CallInst, MutexCjthreadIdPtr);
+    Value *ThreadId = IRB.CreateIntrinsic(Intrinsic::cj_get_thread_id, {});
+    auto *StoreInst = IRB.CreateStore(ThreadId, MutexCjthreadIdPtr);
     StoreInst->setAtomic(AtomicOrdering::Release);
     IRB.CreateRetVoid();
 
@@ -461,6 +449,12 @@ struct MutexLockLower {
   bool optCJMutexLock() {
     if (!F->hasCangjieGC() || CJTsanSupport)
       return false;
+    // The mutex fields and the TLS loads use the 64-bit runtime layout.
+    const Triple &TT = F->getParent()->getTargetTriple();
+    const DataLayout &DL = F->getDataLayout();
+    if ((TT.getArch() != Triple::x86_64 && !TT.isAArch64(64)) || TT.isX32() ||
+        DL.getPointerSize() != 8 || DL.getPointerSize(1) != 8)
+      return false;
 
     SetVector<CallBase *> CallBases;
     SmallVector<CallInst *> NativeLocks;
@@ -469,7 +463,10 @@ struct MutexLockLower {
       if (!CB || !CB->getCalledFunction())
         continue;
       StringRef Name = CB->getCalledFunction()->getName();
-      if (Name == "CJ_MCC_MutexLock")
+      if (Name == "CJ_MCC_MutexLock" && CB->getType()->isVoidTy() &&
+          CB->arg_size() == 1 && !CB->getFunctionType()->isVarArg() &&
+          CB->getCallingConv() == CallingConv::C &&
+          CB->getArgOperand(0)->getType() == PointerType::get(F->getContext(), 1))
         CallBases.insert(CB);
       // Match only the compiler's tied address operand, never arbitrary
       // UInt64 calls made by the freestanding runtime itself.
@@ -506,17 +503,15 @@ struct MutexLockLower {
         Type::getVoidTy(F->getContext()),
         {CallBases.front()->getArgOperand(0)->getType()}, false);
     Function *Stub = createMutexLockStub(FT, F->getParent());
-    for (auto *CB : CallBases) {
-      CallInst::Create(Stub, {CB->getArgOperand(0)}, "", CB->getIterator());
-      CB->eraseFromParent();
-    }
+    // Preserve invoke successors, operand bundles and call-site metadata.
+    for (auto *CB : CallBases)
+      CB->setCalledFunction(Stub);
     return true;
   }
 };
 
 constexpr char MutexLockLower::StubFuncName[];
 constexpr char MutexLockLower::RTSlowPathName[];
-constexpr char MutexLockLower::GetCJThreadIDName[];
 
 // Eliminate an unsigned bounds check implied by a dominating check.
 struct ICmpOptimization {

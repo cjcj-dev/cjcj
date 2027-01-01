@@ -162,7 +162,6 @@ void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, String
     }
 }
 
-static void stripPseudoCallsFromCGProfile(Module &m);
 
 Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInfoImpl &tli,
                            const LLVMSelfhostBackendConfig &cfg)
@@ -234,67 +233,12 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     if (cfg.verifyOut)
         pm.addPass(VerifierPass(/*FatalErrors=*/false));
     pm.run(m, mam);
-    stripPseudoCallsFromCGProfile(m);
     if (cfg.verifyOut) {
         auto result = mam.getResult<VerifierAnalysis>(m);
         if (result.IRBroken || result.DebugInfoBroken)
             return createStringError(inconvertibleErrorCode(), "invalid optimized LLVM module");
     }
     return Error::success();
-}
-
-static bool isCompilerExpandedPseudoCall(StringRef name)
-{
-    return name == "GetCJThreadIdForMutexOpt" ||
-           name == "CJ_MCC_StackCheck" ||
-           name == "CJ_Safepoint_Stub" ||
-           name == "CJ_MRT_PreInitializePackage";
-}
-
-// CGProfilePass runs after CJSimpleOpt under --pgo-instr-use and records edges
-// to pseudo-calls like GetCJThreadIdForMutexOpt that AsmPrinter expands inline
-// without emitting a real call. Keeping those edges in .llvm.call-graph-profile
-// registers an undefined COFF symbol that breaks Windows ld.lld linking.
-static void stripPseudoCallsFromCGProfile(Module &m)
-{
-    NamedMDNode *flags = m.getModuleFlagsMetadata();
-    if (!flags)
-        return;
-    for (unsigned i = 0; i < flags->getNumOperands(); ++i) {
-        MDNode *flag = flags->getOperand(i);
-        if (!flag || flag->getNumOperands() < 3)
-            continue;
-        auto *key = dyn_cast_or_null<MDString>(flag->getOperand(1));
-        if (!key || key->getString() != "CG Profile")
-            continue;
-        auto *entries = dyn_cast_or_null<MDTuple>(flag->getOperand(2));
-        if (!entries)
-            continue;
-        SmallVector<Metadata *, 16> kept;
-        bool changed = false;
-        for (const MDOperand &op : entries->operands()) {
-            auto *edge = dyn_cast_or_null<MDNode>(op.get());
-            bool drop = false;
-            if (edge && edge->getNumOperands() >= 2) {
-                for (unsigned k = 0; k < 2; ++k) {
-                    if (auto *vm = dyn_cast_or_null<ValueAsMetadata>(edge->getOperand(k))) {
-                        if (auto *fn = dyn_cast_or_null<Function>(vm->getValue())) {
-                            if (isCompilerExpandedPseudoCall(fn->getName())) {
-                                drop = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if (drop)
-                changed = true;
-            else
-                kept.push_back(op.get());
-        }
-        if (changed)
-            flag->replaceOperandWith(2, MDTuple::getDistinct(m.getContext(), kept));
-    }
 }
 
 static bool isOptimizedElfTarget(const Triple &tt, int32_t cgOptLevel)
@@ -519,8 +463,8 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
     std::string featureString = features.getString();
     SmallPtrSet<const Function *, 32> featuresAppliedTo;
     {
-        // External opt -passes= keeps the module DataLayout and CodeGenOptLevel::None
-        // (llvm/tools/opt/opt.cpp:384, 705-720) while forwarding explicit -mcpu and
+        // External opt -passes= keeps an explicit module DataLayout and uses
+        // CodeGenOptLevel::None while forwarding explicit -mcpu and
         // -mattr options (packages/driver/src/ToolOptions.cj). Forward any explicit CPU
         // and non-empty target features to optTM so optimizer cost models and vector
         // widths match instruction selection even when the CPU stays "generic".
@@ -533,6 +477,10 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
                 codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOptLevel::None));
             if (!optTM)
                 return backendError(outError, "could not create LLVM optimizer target machine");
+            // As in opt, infer a missing layout before folding target-dependent
+            // constants. Setting it only at emission is too late for ILP32.
+            if (m.getDataLayout().isDefault())
+                m.setDataLayout(optTM->createDataLayout());
         }
         if (!featureString.empty() && optFeatures == featureString) {
             for (const Function &f : m)
@@ -564,7 +512,6 @@ int compileModuleToObjectWithHost(LLVMModuleRef module, const LLVMSelfhostBacken
     // Match llc's CJ instruction selector on targets defaulting to GlobalISel.
     tm->setGlobalISel(false);
     m.setDataLayout(tm->createDataLayout());
-    stripPseudoCallsFromCGProfile(m);
     applyBackendAttributes(m, cpu, featureString, framePointer, featuresAppliedTo);
 
     // Publish only a complete object, including when overwriting an earlier build.

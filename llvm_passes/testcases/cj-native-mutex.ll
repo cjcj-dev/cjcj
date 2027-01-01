@@ -1,4 +1,18 @@
 ; RUN: opt -passes='function(cj-simple-opt)' -S < %s | FileCheck %s
+; RUN: opt -mtriple=wasm32-unknown-wasi -passes='function(cj-simple-opt)' -S < %s | FileCheck %s --check-prefix=WASM
+; RUN: opt -mtriple=x86_64-linux-gnux32 -passes='function(cj-simple-opt)' -S < %s | FileCheck %s --check-prefix=ILP32
+; RUN: opt -mtriple=arm64_32-apple-watchos -passes='function(cj-simple-opt)' -S < %s | FileCheck %s --check-prefix=ILP32
+
+; ILP32: call i64 @_CN7rt_sync17syncLiveMutexLockHm(i64 %addr)
+; ILP32: call void @CJ_MCC_MutexLock(ptr addrspace(1) %m)
+; ILP32-NOT: llvm.cj.get.thread.id
+
+; Only x86-64 and AArch64 select llvm.cj.get.thread.id, so other targets keep
+; calling the runtime.
+; WASM-NOT: llvm.cj.get.thread.id
+; WASM: call void @CJ_MCC_MutexLock(ptr addrspace(1) %m)
+; WASM-NOT: llvm.cj.get.thread.id
+
 target triple = "x86_64-unknown-linux-gnu"
 
 ; CHECK-NOT: _CN7rt_sync25syncLiveMutexLockSlowPathHm
@@ -39,7 +53,9 @@ define void @legacy(ptr addrspace(1) %m) gc "cangjie" {
 ; CHECK: br i1 %success, label %if.then, label %if.else
 ; CHECK-LABEL: if.then:
 ; CHECK-NOT: CJ_GGetTlsFunc
-; CHECK: ret void
+; CHECK: [[TID:%.*]] = call i64 @llvm.cj.get.thread.id()
+; CHECK-NEXT: store atomic i64 [[TID]], ptr addrspace(1) {{.*}} release
+; CHECK-NEXT: ret void
 ; CHECK-LABEL: if.else:
 ; CHECK-NOT: _CN7rt_sync25syncLiveMutexLockSlowPathHm
 ; CHECK: call void @CJ_MCC_MutexLockSlowPath(ptr addrspace(1) %0)
