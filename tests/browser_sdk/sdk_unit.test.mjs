@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as sdk from '../../sdk/browser-wasm/js/cjc-browser-sdk.mjs';
+import { wasmFixture } from './lib/glue_fixture.mjs';
 
 const ALL_ON = { sharedArrayBuffer: true, crossOriginIsolated: true };
 
@@ -108,10 +109,8 @@ test('normalizeSources / inferOutputType', () => {
   assert.throws(() => sdk.normalizeSources({ 'a.txt': 'x' }), { code: 'BAD_SOURCE' });
   assert.throws(() => sdk.normalizeSources([{ path: 'a.cj', content: 'x' }, { path: './a.cj', content: 'y' }]), { code: 'BAD_SOURCE' });
   assert.throws(() => sdk.normalizeSources(7), { code: 'BAD_SOURCE' });
-  assert.equal(sdk.inferOutputType(sdk.normalizeSources('main() { println(1) }')), 'exe');
-  assert.equal(sdk.inferOutputType(sdk.normalizeSources('package p\n@JSExport public func f(): Int32 { 1 }')), 'dylib');
-  // a `main(` inside a comment must not make a library an executable
-  assert.equal(sdk.inferOutputType(sdk.normalizeSources('// main() {}\n/* main() */\n@JSExport public func f(): Int32 { 1 }')), 'dylib');
+  assert.equal(sdk.inferOutputType(new WebAssembly.Module(wasmFixture('exe_hello'))), 'exe');
+  assert.equal(sdk.inferOutputType(new WebAssembly.Module(wasmFixture('dylib_math'))), 'dylib');
 });
 
 test('diagnostics: normalise + format', () => {

@@ -6,6 +6,8 @@ import cjcj::chir.*
 
 public struct WasmEmitOptions {
     public let exportMap: HashMap<String, String> // mangled/source name -> JS export name
+    public let exactExports: Bool
+    public let executable: Bool
     public let enableTailCall: Bool
     public let enableWideArithmetic: Bool
     public let enableFp16: Bool
@@ -15,6 +17,8 @@ public struct WasmEmitOptions {
 
     public init(
         exportMap!: HashMap<String, String> = HashMap<String, String>(),
+        exactExports!: Bool = false,
+        executable!: Bool = true,
         enableTailCall!: Bool = false,
         enableWideArithmetic!: Bool = false,
         enableFp16!: Bool = false,
@@ -23,6 +27,8 @@ public struct WasmEmitOptions {
         requireHostAlloc!: Bool = false
     ) {
         this.exportMap = exportMap
+        this.exactExports = exactExports
+        this.executable = executable
         this.enableTailCall = enableTailCall
         this.enableWideArithmetic = enableWideArithmetic
         this.enableFp16 = enableFp16
@@ -51,7 +57,12 @@ public func EmitChirPackageToWasm(pkg: ChirArenaPackage, options!: WasmEmitOptio
 }
 
 public func EmitChirWirePackageToWasm(pkg: ChirArenaWirePackage, options!: WasmEmitOptions = WasmEmitOptions()): WasmEmitResult {
-    return ChirWasmEmitter(pkg, options).Run()
+    // The import scan also reads operands, before any function body is emitted.
+    try {
+        return ChirWasmEmitter(pkg, options).Run()
+    } catch (e: IllegalArgumentException) {
+        return WasmEmitResult(false, [], [], [e.message])
+    }
 }
 
 // One instance owns the module and all indices shared by the lowering passes.
@@ -89,22 +100,21 @@ class ChirWasmEmitter {
 }
 
 extend ChirWasmEmitter {
-    func Run(): WasmEmitResult {
-        try {
-            return emitModule()
-        } catch (e: IllegalArgumentException) {
-            errors.add(e.message)
-            return WasmEmitResult(false, Array<UInt8>(), mod.exportNames(), errors.toArray())
-        }
+    func globalIndex(gid: GlobalId): UInt32 {
+        globalIndexMap.get(gid) ?? throw IllegalArgumentException("No Wasm index for CHIR global ${gid}")
     }
 
-    private func emitModule(): WasmEmitResult {
+    func Run(): WasmEmitResult {
         indexDefinitions()
         indexVirtualMethods()
 
         // Allocate globals (each CHIR global holds its address or scalar value)
         for (gid in pkg.globals) {
+            if (gid >= pkg.types.GlobalCount() || globalIndexMap.contains(gid)) {
+                throw IllegalArgumentException("Invalid or duplicate CHIR global ${gid}")
+            }
             let g = types.ReadGlobal(gid)
+            if (g.typeId >= types.TypeCount()) { throw IllegalArgumentException("Invalid type of CHIR global ${gid}") }
             let elemTy = stripRef(g.typeId)
             let wty = wasmValType(elemTy)
             let gIdx = mod.addGlobal(WasmGlobalEntry(wty, true))
@@ -116,12 +126,13 @@ extend ChirWasmEmitter {
         for (body in pkg.functions) {
             let fid = body.FunctionId()
             if (body.RootGroup() == ARENA_INVALID_ID) { continue }
-            if (let Some(fb) <- funcBuilderMap.get(fid)) {
-                emitFunctionBody(fid, body, fb)
-            }
+            let fb = funcBuilderMap.get(fid) ?? throw IllegalArgumentException("Missing Wasm body for CHIR function ${fid}")
+            emitFunctionBody(fid, body, fb)
         }
 
-        if (let Some(mid) <- chosenMain) { emitMainWrapper(mid) }
+        if (opts.executable) {
+            if (let Some(mid) <- chosenMain) { emitMainWrapper(mid) }
+        }
         emitExports()
 
         rt.finalizeHeapBase()
@@ -223,6 +234,7 @@ extend ChirWasmEmitter {
     }
 
     private func emitExports(): Unit {
+        let resolved = HashSet<String>()
         // Export user-requested @JSExport functions (by exact mangled name or source name)
         for (body in pkg.functions) {
             let fid = body.FunctionId()
@@ -232,11 +244,17 @@ extend ChirWasmEmitter {
             let sname = readStr(frow.sourceName)
             let wIdx = funcIndexMap[fid]
             if (let Some(exportAs) <- opts.exportMap.get(fname)) {
+                resolved.add(fname)
                 mod.addExport(exportAs, WASM_EXPORT_FUNC, wIdx)
-            } else if (!sname.isEmpty()) {
+            } else if (!opts.exactExports && !sname.isEmpty()) {
                 if (let Some(exportAs) <- opts.exportMap.get(sname)) {
                     mod.addExport(exportAs, WASM_EXPORT_FUNC, wIdx)
                 }
+            }
+        }
+        if (opts.exactExports) {
+            for ((name, alias) in opts.exportMap where !resolved.contains(name)) {
+                errors.add("Missing CHIR function '${name}' for JS export '${alias}'")
             }
         }
 

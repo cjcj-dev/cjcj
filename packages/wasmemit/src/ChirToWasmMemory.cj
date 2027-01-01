@@ -175,13 +175,8 @@ extend ChirWasmEmitter {
     func emitLoad(f: WasmFuncBuilder, body: ChirBodyReader, eid: ExprId, resTy: ChirTypeId,
         emitVal: (ValId) -> Unit): Unit {
         let ptrVal = body.Operand(eid, 0u32)
-        if (ArenaValueTag(ptrVal) == 3u8) { // ARENA_GLOBAL
-            let gid = body.ReadValue(ptrVal).meta
-            if (let Some(gIdx) <- globalIndexMap.get(gid)) {
-                f.globalGet(gIdx)
-            } else {
-                emitDefaultConst(f, wasmValType(resTy))
-            }
+        if (ArenaValueTag(ptrVal) == ARENA_GLOBAL) {
+            f.globalGet(globalIndex(body.ReadValue(ptrVal).meta))
         } else if (isAggregateValueType(resTy)) {
             // Deep-clone aggregate value to preserve value semantics for nested aggregates
             emitVal(ptrVal)
@@ -196,13 +191,11 @@ extend ChirWasmEmitter {
         let valId = body.Operand(eid, 0u32)
         let dstId = body.Operand(eid, 1u32)
         let valTy = body.ReadValue(valId).typeId
-        if (ArenaValueTag(dstId) == 3u8) { // ARENA_GLOBAL
-            let gid = body.ReadValue(dstId).meta
-            if (let Some(gIdx) <- globalIndexMap.get(gid)) {
-                emitVal(valId)
-                if (isAggregateValueType(valTy)) { f.call(getOrEmitCloneFunc(valTy)) }
-                f.globalSet(gIdx)
-            }
+        if (ArenaValueTag(dstId) == ARENA_GLOBAL) {
+            let gIdx = globalIndex(body.ReadValue(dstId).meta)
+            emitVal(valId)
+            if (isAggregateValueType(valTy)) { f.call(getOrEmitCloneFunc(valTy)) }
+            f.globalSet(gIdx)
         } else if (isAggregateValueType(valTy)) {
             let sz = byteSizeOf(valTy)
             let lCloned = f.addLocal(WASM_I32)

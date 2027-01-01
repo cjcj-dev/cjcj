@@ -8,18 +8,16 @@ import std.collection.*
 import std.convert.*
 import std.time.MonoTime
 import cjcj::basic.{
-    DiagCategory, DiagSeverity, DiagnosticEngine as LexerDiagnostics, OptRemarks, SourceManager,
-    TimeTrace, VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
+    OptRemarks, TimeTrace, VfsList, VfsNormalize, VfsReadFile, VfsRemovePath, VfsSetCwd, VfsWriteFile
 }
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
 import cjcj::codegen.{
     ClearPackageModules, GenPackageModules as CodegenGenPackageModules, SavePackageModule
 }
 import cjcj::frontend.{
-    CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, GenWithLocalLoweringDiagnostics
+    CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, GenWithLocalLoweringDiagnostics, RunCompileStages
 }
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::lex.{Lexer, TokenKind, TokenKindIndex, TokenView}
 import cjcj::option.{GlobalOptions, MaybeUInt64}
 import cjcj::sema.OverrideFunctionResolver
 import cjcj::sema.NativeFFI.WasmJS.{WasmJsAdapterGenerator, WasmJsExportRecord, wasmJsHeader}
@@ -28,6 +26,7 @@ import cjcj::wasmemit.{EmitChirPackageToWasm, WasmEmitOptions}
 private var lastWasmArtifact: Array<UInt8> = Array<UInt8>()
 private var lastMjsArtifact: String = ""
 private var lastLlArtifact: Array<UInt8> = Array<UInt8>()
+private var floatLiteralError: Option<String> = None
 
 // Pure-Cangjie replacements for the 3 tiny C shim helpers used by basic/utils/chir
 @When[os == "JS"]
@@ -45,9 +44,23 @@ public func CJCJ_ReleaseFreeHeap(_: UIntNative): UIntNative {
 @When[os == "JS"]
 @C
 public func CJSelfhostStrtoldToFloat32(value: CString): Float64 {
-    if (value.isNull()) { return 0.0 }
-    let s = value.toString()
-    return Float64(Float32.tryParse(s) ?? 0.0f32)
+    parseBrowserFloat32(if (value.isNull()) { "" } else { value.toString() })
+}
+
+func parseBrowserFloat32(literal: String): Float64 {
+    let number = if (literal.endsWith("f32")) { literal[..literal.size - 3] } else { literal }
+    if (let Some(value) <- Float32.tryParse(number)) {
+        if (!value.isNaN() && !value.isInf()) { return Float64(value) }
+    }
+    // The C callback cannot propagate an exception. Fail this compilation at the stage boundary.
+    if (floatLiteralError.isNone()) { floatLiteralError = "Invalid Float32 literal '${literal}'" }
+    return Float64.NaN
+}
+
+func takeFloatLiteralError(): Option<String> {
+    let error = floatLiteralError
+    floatLiteralError = None
+    return error
 }
 
 // ---- Public ABI v1 (@JSExport on wasm32-js) --------------------------------
@@ -129,7 +142,7 @@ internal class CompileRequest {
     var parseError: Option<String> = None
     let files = ArrayList<(String, String)>()
     var entry: String = ""
-    var outputType: String = "exe"
+    var outputType: String = ""
     var optLevel: String = "O0"
     var packageName: String = ""
     var backend: String = "fast"
@@ -160,7 +173,7 @@ private func optLevelArg(level: String): Option<String> {
     }
 }
 
-func collectBrowserSources(files: ArrayList<(String, String)>, jsExports: HashMap<String, String>): ArrayList<String> {
+func collectBrowserSources(files: ArrayList<(String, String)>): ArrayList<String> {
     if (!files.isEmpty()) {
         for (p in VfsList("/work")) {
             if (p.endsWith(".cj") || p.endsWith(".ll")) {
@@ -174,17 +187,12 @@ func collectBrowserSources(files: ArrayList<(String, String)>, jsExports: HashMa
         VfsWriteFile(absPath, content.toArray())
         if (absPath.endsWith(".cj")) {
             srcPaths.add(absPath)
-            scanJsExports(content, jsExports)
         }
     }
     if (srcPaths.isEmpty()) {
         // Fallback: use existing .cj files under /work/
         for (p in VfsList("/work")) {
-            if (!p.endsWith(".cj")) { continue }
-            if (let Some(content) <- VfsReadFile(p)) {
-                srcPaths.add(p)
-                scanJsExports(String.fromUtf8(content), jsExports)
-            }
+            if (p.endsWith(".cj")) { srcPaths.add(p) }
         }
     }
     return srcPaths
@@ -195,6 +203,7 @@ private func browserCompileImpl(requestJson: String): String {
     lastWasmArtifact = Array<UInt8>()
     lastMjsArtifact = ""
     lastLlArtifact = Array<UInt8>()
+    floatLiteralError = None
 
     let req = parseCompileRequest(requestJson)
     if (let Some(error) <- req.parseError) {
@@ -202,8 +211,7 @@ private func browserCompileImpl(requestJson: String): String {
     }
     VfsSetCwd("/work")
 
-    let jsExports = HashMap<String, String>()
-    let srcPaths = collectBrowserSources(req.files, jsExports)
+    let srcPaths = collectBrowserSources(req.files)
     if (srcPaths.isEmpty()) {
         return makeErrorJson("E_NO_INPUT", "No .cj source files provided", 0)
     }
@@ -220,18 +228,15 @@ private func browserCompileImpl(requestJson: String): String {
     if (req.flagTailCall) { argv.add("--wasm-tail-call") }
     if (req.flagRelaxedSimd) { argv.add("--wasm-relaxed-simd") }
     argv.add(frontendOptLevelArg(req))
-    let outModeArg = req.outputType
-    argv.add("--output-type=" + outModeArg)
+    if (!req.outputType.isEmpty()) { argv.add("--output-type=" + req.outputType) }
     argv.add("-j1")
     argv.add("--import-path=/sdk/modules/wasm32_js_cjnative")
     argv.add("-o")
     argv.add("/work/out.wasm")
     for (p in srcPaths) { argv.add(p) }
 
-    let invocation = CompilerInvocation()
-    invocation.frontendOptions.cangjieHome = "/sdk"
-    invocation.frontendOptions.executablePath = "/sdk/bin/cjc"
-    let _ = invocation.ParseArgs(argv)
+    let invocation = parseBrowserArgs(argv) ?? return makeErrorJson("E_ARGS", "Invalid compiler arguments",
+        (MonoTime.now() - started).toMilliseconds())
     let options = invocation.globalOptions
     options.cangjieHome = "/sdk"
     options.executablePath = "/sdk/bin/cjc"
@@ -244,66 +249,52 @@ private func browserCompileImpl(requestJson: String): String {
     }
 
     let diag = DiagnosticEngine()
-    diag.AsBasicDiagnosticEngine().SetIsEmitter(false)
+    let sink = BrowserDiagnostics(diag)
     let instance = CompilerInstance(invocation, diag)
     instance.buildTrie = false
 
     try {
-    let chirOk = try {
-        instance.Compile(stage: CompileStage.CHIR)
+        let stages = BrowserStages(instance, sink, req)
+        let ok = RunCompileStages(instance, stages, CompileStage.CHIR)
+        if (!sink.check(ok)) { return sink.failure(started) }
+        return emitBrowserArtifacts(instance, req, sink, started)
     } catch (e: Exception) {
-        let elapsed = (MonoTime.now() - started).toMilliseconds()
-        return makeErrorJson("E_FRONTEND_CRASH", "Frontend exception: " + e.message, elapsed)
+        sink.fail("E_FRONTEND_CRASH", "Frontend exception: " + e.message)
+        return sink.failure(started)
+    } finally {
+        instance.DestroyASTResources()
+        OverrideFunctionResolver.ClearCache()
+        OptRemarks.Reset()
+        TimeTrace.Reset()
+        diag.close()
     }
+}
 
-    let diags = ArrayList<(String, String, Int64, Int64, String, String)>()
+func parseBrowserArgs(argv: ArrayList<String>): Option<CompilerInvocation> {
+    let invocation = CompilerInvocation()
+    invocation.frontendOptions.cangjieHome = "/sdk"
+    invocation.frontendOptions.executablePath = "/sdk/bin/cjc"
+    if (!invocation.ParseArgs(argv)) { return None }
+    return invocation
+}
+
+func emitBrowserArtifacts(instance: CompilerInstance, req: CompileRequest, sink: BrowserDiagnostics,
+    started: MonoTime): String {
+    let options = instance.invocation.globalOptions
+    let diag = instance.diag
     let basicDiag = diag.AsBasicDiagnosticEngine()
-    let sm = instance.GetSourceManager()
-    var hasErrors = false
-    let categories = [
-        DiagCategory.LEX, DiagCategory.PARSE, DiagCategory.CONDITIONAL_COMPILATION,
-        DiagCategory.IMPORT_PACKAGE, DiagCategory.MODULE, DiagCategory.SEMA,
-        DiagCategory.CHIR, DiagCategory.OTHER
-    ]
-    for (cat in categories) {
-        for (d in basicDiag.GetCategoryDiagnostic(cat)) {
-            let sev = match (d.diagSeverity) {
-                case DiagSeverity.DS_ERROR =>
-                    hasErrors = true
-                    "error"
-                case DiagSeverity.DS_WARNING => "warning"
-                case _ => "note"
-            }
-            let filePath: String = if (d.start.fileID > 0u64) { sm.GetSource(d.start.fileID).path } else { "" }
-            let line = Int64(d.start.line)
-            let col = Int64(d.start.column)
-            diags.add((sev, filePath, line, col, "CJC", d.errorMessage))
-        }
-    }
-    if (diags.isEmpty() && (!chirOk || basicDiag.GetErrorCount() > 0u64)) {
-        hasErrors = true
-        diags.add(("error", "", 0, 0, "CJC", "Compilation failed"))
-    }
-
-    if (!chirOk || hasErrors) {
-        let elapsed = (MonoTime.now() - started).toMilliseconds()
-        return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
-    }
-
     let arenas = instance.GetAllArenaPackages()
-    if (arenas.isEmpty()) {
-        let elapsed = (MonoTime.now() - started).toMilliseconds()
-        diags.add(("error", "", 0, 0, "E_NO_CHIR", "Frontend produced no CHIR package"))
-        return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
-    }
-
+    if (!sink.singleModule("CHIR", arenas.size)) { return sink.failure(started) }
+    let arena = arenas[0]
+    let record = buildWasmJsExportRecord(options, req.outputType)
     if (req.backend == "llvm") {
-        let arena = arenas[0]
         options.UpdateCachedDirName(arena.name)
         let heap = ArenaNoHeapAllocChecker(basicDiag)
         let barrier = ArenaNoWriteBarrierRecChecker(basicDiag)
         heap.RunOnPackage(arena)
+        if (!sink.check()) { return sink.failure(started) }
         barrier.RunOnPackage(arena)
+        if (!sink.check()) { return sink.failure(started) }
         let localLoweringChecker = LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
         let generated = try {
             GenWithLocalLoweringDiagnostics(diag, localLoweringChecker, { =>
@@ -311,165 +302,83 @@ private func browserCompileImpl(requestJson: String): String {
                     cachedMangleMap: CachedMangleMap(), localLoweringChecker: localLoweringChecker)
             })
         } catch (e: Exception) {
-            let elapsed = (MonoTime.now() - started).toMilliseconds()
-            diags.add(("error", "", 0, 0, "E_CODEGEN_CRASH", "CodeGen exception: " + e.message))
-            return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+            sink.fail("E_CODEGEN_CRASH", "CodeGen exception: " + e.message)
+            return sink.failure(started)
         }
         let modules = match (generated) {
             case Some(m) => m
             case None =>
-                let elapsed = (MonoTime.now() - started).toMilliseconds()
-                diags.add(("error", "", 0, 0, "E_CODEGEN", "CodeGen produced no LLVM modules"))
-                return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
+                if (sink.check()) { sink.fail("E_CODEGEN", "CodeGen produced no LLVM modules") }
+                return sink.failure(started)
         }
-        let irBytesList = ArrayList<Array<UInt8>>()
-        var totalLlBytes: Int64 = 0
-        try {
-            for (idx in 0..modules.size) {
-                let llPath = "/work/module_${idx}.ll"
-                let saved = SavePackageModule(modules[idx], llPath)
-                if (!saved) {
-                    diags.add(("error", "", 0, 0, "E_LL_WRITE", "Failed to write textual IR: " + llPath))
-                    let elapsed = (MonoTime.now() - started).toMilliseconds()
-                    return buildResultJson(false, diags, 0, Array<String>(), elapsed, None)
-                }
-                let rawBytes = VfsReadFile(llPath) ?? Array<UInt8>()
-                let _ = VfsRemovePath(llPath)
-                totalLlBytes += rawBytes.size
-                irBytesList.add(rawBytes)
+        let llPath = "/work/module_0.ll"
+        let ir = try {
+            if (!sink.check() || !sink.singleModule("LLVM IR", modules.size)) { return sink.failure(started) }
+            if (!SavePackageModule(modules[0], llPath)) {
+                sink.fail("E_LL_WRITE", "Failed to write textual IR: " + llPath)
+                return sink.failure(started)
             }
+            VfsReadFile(llPath) ?? Array<UInt8>()
         } finally {
+            let _ = VfsRemovePath(llPath)
             ClearPackageModules(modules)
         }
-        if (!irBytesList.isEmpty()) {
-            lastLlArtifact = irBytesList[0]
-        }
-        let record = buildWasmJsExportRecord(options, outModeArg)
+        if (ir.isEmpty()) { sink.fail("E_LL_READ", "Missing or empty textual IR: " + llPath) }
+        if (!sink.check()) { return sink.failure(started) }
         let exportedNames = collectWasmJsExportNames(record)
-        let ldArgs = buildWasmJsLdArgs(options, record, outModeArg)
-        lastMjsArtifact = WasmJsAdapterGenerator.Generate(record, "out")
+        let ldArgs = buildWasmJsLdArgs(options, record, req.outputType)
+        let glue = WasmJsAdapterGenerator.Generate(record, "out")
+        if (!sink.check()) { return sink.failure(started) }
+        lastLlArtifact = ir
+        lastMjsArtifact = glue
         let elapsed = (MonoTime.now() - started).toMilliseconds()
-        return buildLlResultJson(true, diags, irBytesList.size, totalLlBytes, exportedNames, ldArgs, elapsed,
-            Some(lastMjsArtifact))
+        return buildLlResultJson(req.outputType, sink.messages, ir.size, exportedNames, ldArgs, elapsed, Some(glue))
     }
 
+    let jsExports = resolvedJsExports(options, record, sink)
+    if (!sink.check()) { return sink.failure(started) }
     let emitOpts = WasmEmitOptions(
         exportMap: jsExports,
+        exactExports: true,
+        executable: req.outputType == "exe",
         enableTailCall: req.flagTailCall,
         enableWideArithmetic: req.flagWideArithmetic,
         enableFp16: req.flagFp16,
         enableRelaxedSimd: req.flagRelaxedSimd
     )
-    let emitRes = EmitChirPackageToWasm(arenas[0], options: emitOpts)
+    let emitRes = EmitChirPackageToWasm(arena, options: emitOpts)
     for (msg in emitRes.diagnostics) {
-        diags.add(("error", "", 0, 0, "E_WASMEMIT", msg))
+        sink.fail("E_WASMEMIT", msg)
     }
-
+    if (!sink.check(emitRes.ok)) { return sink.failure(started) }
     let elapsed = (MonoTime.now() - started).toMilliseconds()
-    if (!emitRes.ok) {
-        return buildResultJson(false, diags, 0, emitRes.exportedNames, elapsed, None)
-    }
-
     lastWasmArtifact = emitRes.wasmBytes
     lastMjsArtifact = generateStandaloneGlue(emitRes.exportedNames)
-    return buildResultJson(true, diags, emitRes.wasmBytes.size, emitRes.exportedNames, elapsed, Some(lastMjsArtifact))
-    } finally {
-        instance.DestroyASTResources()
-        OverrideFunctionResolver.ClearCache()
-        OptRemarks.Reset()
-        TimeTrace.Reset()
-    }
+    return buildResultJson(true, sink.messages, emitRes.wasmBytes.size, emitRes.exportedNames, elapsed,
+        Some(lastMjsArtifact), outputType: req.outputType)
 }
 
-private func nextExportToken(lexer: Lexer): TokenView {
-    var token = lexer.NextView()
-    while (token.kind == TokenKind.COMMENT || token.kind == TokenKind.NL) {
-        token = lexer.NextView()
-    }
-    return token
-}
-
-// Use the parser's modifier range so an annotation cannot cross another declaration.
-private func isExportModifier(kind: TokenKind): Bool {
-    let index = TokenKindIndex(kind)
-    return (index >= TokenKindIndex(TokenKind.STATIC) && index <= TokenKindIndex(TokenKind.OPERATOR)) ||
-        kind == TokenKind.CONST || kind == TokenKind.COMMON || kind == TokenKind.SPECIFIC
-}
-
-// Consume a balanced annotation argument list. Only the outer JSExport arguments affect the export.
-private func scanAnnotationOptions(lexer: Lexer, isExport: Bool): (String, Bool) {
-    var depth = 1
-    var alias = ""
-    var ignored = false
-    var key = ""
-    var afterColon = false
-    while (depth > 0) {
-        let token = nextExportToken(lexer)
-        if (token.kind == TokenKind.END) { break }
-        if (token.kind == TokenKind.LSQUARE) { depth++ }
-        if (token.kind == TokenKind.RSQUARE) { depth-- }
-        if (!isExport || depth != 1) { continue }
-        match (token.kind) {
-            case TokenKind.IDENTIFIER =>
-                key = token.Value()
-                if (key == "ignore" || key == "Invisible") { ignored = true }
-            case TokenKind.STRING_LITERAL where afterColon && key == "name" => alias = token.Value()
-            case TokenKind.BOOL_LITERAL where afterColon && key == "ignore" => ignored = token.Value() == "true"
-            case TokenKind.COMMA => key = ""
-            case _ => ()
-        }
-        afterColon = token.kind == TokenKind.COLON
-    }
-    return (alias, ignored)
-}
-
-func scanJsExports(source: String, out: HashMap<String, String>): Unit {
-    try (diag = LexerDiagnostics()) {
-        let lexer = Lexer(source, diag, SourceManager())
-        var token = nextExportToken(lexer)
-        var sawAttr = false
-        var alias = ""
-        var ignored = false
-        while (token.kind != TokenKind.END) {
-            if (token.kind == TokenKind.AT || token.kind == TokenKind.AT_EXCL) {
-                token = nextExportToken(lexer)
-                if (token.kind != TokenKind.IDENTIFIER) {
-                    sawAttr = false
-                    continue
-                }
-                let isExport = token.Value() == "JSExport"
-                token = nextExportToken(lexer)
-                let options = if (token.kind == TokenKind.LSQUARE) {
-                    let args = scanAnnotationOptions(lexer, isExport)
-                    token = nextExportToken(lexer)
-                    args
-                } else {
-                    ("", false)
-                }
-                if (isExport) {
-                    sawAttr = true
-                    (alias, ignored) = options
-                }
-                continue
-            }
-            if (sawAttr && token.kind == TokenKind.FUNC) {
-                token = nextExportToken(lexer)
-                if (!ignored && token.kind == TokenKind.IDENTIFIER) {
-                    let raw = token.Value()
-                    let name = if (raw.size >= 2 && raw.startsWith("`") && raw.endsWith("`")) {
-                        raw[1..raw.size - 1]
-                    } else {
-                        raw
-                    }
-                    out[name] = if (alias.isEmpty()) { name } else { alias }
-                }
-                sawAttr = false
-                continue
-            }
-            if (!isExportModifier(token.kind)) { sawAttr = false }
-            token = nextExportToken(lexer)
+func resolvedJsExports(options: GlobalOptions, record: WasmJsExportRecord,
+    sink: BrowserDiagnostics): HashMap<String, String> {
+    let targets = HashMap<String, String>()
+    if (let Some(interop) <- options.wasmJsInterop) {
+        for (binding in interop.bindings where binding.kind == "func") {
+            targets[binding.symbol] = binding.targetName.removePrefix("@")
         }
     }
+    let exports = HashMap<String, String>()
+    let names = HashSet<String>()
+    for (op in record.operations where op.op == "func") {
+        let target = targets.get(op.symbol) ?? ""
+        if (target.isEmpty()) {
+            sink.fail("E_JS_EXPORT", "Missing compiler binding for JS export '${op.name}'")
+        } else if (!names.add(op.name) || exports.contains(target)) {
+            sink.fail("E_JS_EXPORT", "Ambiguous JS export '${op.name}'; use the LLVM Wasm backend for overloads")
+        } else {
+            exports[target] = op.name
+        }
+    }
+    return exports
 }
 
 func generateStandaloneGlue(exports: Array<String>): String {
@@ -481,6 +390,7 @@ export async function load(input, options = {}) {
   const onStdout = options.stdout ?? (s => globalThis.console?.log?.(s));
   const onStderr = options.stderr ?? (s => globalThis.console?.error?.(s));
   const imports = {
+    ...(options.imports ?? {}),
     cj: {
       print(ptr, len, fd) {
         const text = decoder.decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
@@ -490,14 +400,14 @@ export async function load(input, options = {}) {
         const msg = decoder.decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
         throw new Error('Cangjie panic: ' + msg);
       },
+      ...options.imports?.cj,
     },
-    ...(options.imports ?? {}),
   };
   let mod;
   if (input instanceof WebAssembly.Module) mod = input;
   else if (typeof Response !== 'undefined' && input instanceof Response) mod = await WebAssembly.compileStreaming(input);
   else mod = await WebAssembly.compile(input);
-  const inst = await WebAssembly.instantiate(mod, imports);
+  const inst = await (options.instantiate ?? WebAssembly.instantiate)(mod, imports);
   memory = inst.exports.memory;
   return { instance: inst, dispose() {}, ...inst.exports };
 }
@@ -604,16 +514,18 @@ private func makeErrorJson(code: String, message: String, elapsedMs: Int64): Str
     return buildResultJson(false, diags, 0, Array<String>(), elapsedMs, None)
 }
 
-private func buildResultJson(
+func buildResultJson(
     ok: Bool,
-    diags: ArrayList<(String, String, Int64, Int64, String, String)>,
+    diags: ArrayList<BrowserDiagnostic>,
     wasmSize: Int64,
     exports: Array<String>,
     elapsedMs: Int64,
-    jsGlue: Option<String>
+    jsGlue: Option<String>,
+    outputType!: String = ""
 ): String {
     let sb = StringBuilder("{\"ok\":")
     sb.append(if (ok) { "true" } else { "false" })
+    if (ok) { sb.append(",\"outputType\":\"${outputType}\"") }
     sb.append(",\"diagnostics\":[")
     var first = true
     for ((sev, file, line, col, code, msg) in diags) {
@@ -643,17 +555,15 @@ private func buildResultJson(
 }
 
 private func buildLlResultJson(
-    ok: Bool,
-    diags: ArrayList<(String, String, Int64, Int64, String, String)>,
-    irFileCount: Int64,
+    outputType: String,
+    diags: ArrayList<BrowserDiagnostic>,
     llBytes: Int64,
     exports: Array<String>,
     ldArgs: Array<String>,
     elapsedMs: Int64,
     jsGlue: Option<String>
 ): String {
-    let sb = StringBuilder("{\"ok\":")
-    sb.append(if (ok) { "true" } else { "false" })
+    let sb = StringBuilder("{\"ok\":true,\"outputType\":\"${outputType}\"")
     sb.append(",\"artifactKind\":\"ll\",\"diagnostics\":[")
     var first = true
     for ((sev, file, line, col, code, msg) in diags) {
@@ -670,7 +580,7 @@ private func buildLlResultJson(
         first = false
         sb.append("\"${jsonEscape(a)}\"")
     }
-    sb.append("],\"stats\":{\"llBytes\":${llBytes},\"irFileCount\":${irFileCount},\"compileMs\":${elapsedMs},\"exports\":[")
+    sb.append("],\"stats\":{\"llBytes\":${llBytes},\"irFileCount\":1,\"compileMs\":${elapsedMs},\"exports\":[")
     first = true
     for (e in exports) {
         if (!first) { sb.append(",") }
@@ -897,7 +807,8 @@ private func parseRequestFlags(c: JsonCursor, req: CompileRequest): Unit {
 
 // The SDK repeats its options as cjc arguments. Accept only those, since no other argument has any effect here.
 private func checkRequestArgs(c: JsonCursor, req: CompileRequest, args: ArrayList<String>): Unit {
-    let implied = HashSet<String>(["--target=wasm32-js", "--experimental", "--output-type=" + req.outputType])
+    let implied = HashSet<String>(["--target=wasm32-js", "--experimental"])
+    if (!req.outputType.isEmpty()) { implied.add("--output-type=" + req.outputType) }
     if (req.flagJspi) { implied.add("--wasm-jspi") }
     if (req.flagStackSwitching) { implied.add("--wasm-stack-switching") }
     if (req.flagWideArithmetic) { implied.add("--wasm-wide-arithmetic") }
@@ -952,10 +863,10 @@ internal func parseCompileRequest(json: String): CompileRequest {
         } else if (key == "entry") {
             req.entry = c.readOption(req.entry)
         } else if (key == "outputType") {
-            req.outputType = c.readOption(req.outputType)
+            req.outputType = c.readOption("")
             if (req.outputType == "staticlib") {
                 c.fail("this compiler cannot create a staticlib archive")
-            } else if (req.outputType != "exe" && req.outputType != "dylib") {
+            } else if (ch == b'"' && req.outputType != "exe" && req.outputType != "dylib") {
                 c.fail("unknown outputType '${req.outputType}'")
             }
         } else if (key == "optLevel") {

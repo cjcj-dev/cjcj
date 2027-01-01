@@ -1,8 +1,12 @@
 package cjcj::browser
 
+import cjcj::basic.{DiagCategory, DEFAULT_POSITION}
+import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, RunCompileStages}
+import cjcj::option.{MaybeUInt64, ParseTargetTriple}
 import cjcj::wasmemit.{WasmModuleBuilder, WASM_I32, WASM_EXPORT_FUNC, WASM_EXPORT_MEMORY}
 import std.collection.*
-import std.env.getTempDirectory
+import std.env.{getTempDirectory, getVariable}
+import std.time.MonoTime
 import std.fs.{Directory, File, remove}
 import std.process.executeWithOutput
 import std.unittest.*
@@ -11,56 +15,112 @@ import std.unittest.testmacro.*
 @Test
 class BrowserCompilerTest {
     @TestCase
-    func ScanJsExportsIgnoresCommentsAndStrings(): Unit {
-        let source = "// @JSExport public func lineComment()\n" +
-            "/* @JSExport public func blockComment() */\n" +
-            "let text = \"@JSExport public func stringLiteral()\"\n" +
-            "@JSExport[\n  \"func inside annotation\"\n]\n" +
-            "public\nfunc visible(value: Int32): Int32 { value }\n"
-        let exports = HashMap<String, String>()
-        scanJsExports(source, exports)
-        @Expect(exports.size, 1)
-        @Expect(exports.get("visible") ?? "", "visible")
-        @Expect(exports.get("lineComment").isNone(), true)
-        @Expect(exports.get("blockComment").isNone(), true)
-        @Expect(exports.get("stringLiteral").isNone(), true)
-    }
-
-    private func expectOnlyVisible(prefix: String): Unit {
-        let exports = HashMap<String, String>()
-        scanJsExports(prefix + "\n@JSExport public /* comment */ func visible() {}", exports)
-        @Expect(exports.size, 1)
-        @Expect(exports.get("visible") ?? "", "visible")
-    }
-
-    @TestCase
-    func ScanJsExportOptionsApplyOnlyToTheAnnotatedFunction(): Unit {
-        let source = """
-            @JSExport[name: "read", ignore: false] @Other[name: "wrong"] public func readValue() {}
-            @JSExport[ignore: true] public func hidden() {}
-            @JSExport[ignore] public func hiddenToo() {}
-            @JSExport[name: "stale"] class Barrier {}
-            @JSExport @Other[ignore: true] public func visible() {}
-            """
-        let exports = HashMap<String, String>()
-        scanJsExports(source, exports)
-        @Expect(exports.size, 2)
-        @Expect(exports.get("readValue") ?? "", "read")
-        @Expect(exports.get("visible") ?? "", "visible")
-    }
-
-    @TestCase
-    func VfsOnlyLibraryContributesExports(): Unit {
-        let path = "/work/lib.cj"
-        vfsWrite(path, #"@JSExport[name: "read"] public func readValue() {}"#.toArray())
-        try {
-            let exports = HashMap<String, String>()
-            let paths = collectBrowserSources(ArrayList<(String, String)>(), exports)
-            @Expect(paths.contains(path))
-            @Expect(exports.get("readValue") ?? "", "read")
-        } finally {
-            vfsRemove(path)
+    func floatLiteralsPreserveSinglePrecisionBits(): Unit {
+        for ((text, bits) in [("0.0", 0u32), ("-0.0", 0x80000000u32), ("1.401298464324817e-45", 1u32),
+            ("0x1p-149", 1u32), ("0x1.8p+1", 0x40400000u32), ("1.5f32", 0x3FC00000u32),
+            ("1E3", 0x447A0000u32), ("1.000000059604644775390625", 0x3F800000u32)]) {
+            @Expect(Float32(parseBrowserFloat32(text)).toBits(), bits)
+            @Expect(takeFloatLiteralError().isNone())
         }
+    }
+
+    @TestCase
+    func malformedFloatsFailTheCurrentCompilation(): Unit {
+        for (text in ["", "oops", "1e+", "0xq", "42x", "NaN", "inf", "1e1000"]) {
+            try (diag = DiagnosticEngine()) {
+                let sink = BrowserDiagnostics(diag)
+                @Expect(parseBrowserFloat32(text).isNaN())
+                @Expect(!sink.check())
+                @Expect(sink.failure(MonoTime.now()).contains("E_FLOAT_LITERAL"))
+                @Expect(takeFloatLiteralError().isNone())
+            }
+        }
+    }
+
+    @TestCase
+    func invalidCompilerArgumentsDoNotProduceAnInvocation(): Unit {
+        @Expect(parseBrowserArgs(ArrayList<String>(["cjc", "--output-type=invalid"])).isNone())
+    }
+
+    @TestCase
+    func diagnosticsSurviveStageBoundariesWithoutDuplication(): Unit {
+        try (diag = DiagnosticEngine()) {
+            let sink = BrowserDiagnostics(diag)
+            diag.Warn(DiagCategory.MACRO_EXPAND, DEFAULT_POSITION, "early warning")
+            @Expect(sink.check())
+            diag.DiagnoseWithoutLocation(DiagCategory.CHIR, "late lowering error")
+            @Expect(!sink.check())
+            let json = sink.failure(MonoTime.now())
+            @Expect(json.contains("early warning"))
+            @Expect(json.contains("late lowering error"))
+            @Expect(sink.messages.size, 2)
+        }
+    }
+
+    @TestCase
+    func onlyOneModuleCanBePublished(): Unit {
+        for (kind in ["CHIR", "LLVM IR"]) {
+            for (count in [0, 1, 2]) {
+                try (diag = DiagnosticEngine()) {
+                    let sink = BrowserDiagnostics(diag)
+                    @Expect(sink.singleModule(kind, count), count == 1)
+                    @Expect(sink.check(), count == 1)
+                    if (count != 1) { @Expect(sink.failure(MonoTime.now()).contains("E_MODULE_COUNT")) }
+                }
+            }
+        }
+    }
+
+    private func checkDeclarations(source: String, expected: String): Unit {
+        let root = Directory.createTemp(getTempDirectory()).toString()
+        let invocation = CompilerInvocation()
+        let opts = invocation.globalOptions
+        opts.cangjieHome = getVariable("CANGJIE_HOME") ?? throw IllegalStateException("Missing SDK")
+        opts.executablePath = opts.cangjieHome + "/bin/cjc"
+        opts.srcFiles.add(root + "/input.cj")
+        opts.output = root + "/out.wasm"
+        opts.jobs = MaybeUInt64(1u64)
+        @Assert(ParseTargetTriple(opts, "wasm32-js"))
+        opts.SetCompilationCachedPath()
+        let diag = DiagnosticEngine()
+        let sink = BrowserDiagnostics(diag)
+        let instance = CompilerInstance(invocation, diag)
+        instance.buildTrie = false
+        try {
+            File.writeTo(root + "/input.cj", source.toArray())
+            let request = parseCompileRequest(#"{"outputType":null}"#)
+            let stages = BrowserStages(instance, sink, request)
+            let ok = RunCompileStages(instance, stages, CompileStage.CHIR)
+            if (!ok) { println(sink.failure(MonoTime.now())) }
+            @Assert(ok)
+            @Expect(request.outputType, expected)
+            let result = emitBrowserArtifacts(instance, request, sink, MonoTime.now())
+            if (!result.contains(#""ok":true"#)) { println(result) }
+            @Assert(result.contains(#""ok":true"#))
+            @Expect(result.contains("\"outputType\":\"${expected}\""))
+            @Expect(!takeArtifact("wasm").isEmpty())
+            if (expected == "dylib") {
+                @Expect(result.contains(#""read""#))
+                @Expect(!result.contains(#""fake""#))
+                @Expect(!result.contains(#""hidden""#))
+                @Expect(!result.contains(#""main""#))
+            } else {
+                @Expect(result.contains(#""main""#))
+            }
+        } finally {
+            instance.DestroyASTResources()
+            diag.close()
+            remove(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func parsedDeclarationsDetermineModeAndExports(): Unit {
+        checkDeclarations("package demo\nlet s = \"\"\"\nmain()\n@JSExport func fake() {}\n\"\"\"\n" +
+            "/* outer /* nested */ @JSExport func hidden() {} */\n" +
+            "@JSExport[name: \"read\"] public func value(): Int32 { 1 }\n" +
+            "public func value(n: Int32): Int32 { n }\n", "dylib")
+        checkDeclarations("package demo\nmain() {}\n", "exe")
     }
 
     @TestCase
@@ -78,7 +138,11 @@ class BrowserCompilerTest {
             let check = """
                 import { readFileSync } from 'node:fs';
                 import assert from 'node:assert/strict';
-                const api = await load(readFileSync(process.argv[2]));
+                let calls = 0;
+                const api = await load(readFileSync(process.argv[2]), {
+                  instantiate(module, imports) { calls++; return WebAssembly.instantiate(module, imports); }
+                });
+                assert.equal(calls, 1);
                 assert.equal(api.instance(), 7);
                 assert.ok(api.memory instanceof WebAssembly.Memory);
                 """
@@ -92,26 +156,6 @@ class BrowserCompilerTest {
     }
 
     @TestCase
-    func ScanJsExportsSkipsNestedComments(): Unit {
-        expectOnlyVisible("/* outer /* inner */ @JSExport func hidden() {} */")
-    }
-
-    @TestCase
-    func ScanJsExportsSkipsMultilineStrings(): Unit {
-        expectOnlyVisible("let text = \"\"\"first line\n\" @JSExport func hidden() {}\n\"\"\"")
-    }
-
-    @TestCase
-    func ScanJsExportsSkipsRawStrings(): Unit {
-        expectOnlyVisible("let text = #\"a \" @JSExport func hidden() {} \"#")
-    }
-
-    @TestCase
-    func ScanJsExportsClearsUnrelatedAnnotations(): Unit {
-        expectOnlyVisible("@JSExport main() {} func helper() {}\n@JSExport ; func other() {}")
-    }
-
-    @TestCase
     func CollectBrowserSourcesCleansStaleWorkFilesWhenNewFilesProvided(): Unit {
         let staleCj = "/work/stale.cj"
         let staleLl = "/work/module_0.ll"
@@ -119,10 +163,10 @@ class BrowserCompilerTest {
         vfsWrite(staleLl, "; stale".toArray())
         try {
             let files = ArrayList<(String, String)>([("fresh.cj", "main() {}")])
-            let exports = HashMap<String, String>()
-            let paths = collectBrowserSources(files, exports)
+            let paths = collectBrowserSources(files)
             @Expect(paths.size, 1)
             @Expect(paths[0], "/work/fresh.cj")
+            @Expect(collectBrowserSources(ArrayList<(String, String)>()).contains(paths[0]))
             let listed = vfsList("/work")
             @Expect(listed.contains("stale.cj"), false)
             @Expect(listed.contains("module_0.ll"), false)
@@ -132,18 +176,6 @@ class BrowserCompilerTest {
             vfsRemove(staleLl)
             vfsRemove("/work/fresh.cj")
         }
-    }
-
-    @TestCase
-    func ScanJsExportsStripsBackticksAndPreservesAtExcl(): Unit {
-        let source = "@JSExport func `match`() {}\n" +
-            "@JSExport @!APILevel[1] public func guarded() {}\n"
-        let exports = HashMap<String, String>()
-        scanJsExports(source, exports)
-        @Expect(exports.size, 2)
-        @Expect(exports.get("match") ?? "", "match")
-        @Expect(exports.get("`match`").isNone(), true)
-        @Expect(exports.get("guarded") ?? "", "guarded")
     }
 
     @TestCase

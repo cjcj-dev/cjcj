@@ -14,6 +14,10 @@ Pure-ESM browser SDK for compiling Cangjie (`.cj`) source code to WebAssembly (`
 
 Both the SDK and generated `.mjs` adapters expose the `cj` imports directly. Pass `stdin`, `args`, `env`, `onStdout`, and `onStderr` to configure a run. The host reads UTF-8 argument and environment bytes without trailing NULs. Positive sleeps use a Worker or a JSPI-enabled adapter. A synchronous browser window returns `-58` for a positive sleep.
 
+Omit `outputType` to let the compiler choose `exe` or `dylib` from the active declarations. Read `result.outputType` after compilation. For older compilers that return only Wasm, `inferOutputType` now accepts a `WebAssembly.Module`, not source files.
+
+The bundled compiler accepts multiple source files in one package. Its single-artifact ABI requires one CHIR package and, for LLVM, one IR module. A custom frontend can pass multiple named buffers in `irFiles`; the SDK forwards the entire array to the linker.
+
 Use a `wasm32-js` runtime archive built for this ABI. To run an older WASI binary through `runWasmProgram`, supply your own `imports.wasi_snapshot_preview1`.
 
 ## Quick Start

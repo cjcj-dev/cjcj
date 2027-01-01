@@ -42,7 +42,7 @@ export interface EngineFeatures {
 export function detectFeatures(g?: typeof globalThis): EngineFeatures;
 export function checkFlagSupport(flags: Partial<FlagSet>, features?: EngineFeatures): Array<{ flag: string; key: FlagKey; feature: string; help: string }>;
 export function resolveFlags(spec?: FlagSpec, features?: EngineFeatures): FlagSet;
-export function buildCjcArgs(o?: { flags?: Partial<FlagSet>; optLevel?: OptLevel; outputType?: OutputType; jsAssets?: string[]; extraArgs?: string[] }): string[];
+export function buildCjcArgs(o?: { flags?: Partial<FlagSet>; optLevel?: OptLevel; outputType?: OutputType | null; jsAssets?: string[]; extraArgs?: string[] }): string[];
 export function flagsToLlvmFeatures(flags?: Partial<FlagSet>): string;
 
 export function toBytes(v: string | ArrayBuffer | ArrayBufferView): Uint8Array;
@@ -73,7 +73,7 @@ export function loadAssetManifest(vfs: VirtualFileSystem, manifestUrl: string, o
 
 export type SourceInput = string | Record<string, string> | Array<{ path: string; content: string }>;
 export function normalizeSources(src: SourceInput): Array<{ path: string; content: string }>;
-export function inferOutputType(files: Array<{ content: string }>): 'exe' | 'dylib';
+export function inferOutputType(module: WebAssembly.Module): 'exe' | 'dylib';
 
 export interface Diagnostic {
   severity: 'error' | 'warning' | 'note';
@@ -114,7 +114,7 @@ export interface CompileStats {
   pipeline?: 'single-wasm' | 'cjc-frontend+llvm-wasm' | string;
   backendMode?: BackendMode;
   llvmStats?: Record<string, unknown>;
-  args: string[]; flags: FlagSet; optLevel: OptLevel; outputType: OutputType; backend: string;
+  args: string[]; flags: FlagSet; optLevel: OptLevel; outputType: OutputType | null; backend: string;
   [k: string]: unknown;
 }
 export interface CompileResult {

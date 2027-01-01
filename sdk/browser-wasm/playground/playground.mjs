@@ -5,8 +5,6 @@ import {
   createCjcBrowserCompiler,
   detectFeatures,
   formatDiagnostic,
-  inferOutputType,
-  normalizeSources,
   resolveFlags,
 } from './layout.mjs';
 
@@ -168,14 +166,7 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
   let hasLlvmBackend = false;
 
   const updateModeHint = () => {
-    try {
-      const outType = inferOutputType(normalizeSources(editorEl.value));
-      const mode = backendEl?.value ?? 'auto';
-      const opt = optEl?.value ?? 'O2';
-      modeHintEl.textContent = `${outType} · ${mode} -${opt}`;
-    } catch {
-      modeHintEl.textContent = 'exe';
-    }
+    modeHintEl.textContent = `${backendEl?.value ?? 'auto'} -${optEl?.value ?? 'O2'}`;
   };
 
   const selectSample = id => {
@@ -310,13 +301,16 @@ export async function mountPlayground(doc = globalThis.document, win = globalThi
         optLevel: optEl?.value ?? 'O2',
         flags: currentFlags(),
       };
+      const source = editorEl.value;
       const res = andRun
-        ? await compiler.compileAndRun(editorEl.value, {
+        ? await compiler.compileAndRun(source, {
             ...opts,
             onStdout: t => { outputEl.textContent += t; },
             onStderr: t => { outputEl.textContent += t; },
           })
-        : await compiler.compile(editorEl.value, opts);
+        : await compiler.compile(source, opts);
+      updateModeHint();
+      if (res.outputType && editorEl.value === source) modeHintEl.textContent = `${res.outputType} · ${modeHintEl.textContent}`;
       renderDiagnostics(res.diagnostics ?? []);
       renderStats(res);
       if (res.wasmBytes) {

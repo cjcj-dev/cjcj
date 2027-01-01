@@ -17,11 +17,7 @@ extend ChirWasmEmitter {
         let resTy = if (resId != ARENA_INVALID_ID) { body.ReadValue(resId).typeId } else { ARENA_INVALID_ID }
         let setRes: () -> Unit = { =>
             if (resId != ARENA_INVALID_ID && !isVoidType(resTy)) {
-                if (let Some(lIdx) <- valToLocal.get(resId)) {
-                    f.localSet(lIdx)
-                } else {
-                    f.drop()
-                }
+                f.localSet(valToLocal.get(resId) ?? throw IllegalArgumentException("Missing local for CHIR result ${resId}"))
             }
         }
 

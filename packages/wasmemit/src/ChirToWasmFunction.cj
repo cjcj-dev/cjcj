@@ -43,6 +43,9 @@ extend ChirWasmEmitter {
         let params = ArenaSpan(start: root.paramStart, len: root.paramLen)
         for (i in 0..params.len) {
             let pid = body.IdAt(params, i)
+            if (ArenaValueTag(pid) != ARENA_PARAMETER || valToLocal.contains(pid)) {
+                throw IllegalArgumentException("Invalid CHIR parameter ${pid} in function ${fid}")
+            }
             valToLocal[pid] = i
             if (typeKind(body.ReadValue(pid).typeId) == TypeKind.TYPE_FLOAT16) {
                 f.localGet(i); f.op(0xBBu8); roundFloat16(f); f.localSet(i)
@@ -65,7 +68,7 @@ extend ChirWasmEmitter {
             }
         }
         if (blockOrder.isEmpty()) {
-            if (!retWasmTypes.isEmpty()) { emitDefaultConst(f, retWasmTypes[0]) }
+            if (!retWasmTypes.isEmpty()) { throw IllegalArgumentException("CHIR function ${fid} has no return block") }
             return
         }
 
@@ -75,8 +78,12 @@ extend ChirWasmEmitter {
             var eid = blk.firstExpr
             while (eid != ARENA_INVALID_ID) {
                 let erow = body.ReadExpr(eid)
-                if (erow.result != ARENA_INVALID_ID && !valToLocal.contains(erow.result)) {
+                if (erow.result != ARENA_INVALID_ID) {
+                    if (ArenaValueTag(erow.result) != ARENA_LOCAL || valToLocal.contains(erow.result)) {
+                        throw IllegalArgumentException("Invalid CHIR result ${erow.result} in function ${fid}")
+                    }
                     let vty = body.ReadValue(erow.result).typeId
+                    if (vty >= types.TypeCount()) { throw IllegalArgumentException("Invalid CHIR result type ${vty}") }
                     if (!isVoidType(vty)) {
                         valToLocal[erow.result] = f.addLocal(wasmValType(vty))
                     }
@@ -87,32 +94,19 @@ extend ChirWasmEmitter {
 
         // Helper: load a ValId onto Wasm stack
         let emitVal: (ValId) -> Unit = { vid =>
-            if (vid == ARENA_INVALID_ID) {
-                f.i32Const(0)
+            if (vid == ARENA_INVALID_ID) { throw IllegalArgumentException("Invalid CHIR value in function ${fid}") }
+            let tag = ArenaValueTag(vid)
+            let vrow = body.ReadValue(vid)
+            if (tag == ARENA_LITERAL) {
+                emitConstant(f, vrow.meta)
+            } else if (tag == ARENA_GLOBAL) {
+                f.globalGet(globalIndex(vrow.meta))
+            } else if (tag == ARENA_FUNCTION) {
+                f.i32Const(i32Bits(tableSlotOf(vrow.meta)))
             } else {
-                let tag = ArenaValueTag(vid)
-                let vrow = body.ReadValue(vid)
-                match (tag) {
-                    case 2u8 => // ARENA_LITERAL
-                        emitConstant(f, vrow.meta)
-                    case 3u8 => // ARENA_GLOBAL
-                        // A global value in CHIR has type Ref<T>; when used in Load/Store we handle specially,
-                        // otherwise return global value.
-                        if (let Some(gIdx) <- globalIndexMap.get(vrow.meta)) {
-                            f.globalGet(gIdx)
-                        } else {
-                            emitDefaultConst(f, wasmValType(vrow.typeId))
-                        }
-                    case 4u8 => // ARENA_FUNCTION
-                        let slot = tableSlotOf(vrow.meta)
-                        f.i32Const(i32Bits(slot))
-                    case _ =>
-                        if (let Some(lIdx) <- valToLocal.get(vid)) {
-                            f.localGet(lIdx)
-                        } else {
-                            emitDefaultConst(f, wasmValType(vrow.typeId))
-                        }
-                }
+                let index = valToLocal.get(vid) ??
+                    throw IllegalArgumentException("Undefined CHIR value ${vid} in function ${fid}")
+                f.localGet(index)
             }
         }
 
@@ -137,7 +131,7 @@ extend ChirWasmEmitter {
                 let erow = body.ReadExpr(eid)
                 let kind = ArenaExprKind(erow.kind)
                 if (body.IsTerminator(eid)) {
-                    emitTerminator(f, body, eid, kind, root, retWasmTypes, blockIdxMap, valToLocal, lBb, UInt32(nBlocks - 1 - bi), emitVal)
+                    emitTerminator(f, body, eid, kind, root, retWasmTypes, blockIdxMap, lBb, UInt32(nBlocks - 1 - bi), emitVal)
                     terminated = true
                     break
                 } else {
@@ -152,10 +146,8 @@ extend ChirWasmEmitter {
         }
         f.end() // end $dispatch loop
 
-        // Fallback return for Wasm validator after loop
-        if (!retWasmTypes.isEmpty()) {
-            emitDefaultConst(f, retWasmTypes[0])
-        }
+        // No dispatcher path can fall through the loop.
+        f.unreachable()
     }
 
     func emitDefaultConst(f: WasmFuncBuilder, wty: UInt8): Unit {
@@ -166,6 +158,7 @@ extend ChirWasmEmitter {
     }
 
     private func emitConstant(f: WasmFuncBuilder, constId: ConstId): Unit {
+        if (constId == ARENA_INVALID_ID) { throw IllegalArgumentException("Missing CHIR constant ID") }
         let c = types.ReadConstant(constId)
         match (c.kind) {
             case 0u8 => // NULL
@@ -193,8 +186,8 @@ extend ChirWasmEmitter {
                 f.i32Const(i32Bits(off))
                 f.i32Const(i32Bits(len))
                 f.call(rt.fnStrNew)
-            case _ => // UNIT / other
-                f.i32Const(0)
+            case 6u8 => f.i32Const(0) // UNIT
+            case _ => throw IllegalArgumentException("Unknown CHIR literal kind ${c.kind}")
         }
     }
 
@@ -217,7 +210,6 @@ extend ChirWasmEmitter {
         root: GroupSlot,
         retWasmTypes: Array<UInt8>,
         blockIdxMap: HashMap<BlockId, Int32>,
-        valToLocal: HashMap<ValId, UInt32>,
         lBb: UInt32,
         loopDepth: UInt32,
         emitVal: (ValId) -> Unit
@@ -277,7 +269,7 @@ extend ChirWasmEmitter {
                             emitLoadScalar(f, retElemTy)
                         }
                     } else {
-                        emitDefaultConst(f, retWasmTypes[0])
+                        throw IllegalArgumentException("Missing CHIR return value in function ${body.FunctionId()}")
                     }
                 }
                 f.returnOp()

@@ -24,7 +24,7 @@ test('[real-glue] exe: stdout/stderr captured as raw bytes, UTF-8 split across w
   assert.ok(r.runMs >= 0);
 });
 
-test('[real-glue] positive control: without our stdio hook the glue would have used console.log (not captured as text)', async () => {
+test('[real-glue] without output callbacks the adapter uses console.log', async () => {
   // Control arm: call the glue directly. In browser-main mode it prints via console.log, so our capture
   // must have been what produced the text above.
   const fx = FIXTURES.exe_hello();
@@ -82,19 +82,47 @@ test('[real-glue] dylib: argument type errors surface as TypeError, unknown expo
   assert.match(missing.error.message, /not found/);
 });
 
-test('[real-glue] instances are disposed unless keepAlive (no leaked instance, hook restored)', async () => {
+test('[real-glue] instances are disposed unless keepAlive, including after traps', async () => {
   const before = WebAssembly.instantiate;
   const r = await run('dylib_math', { keepAlive: false, calls: [{ fn: 'add', args: [1, 1] }] });
   assert.equal(r.exports, undefined);
-  assert.equal(WebAssembly.instantiate, before, 'WebAssembly.instantiate must be restored');
+  assert.equal(WebAssembly.instantiate, before);
   const r2 = await run('exe_trap');
-  assert.equal(WebAssembly.instantiate, before, 'restored even after a trap');
+  assert.equal(WebAssembly.instantiate, before);
   assert.equal(r2.ok, false);
 });
 
-test('[real-glue] concurrent runs are serialised and do not mix output', async () => {
+test('[real-glue] concurrent runs do not mix output', async () => {
   const rs = await Promise.all([run('exe_hello'), run('exe_stdin', { stdin: 'B' }), run('exe_hello'), run('exe_stdin', { stdin: 'D' })]);
   assert.deepEqual(rs.map(r => r.stdout), ['hello from fixture\n你\n', 'B', 'hello from fixture\n你\n', 'D']);
+});
+
+test('a suspended glue loader cannot intercept unrelated Wasm instantiation', async () => {
+  const original = WebAssembly.instantiate;
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const running = sdk.runWasmProgram({
+    wasmBytes: FIXTURES.exe_hello().wasm,
+    jsGlueModule: {
+      async run({ module, imports, instantiate }) {
+        entered.resolve();
+        await resume.promise;
+        const instance = await instantiate(module, imports);
+        instance.exports._start();
+      },
+    },
+  });
+  await entered.promise;
+  try {
+    const unrelated = await WebAssembly.instantiate(FIXTURES.exe_hello().wasm, { cj: { write: () => 0 } });
+    assert.ok(unrelated.instance instanceof WebAssembly.Instance);
+    assert.equal(WebAssembly.instantiate, original);
+  } finally {
+    resume.resolve();
+  }
+  const result = await running;
+  assert.equal(result.ok, true, result.error?.message);
+  assert.equal(result.stdout, 'hello from fixture\n你\n');
 });
 
 test('runWasmProgram: bad input is reported, not thrown', async () => {

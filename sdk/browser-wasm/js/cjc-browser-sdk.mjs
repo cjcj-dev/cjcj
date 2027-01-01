@@ -158,8 +158,10 @@ export function resolveFlags(spec = 'all', features = detectFeatures()) {
 /** Canonical cjc argv (without inputs and without -o). */
 export function buildCjcArgs({ flags, optLevel = 'O2', outputType = 'exe', jsAssets = [], extraArgs = [] } = {}) {
   if (!OPT_LEVELS.includes(optLevel)) throw new CjcSdkError('BAD_OPTION', `optLevel must be one of ${OPT_LEVELS.join(', ')}`);
-  if (!['exe', 'dylib', 'staticlib'].includes(outputType)) throw new CjcSdkError('BAD_OPTION', "outputType must be 'exe', 'dylib' or 'staticlib'");
-  const args = ['--target=wasm32-js', `--output-type=${outputType}`, `-${optLevel}`];
+  if (outputType !== null && !['exe', 'dylib', 'staticlib'].includes(outputType)) throw new CjcSdkError('BAD_OPTION', "outputType must be 'exe', 'dylib' or 'staticlib'");
+  const args = ['--target=wasm32-js'];
+  if (outputType !== null) args.push(`--output-type=${outputType}`);
+  args.push(`-${optLevel}`);
   const f = flags ?? resolveFlags('none');
   if (FLAG_TABLE.some(d => f[d.key] && d.requiresExperimental)) args.push('--experimental');
   for (const def of FLAG_TABLE) if (f[def.key]) args.push(def.cli);
@@ -315,10 +317,9 @@ export function normalizeSources(src) {
   return files;
 }
 
-const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*$/gm, '');
-/** A package that declares top-level `main(` is an executable, otherwise a library with @JSExport entry points. */
-export function inferOutputType(files) {
-  return files.some(f => /^\s*main\s*\(/m.test(stripComments(f.content))) ? 'exe' : 'dylib';
+/** Older ABI producers may only supply the compiled module, not its output type. */
+export function inferOutputType(module) {
+  return WebAssembly.Module.exports(module).some(e => e.kind === 'function' && (e.name === 'main' || e.name === '_start')) ? 'exe' : 'dylib';
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -343,9 +344,6 @@ export function formatDiagnostic(d) {
 // ---------------------------------------------------------------------------------------------
 // Running a compiled module
 // ---------------------------------------------------------------------------------------------
-let runChain = Promise.resolve();   // the stdio hook patches a global, so runs are serialised
-const serialize = fn => { const p = runChain.then(fn, fn); runChain = p.catch(() => {}); return p; };
-
 let importSequence = 0;
 async function importFromSource(source, g = globalThis) {
   // A glue module keeps its lifecycle in module state, and engines cache modules by URL. A unique
@@ -452,18 +450,6 @@ function makeCjHost({ stdin = '', args = [], env = {}, onStdout, onStderr }, io)
   };
 }
 
-/** Capture the memory of the instance owned by the glue before it calls guest code. */
-function hookInstantiate(io) {
-  const W = globalThis.WebAssembly, orig = W.instantiate;
-  W.instantiate = async function (source, imports) {
-    const r = await orig.call(this, source, imports);
-    const instance = r instanceof W.Instance ? r : r.instance;
-    io.memory = instance.exports.memory ?? findMemory(imports) ?? io.memory;
-    return r;
-  };
-  return () => { W.instantiate = orig; };
-}
-
 const errorInfo = e => ({
   name: e?.name ?? 'Error',
   ...(e?.code === undefined ? {} : { code: e.code }),
@@ -480,9 +466,7 @@ const errorInfo = e => ({
  *   calls                    optional [{fn, args}] | [{ctor, args, then:[{method,args}]}] executed on a dylib
  * Returns { ok, stdout, stderr, exitCode, returnValue, results, exports, error, runMs }.
  */
-export function runWasmProgram(opts) { return serialize(() => runWasmProgramNow(opts)); }
-
-async function runWasmProgramNow({
+export async function runWasmProgram({
   wasmBytes, wasmModule, jsGlue, jsGlueModule, mode, args = [], env = {}, stdin = '', imports = {},
   loadOptions = {}, calls = [], keepAlive = false, onStdout, onStderr,
 } = {}) {
@@ -491,18 +475,22 @@ async function runWasmProgramNow({
   const worker = typeof WorkerGlobalScope === 'function' && globalThis instanceof WorkerGlobalScope;
   const node = typeof document === 'undefined' && !!globalThis.process?.versions?.node;
   const io = { memory: findMemory(imports), browserMain: !node && !worker, out: [], err: [] };
-  let restore = () => {}, glue, api, disposeGlue;
+  let api, disposeGlue;
   try {
     if (!wasmBytes && !wasmModule) throw new CjcSdkError('BAD_RUN', 'runWasmProgram needs wasmBytes or wasmModule');
     const module = wasmModule ?? await WebAssembly.compile(toBytes(wasmBytes));
     const captureOut = text => { const s = String(text); io.out.push(s); onStdout?.(s); };
     const captureErr = text => { const s = String(text); io.err.push(s); onStderr?.(s); };
-    const cj = makeCjHost({ stdin, args, env, onStdout: captureOut, onStderr: captureErr }, io);
-    const merged = { ...imports, cj: { ...cj, ...imports.cj } };
+    const host = { stdin, args, env, onStdout: captureOut, onStderr: captureErr };
+    const instantiate = async (source, supplied = imports) => {
+      const merged = { ...supplied, cj: { ...makeCjHost(host, io), ...supplied.cj } };
+      const instance = await WebAssembly.instantiate(source, merged);
+      io.memory = instance.exports.memory ?? findMemory(merged);
+      return instance;
+    };
 
     if (!jsGlue && !jsGlueModule) {
-      const instance = await WebAssembly.instantiate(module, merged);
-      io.memory = instance.exports.memory ?? findMemory(merged);
+      const instance = await instantiate(module);
       api = instance.exports;
       const runMode = mode ?? (typeof api.main === 'function' || typeof api._start === 'function' ? 'exe' : 'dylib');
       if (runMode === 'exe') {
@@ -520,31 +508,28 @@ async function runWasmProgramNow({
       return result;
     }
 
-    glue = jsGlueModule ?? await importFromSource(jsGlue);
+    const glue = jsGlueModule ?? await importFromSource(jsGlue);
     const runMode = mode ?? (typeof glue.run === 'function' ? 'exe' : 'dylib');
     disposeGlue = glue.dispose;
-    const options = { ...loadOptions, module, args, env, stdin, imports: merged, stdout: captureOut, stderr: captureErr };
-    restore = hookInstantiate(io);
-    try {
-      if (runMode === 'exe' && typeof glue.run === 'function') {
-        const rv = await glue.run(options);
+    // The generated adapter owns its memory and cj host. Only standalone loaders need our instantiator.
+    const options = { ...loadOptions, ...host, module, imports, instantiate, stdout: captureOut, stderr: captureErr };
+    if (runMode === 'exe' && typeof glue.run === 'function') {
+      const rv = await glue.run(options);
+      result.returnValue = rv;
+      result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
+    } else if (typeof glue.load === 'function' && glue.default === glue.load) {
+      api = await glue.load(module, options);
+      if (runMode === 'exe' && typeof (api.main ?? api._start) === 'function') {
+        const rv = await (api.main ?? api._start)();
         result.returnValue = rv;
         result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
-      } else if (typeof glue.load === 'function' && glue.default === glue.load) {
-        // Design A tiny glue signature: load(input: Module|BufferSource, options?: { stdout, stderr, imports })
-        api = await glue.load(module, options);
-        if (runMode === 'exe' && typeof (api.main ?? api._start) === 'function') {
-          const rv = await (api.main ?? api._start)();
-          result.returnValue = rv;
-          result.exitCode = typeof rv === 'bigint' ? Number(rv) : (typeof rv === 'number' ? rv : 0);
-        } else {
-          result.exitCode = 0;
-        }
       } else {
-        api = await glue.load(options);
         result.exitCode = 0;
       }
-    } finally { restore(); restore = () => {}; }
+    } else {
+      api = await glue.load(options);
+      result.exitCode = 0;
+    }
     if (api) {
       for (const call of calls) result.results.push(await execCall(api, call));
       if (keepAlive) result.exports = api;
@@ -559,7 +544,6 @@ async function runWasmProgramNow({
       result.ok = false;
     }
   } finally {
-    restore();
     result.stdout = io.out.join(''); result.stderr = io.err.join('');
     if (!keepAlive || !result.ok) { try { disposeGlue?.(); } catch { /* already closed */ } }
     result.runMs = (globalThis.performance ?? Date).now() - started;
@@ -809,7 +793,7 @@ export async function createCjcBrowserCompiler(options = {}) {
     });
     let files;
     try { files = normalizeSources(src); } catch (e) { return fail(e.code ?? 'BAD_SOURCE', e.message); }
-    const outputType = opts.outputType ?? inferOutputType(files);
+    let outputType = opts.outputType ?? null;
     const backendMode = opts.backendMode ?? defaultBackendMode;
     const isFastWasmemit = String(compilerInfo.backend ?? '').includes('wasmemit') &&
       (backendMode === 'fast' || (!llvmBackend && backendMode === 'auto'));
@@ -832,6 +816,12 @@ export async function createCjcBrowserCompiler(options = {}) {
     } catch (e) { return fail('COMPILER_CRASH', `cjc-compiler.wasm failed: ${e?.message ?? e}`, { diagnostics: prep.diagnostics, outputType }); }
     const frontendElapsed = (g.performance ?? Date).now() - started;
     const diagnostics = [...prep.diagnostics, ...(result.diagnostics ?? []).map(normalizeDiagnostic)];
+    if (result.outputType != null) {
+      if (!['exe', 'dylib'].includes(result.outputType) || (outputType && outputType !== result.outputType)) {
+        return fail('SDK_OUTPUT_TYPE', `Unexpected compiler output type: ${result.outputType}`, { diagnostics, outputType });
+      }
+      outputType = result.outputType;
+    }
     const stats = {
       ...(result.stats ?? {}),
       frontendMs: result.stats?.frontendMs ?? frontendElapsed,
@@ -847,7 +837,13 @@ export async function createCjcBrowserCompiler(options = {}) {
       return { ok: false, wasmBytes: null, jsGlue: result.jsGlue ?? null, diagnostics, stats, outputType, flags: prep.flags };
     }
     let wasmBytes;
-    const irFiles = Array.isArray(result.irFiles) && result.irFiles.length ? result.irFiles
+    const inlineIR = Array.isArray(result.irFiles);
+    const count = result.stats?.irFileCount;
+    if ((inlineIR && (!result.irFiles.length || (count != null && count !== result.irFiles.length))) ||
+        (!inlineIR && result.artifactKind === 'll' && count != null && count !== 1)) {
+      return fail('SDK_IR_COUNT', `IR module count ${count} does not match the supplied artifacts`, { diagnostics, outputType });
+    }
+    const irFiles = inlineIR ? result.irFiles
       : (result.artifactKind === 'll' ? [{ name: 'main.ll', content: textDecoder.decode(toBytes(await raw.takeArtifact('ll'))) }] : null);
     if (irFiles) {
       if (!llvmBackend) {
@@ -862,6 +858,7 @@ export async function createCjcBrowserCompiler(options = {}) {
       try {
         linkRes = await llvmBackend.compileAndLink({
           irFiles,
+          outputType,
           optLevel,
           wasmFeatures: flagsToLlvmFeatures(prep.flags),
           ldArgs: result.ldArgs ?? [],
@@ -886,9 +883,12 @@ export async function createCjcBrowserCompiler(options = {}) {
     }
     if (!isWasm(wasmBytes)) diagnostics.push(sdkDiag('error', 'SDK_INVALID_WASM', 'Compiler returned bytes without a \\0asm header'));
     else if (!WebAssembly.validate(wasmBytes)) diagnostics.push(sdkDiag('error', 'SDK_INVALID_WASM', 'WebAssembly.validate() rejected the compiled module (engine lacks a feature the module uses?)'));
-    else if (irFiles) {
+    else if (irFiles || !outputType) {
+      const compiled = await WebAssembly.compile(wasmBytes);
+      outputType ??= inferOutputType(compiled);
+      stats.outputType = outputType;
       // A stale sysroot can satisfy the link with a WASI libc, which the native cj host cannot run.
-      const wasi = WebAssembly.Module.imports(await WebAssembly.compile(wasmBytes)).find(i => /^wasi(_|:|$)/.test(i.module));
+      const wasi = irFiles && WebAssembly.Module.imports(compiled).find(i => /^wasi(_|:|$)/.test(i.module));
       if (wasi) diagnostics.push(sdkDiag('error', 'SDK_WASI_IMPORT', `wasm32-js cannot import ${wasi.module}.${wasi.name}. Use a runtime and libc built for the native cj host`));
     }
     let jsGlue = result.jsGlue ?? null;

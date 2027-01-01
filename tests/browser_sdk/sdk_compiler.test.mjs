@@ -23,7 +23,7 @@ test('[mock-abi] createCjcBrowserCompiler validates the compiler ABI version', a
 test('[mock-abi] compile(): request carries canonical argv + files, VFS is mirrored under /work, stats are filled', async () => {
   const backend = createMockBackend();
   const c = await sdk.createCjcBrowserCompiler({ backend, flags: 'all' });
-  const r = await c.compile('main() { println("x") }', { optLevel: 'O1' });
+  const r = await c.compile('main() { println("x") }', { optLevel: 'O1', outputType: 'exe' });
   assert.equal(r.ok, true);
   assert.equal(r.outputType, 'exe');
   assert.ok(r.wasmBytes instanceof Uint8Array && r.wasmBytes.length > 8);
@@ -44,13 +44,26 @@ test('[mock-abi] compile(): request carries canonical argv + files, VFS is mirro
   assert.deepEqual(backend.calls.vfsWrite.slice(1), ['/work/a.cj', '/work/b.cj']);
 });
 
-test('[mock-abi] dylib is inferred for @JSExport libraries and forwarded', async () => {
-  const backend = createMockBackend();
+test('[mock-abi] compiler declarations determine mode, including main inside multiline strings', async () => {
+  const backend = createMockBackend({ outputType: 'dylib' });
   const c = await sdk.createCjcBrowserCompiler({ backend, flags: 'none' });
-  const r = await c.compile('package p\n@JSExport public func f(): Int32 { 1 }');
+  const r = await c.compile('package p\nlet s = """\nmain()\n"""\n@JSExport public func f(): Int32 { 1 }');
   assert.equal(r.outputType, 'dylib');
-  assert.equal(backend.calls.compile[0].outputType, 'dylib');
-  assert.deepEqual(backend.calls.compile[0].args, ['--target=wasm32-js', '--output-type=dylib', '-O2']);
+  assert.equal(r.stats.outputType, 'dylib');
+  assert.equal(backend.calls.compile[0].outputType, null);
+  assert.deepEqual(backend.calls.compile[0].args, ['--target=wasm32-js', '-O2']);
+});
+
+test('[mock-abi] a single artifact cannot represent two reported IR modules', async () => {
+  const backend = createMockBackend();
+  backend.compile = () => ({ ok: true, artifactKind: 'll', stats: { irFileCount: 2 } });
+  let reads = 0;
+  backend.takeArtifact = () => { reads++; return new Uint8Array(); };
+  const c = await sdk.createCjcBrowserCompiler({ backend, flags: 'none' });
+  const result = await c.compile('main() {}');
+  assert.equal(result.ok, false);
+  assert.equal(result.diagnostics.at(-1).code, 'SDK_IR_COUNT');
+  assert.equal(reads, 0);
 });
 
 test('[mock-abi] compiler diagnostics -> ok:false, no wasm, structured location', async () => {
@@ -115,10 +128,10 @@ test('[mock-abi] compileAndRun: exe + dylib through the real generated glue', as
   assert.equal(exe.ok, true);
   assert.equal(exe.stdout, 'hello from fixture\n你\n');
   assert.equal(exe.exitCode, 0);
-  const lib = await c.compileAndRun('package p\n@JSExport public func add(a: Int32, b: Int32): Int32 { a + b }', { calls: [{ fn: 'add', args: [20, 22] }] });
+  const lib = await c.compileAndRun('package p\n@JSExport public func add(a: Int32, b: Int32): Int32 { a + b }', { outputType: 'dylib', calls: [{ fn: 'add', args: [20, 22] }] });
   assert.equal(lib.ok, true);
   assert.deepEqual(lib.results, [42]);
-  const keep = await c.compileAndRun('package p\n@JSExport public func add(a: Int32, b: Int32): Int32 { a + b }', { keepAlive: true });
+  const keep = await c.compileAndRun('package p\n@JSExport public func add(a: Int32, b: Int32): Int32 { a + b }', { outputType: 'dylib', keepAlive: true });
   assert.equal(keep.exports.add(1, 2), 3);
   keep.exports.dispose();
   const failed = await c.compileAndRun('main() { __SYNTAX_ERROR__ }');
@@ -138,10 +151,12 @@ test('[mock-abi] Design B-Split two-module pipeline: cjc-frontend (.ll) + VFS (.
       return JSON.stringify({
         ok: true,
         diagnostics: [],
-        irFiles: [{ name: 'main.ll', content: 'target triple = "wasm32-unknown-unknown"\ndefine void @_start() { ret void }\n' }],
+        outputType: 'exe',
+        irFiles: [{ name: 'main.ll', content: 'target triple = "wasm32-unknown-unknown"\ndefine void @_start() { ret void }\n' },
+          { name: 'helper.ll', content: 'define void @helper() { ret void }\n' }],
         ldArgs: ['--export=_start'],
         jsGlue: fx.glue,
-        stats: { frontendMs: 2 },
+        stats: { frontendMs: 2, irFileCount: 2 },
       });
     },
     takeArtifact() { throw new Error('should not call takeArtifact when irFiles is returned'); },
@@ -165,7 +180,8 @@ test('[mock-abi] Design B-Split two-module pipeline: cjc-frontend (.ll) + VFS (.
   assert.ok(typeof res.stats.llvmMs === 'number' && res.stats.llvmMs >= 0);
   assert.ok(res.stats.compileMs >= res.stats.llvmMs);
   assert.equal(seenLink.length, 1);
-  assert.equal(seenLink[0].irFiles[0].name, 'main.ll');
+  assert.deepEqual(seenLink[0].irFiles.map(file => file.name), ['main.ll', 'helper.ll']);
+  assert.equal(seenLink[0].outputType, 'exe');
   assert.deepEqual(seenLink[0].ldArgs, ['--export=_start']);
   assert.equal(seenLink[0].archiveFiles.length, 1);
   assert.equal(seenLink[0].archiveFiles[0].path, '/sdk/lib/wasm32_js_cjnative/libcangjie-std-core.a');

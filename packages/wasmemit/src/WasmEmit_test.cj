@@ -505,7 +505,10 @@ private func BuildLoweringProbe(unsupported!: String = "", nativeSizes!: Bool = 
     } else if (checkedAdd) {
         let i8 = types.GetInt8Ty()
         define("checked", [i8, i8], i8, op: ExprKind.ADD, strategy: 1u64)
-        let intrinsic = LookupOverflowIntrinsicKind("checkedAdd").getOrThrow()
+        let intrinsic = match (LookupOverflowIntrinsicKind("checkedAdd")) {
+            case Some(kind) => kind
+            case None => throw IllegalStateException("Missing checkedAdd intrinsic")
+        }
         define("libraryChecked", [i8, i8], i8, op: ExprKind.INTRINSIC,
             payload: [0u64, UInt64(ArenaIntrinsicOrdinal(intrinsic))])
     } else if (runeCasts) {
@@ -1404,6 +1407,69 @@ function sectionIds(buf) {
 
 @Test
 class WasmLookupTest {
+    private func emitValueProbe(source: String, indexed!: Bool = false): WasmEmitResult {
+        let types = ChirTypeArena()
+        let ty = types.GetInt32Ty()
+        var global = GlobalSlot()
+        global.typeId = types.GetRefTy(ty)
+        let gid = types.AddGlobal(global)
+        var fn = FuncSlot()
+        fn.name = types.strings.Intern("probe")
+        fn.signature = types.GetFuncTy([], ty)
+        fn.defined = true
+        let body = ChirFuncArena(types, functionId: types.AddFunction(fn))
+        let root = body.CreateGroup()
+        let entry = body.CreateBlock(root)
+        body.SetRootGroup(root)
+        body.SetGroupEntry(root, entry)
+        let ptr = body.CreateValue(ARENA_GLOBAL, global.typeId, meta: gid)
+        let zero = body.CreateValue(ARENA_LITERAL, ty, meta: types.InternIntConstant(ty, 0))
+        let ret = body.CreateValue(ARENA_LOCAL, ty)
+        if (source != "missing return") { body.SetGroupParameters(root, [], returnValue: ret) }
+        match (source) {
+            case "missing return" | "undefined return" => ()
+            case "local" => body.AppendExpr(entry, ExprKind.CONSTANT, [body.CreateValue(ARENA_LOCAL, ty)], result: ret)
+            case "parameter" => body.AppendExpr(entry, ExprKind.CONSTANT, [body.CreateValue(ARENA_PARAMETER, ty)], result: ret)
+            case "global" => body.AppendExpr(entry, ExprKind.CONSTANT, [ptr], result: ret)
+            case "load" => body.AppendExpr(entry, ExprKind.LOAD, [ptr], result: ret)
+            case "store" =>
+                body.AppendExpr(entry, ExprKind.STORE, [zero, ptr])
+                body.AppendExpr(entry, ExprKind.CONSTANT, [zero], result: ret)
+            case "literal" =>
+                var invalid = ConstSlot()
+                invalid.kind = 255u8
+                invalid.typeId = ty
+                let literal = body.CreateValue(ARENA_LITERAL, ty, meta: types.InternConstant(invalid))
+                body.AppendExpr(entry, ExprKind.CONSTANT, [literal], result: ret)
+            case _ => body.AppendExpr(entry, ExprKind.CONSTANT, [zero], result: ret)
+        }
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        let globals: Array<GlobalId> = if (indexed) { [gid] } else { [] }
+        EmitChirWirePackageToWasm(ChirArenaWirePackage("probe", types, [body], globals: globals))
+    }
+
+    @TestCase
+    func undefinedValuesCannotBecomeZero(): Unit {
+        @Expect(emitValueProbe("zero").ok)
+        for (source in ["local", "parameter", "missing return", "undefined return", "literal"]) {
+            let result = emitValueProbe(source)
+            @Expect(!result.ok)
+            @Expect(result.wasmBytes.isEmpty())
+            @Expect(String.join(result.diagnostics).contains("CHIR"))
+        }
+    }
+
+    @TestCase
+    func unindexedGlobalAccessIsRejected(): Unit {
+        for (source in ["global", "load", "store"]) {
+            @Expect(emitValueProbe(source, indexed: true).ok)
+            let result = emitValueProbe(source)
+            @Expect(!result.ok)
+            @Expect(result.wasmBytes.isEmpty())
+            @Expect(String.join(result.diagnostics).contains("global"))
+        }
+    }
+
     @TestCase
     func missingSuccessorCannotAliasEntry(): Unit {
         let body = ChirFuncArena(ChirTypeArena())
@@ -1525,7 +1591,10 @@ class WasmLookupTest {
         body.SetGroupEntry(root, entry)
         let a = body.CreateValue(ARENA_PARAMETER, ty, meta: 0)
         let b = body.CreateValue(ARENA_PARAMETER, ty, meta: 1)
-        body.SetGroupParameters(root, [a, b], returnValue: body.CreateValue(ARENA_LOCAL, ty))
+        let ret = body.CreateValue(ARENA_LOCAL, ty)
+        body.SetGroupParameters(root, [a, b], returnValue: ret)
+        let zero = body.CreateValue(ARENA_LITERAL, ty, meta: types.InternIntConstant(ty, 0))
+        body.AppendExpr(entry, ExprKind.CONSTANT, [zero], result: ret)
         terminator(body, entry, a, b, body.ReadBlock(normal).value, body.ReadBlock(handler).value)
         body.AppendExpr(normal, ExprKind.EXIT, [])
         body.AppendExpr(handler, ExprKind.EXIT, [])
