@@ -198,6 +198,17 @@ extend ChirWasmEmitter {
         }
     }
 
+    // Dropping the edge to a handler would compile a program that skips its catch and finally blocks.
+    private func rejectExceptionHandler(f: WasmFuncBuilder, body: ChirBodyReader): Unit {
+        let row = types.ReadFunction(body.FunctionId())
+        let sourceName = readStr(row.sourceName)
+        let name = if (sourceName.isEmpty()) { stripAt(readStr(row.name)) } else { sourceName }
+        let message = "unsupported exception handling in function '${name}': " +
+            "the fast Wasm backend cannot run catch or finally blocks; use the LLVM Wasm backend"
+        if (!errors.contains(message)) { errors.add(message) }
+        f.unreachable()
+    }
+
     private func emitTerminator(
         f: WasmFuncBuilder,
         body: ChirBodyReader,
@@ -271,19 +282,19 @@ extend ChirWasmEmitter {
                 }
                 f.returnOp()
             case ExprKind.RAISE_EXCEPTION =>
-                f.call(rt.fnPanicDefault)
-                f.unreachable()
+                // A raise inside a try block names its handler as a successor.
+                if (body.OperandCount(eid) > firstSucc) {
+                    rejectExceptionHandler(f, body)
+                } else {
+                    f.call(rt.fnPanicDefault)
+                    f.unreachable()
+                }
             case ExprKind.TRY_APPLY | ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC |
                  ExprKind.TRY_ADD | ExprKind.TRY_SUB | ExprKind.TRY_MUL | ExprKind.TRY_DIV |
                  ExprKind.TRY_MOD | ExprKind.TRY_NEG | ExprKind.TRY_EXP |
                  ExprKind.TRY_LSHIFT | ExprKind.TRY_RSHIFT | ExprKind.TRY_NUMERIC_CAST |
                  ExprKind.TRY_INTRINSIC | ExprKind.TRY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE =>
-                // Execute the underlying non-throwing operation, then jump to normal successor
-                let nonTry = nonTryEquivalent(kind)
-                emitExpr(f, body, eid, nonTry, valToLocal, emitVal)
-                let normalTarget = blockTargetIndex(body, body.Operand(eid, firstSucc), blockIdxMap)
-                f.i32Const(normalTarget); f.localSet(lBb)
-                f.br(loopDepth)
+                rejectExceptionHandler(f, body)
             case _ =>
                 errors.add("unsupported CHIR terminator: " + ExprKindName(kind))
                 f.unreachable()

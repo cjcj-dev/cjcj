@@ -1482,6 +1482,82 @@ class WasmLookupTest {
         }
     }
 
+    // probe(a, b) ends its entry block with `terminator`. Both successors just exit.
+    private func emitTerminatorProbe(
+        terminator: (ChirFuncArena, BlockId, ValId, ValId, UInt32, UInt32) -> Unit): WasmEmitResult {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "terminator")
+        let ty = types.GetBuiltinTy(TypeKind.TYPE_INT64)
+        var fn = FuncSlot()
+        fn.name = types.strings.Intern("probe")
+        fn.sourceName = fn.name
+        fn.signature = types.GetFuncTy([ty, ty], ty)
+        fn.defined = true
+        let id = types.AddFunction(fn)
+        let body = ChirFuncArena(types, functionId: id)
+        let root = body.CreateGroup()
+        let entry = body.CreateBlock(root)
+        let normal = body.CreateBlock(root)
+        let handler = body.CreateBlock(root)
+        body.SetRootGroup(root)
+        body.SetGroupEntry(root, entry)
+        let a = body.CreateValue(ARENA_PARAMETER, ty, meta: 0)
+        let b = body.CreateValue(ARENA_PARAMETER, ty, meta: 1)
+        body.SetGroupParameters(root, [a, b], returnValue: body.CreateValue(ARENA_LOCAL, ty))
+        terminator(body, entry, a, b, body.ReadBlock(normal).value, body.ReadBlock(handler).value)
+        body.AppendExpr(normal, ExprKind.EXIT, [])
+        body.AppendExpr(handler, ExprKind.EXIT, [])
+        body.Freeze()
+        pkg.AddFunctionBody(id, body)
+        EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: HashMap<String, String>([("probe", "probe")])))
+    }
+
+    private func expectHandlerRejected(result: WasmEmitResult): Unit {
+        @Expect(!result.ok)
+        @Expect(result.wasmBytes.isEmpty())
+        @Assert(result.diagnostics.size, 1)
+        @Expect(result.diagnostics[0].contains("unsupported exception handling in function 'probe'"))
+        @Expect(result.diagnostics[0].contains("LLVM Wasm backend"))
+    }
+
+    @TestCase
+    func everyTryTerminatorIsRejected(): Unit {
+        for (kind in [ExprKind.TRY_APPLY, ExprKind.TRY_INVOKE, ExprKind.TRY_INVOKESTATIC, ExprKind.TRY_ADD,
+            ExprKind.TRY_SUB, ExprKind.TRY_MUL, ExprKind.TRY_DIV, ExprKind.TRY_MOD, ExprKind.TRY_NEG, ExprKind.TRY_EXP,
+            ExprKind.TRY_LSHIFT, ExprKind.TRY_RSHIFT, ExprKind.TRY_NUMERIC_CAST, ExprKind.TRY_INTRINSIC,
+            ExprKind.TRY_ALLOCATE, ExprKind.TRY_RAW_ARRAY_ALLOCATE]) {
+            expectHandlerRejected(emitTerminatorProbe({ body, entry, a, b, normal, handler =>
+                let result = body.CreateValue(ARENA_LOCAL, body.ReadValue(a).typeId)
+                body.AppendExpr(entry, kind, [a, b, normal, handler], result: result, payload: [2u64])
+            }))
+        }
+    }
+
+    @TestCase
+    func raiseIsRejectedOnlyWithAHandler(): Unit {
+        expectHandlerRejected(emitTerminatorProbe({ body, entry, a, _, _, handler =>
+            body.AppendExpr(entry, ExprKind.RAISE_EXCEPTION, [a, handler])
+        }))
+        let uncaught = emitTerminatorProbe({ body, entry, a, _, _, _ =>
+            body.AppendExpr(entry, ExprKind.RAISE_EXCEPTION, [a])
+        })
+        @Expect(uncaught.diagnostics.isEmpty(), true)
+        @Expect(uncaught.ok)
+    }
+
+    @TestCase
+    func plainArithmeticAndBranchesStillCompile(): Unit {
+        for (kind in [ExprKind.ADD, ExprKind.SUB, ExprKind.MUL, ExprKind.DIV]) {
+            let result = emitTerminatorProbe({ body, entry, a, b, normal, _ =>
+                let value = body.CreateValue(ARENA_LOCAL, body.ReadValue(a).typeId)
+                body.AppendExpr(entry, kind, [a, b], result: value, payload: [2u64])
+                body.AppendExpr(entry, ExprKind.GOTO, [normal])
+            })
+            @Expect(result.diagnostics.isEmpty(), true)
+            @Expect(result.ok)
+        }
+    }
+
     @TestCase
     func rootArityMustMatchSignature(): Unit {
         let result = emitProbe(extraParam: true)

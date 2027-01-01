@@ -4,28 +4,6 @@ import std.collection.*
 import cjcj::chir.*
 import cjcj::utils.OverflowStrategy
 
-func nonTryEquivalent(kind: ExprKind): ExprKind {
-    match (kind) {
-        case ExprKind.TRY_APPLY => ExprKind.APPLY
-        case ExprKind.TRY_INVOKE => ExprKind.INVOKE
-        case ExprKind.TRY_INVOKESTATIC => ExprKind.INVOKESTATIC
-        case ExprKind.TRY_ADD => ExprKind.ADD
-        case ExprKind.TRY_SUB => ExprKind.SUB
-        case ExprKind.TRY_MUL => ExprKind.MUL
-        case ExprKind.TRY_DIV => ExprKind.DIV
-        case ExprKind.TRY_MOD => ExprKind.MOD
-        case ExprKind.TRY_NEG => ExprKind.NEG
-        case ExprKind.TRY_EXP => ExprKind.EXP
-        case ExprKind.TRY_LSHIFT => ExprKind.LSHIFT
-        case ExprKind.TRY_RSHIFT => ExprKind.RSHIFT
-        case ExprKind.TRY_NUMERIC_CAST => ExprKind.NUMERIC_CAST
-        case ExprKind.TRY_INTRINSIC => ExprKind.INTRINSIC
-        case ExprKind.TRY_ALLOCATE => ExprKind.ALLOCATE
-        case ExprKind.TRY_RAW_ARRAY_ALLOCATE => ExprKind.RAW_ARRAY_ALLOCATE
-        case _ => kind
-    }
-}
-
 func overflowStrategyOf(body: ChirBodyReader, eid: ExprId): OverflowStrategy {
     let payload = body.Payload(eid)
     if (payload.len == 0u32) { return OverflowStrategy.NA }
@@ -77,7 +55,7 @@ func scanRuntimeImportNeeds(wirePkg: ChirArenaWirePackage): (Bool, Bool) {
             var eid = blk.firstExpr
             while (eid != ARENA_INVALID_ID) {
                 let erow = body.ReadExpr(eid)
-                let kind = nonTryEquivalent(ArenaExprKind(erow.kind))
+                let kind = ArenaExprKind(erow.kind)
                 match (kind) {
                     case ExprKind.RAISE_EXCEPTION | ExprKind.INVOKE =>
                         needPanic = true
