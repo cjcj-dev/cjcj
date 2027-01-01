@@ -911,7 +911,7 @@ public class Reference {
         return Some(node)
     }
 
-    private var storedIdentifier = SrcIdentifier()
+    private var storedIdentifier: SrcIdentifier
     public mut prop identifier: SrcIdentifier {
         get() { return storedIdentifier }
         set(value) {
@@ -997,13 +997,15 @@ public class Reference {
     }
 
 
-    public init() {}
+    public init() {
+        storedIdentifier = SrcIdentifier()
+    }
 
     public init(id: SrcIdentifier) {
-        identifier = id
+        storedIdentifier = id
     }
 
     public init(name: String) {
-        identifier = SrcIdentifier(name, INVALID_POSITION, INVALID_POSITION, false)
+        storedIdentifier = SrcIdentifier(name, INVALID_POSITION, INVALID_POSITION, false)
     }
 }

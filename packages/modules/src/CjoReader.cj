@@ -1,19 +1,15 @@
 package cjcj::modules
 
 import cjcj::flatbuffers.{VerifierOptions, VerifierTemplate, VerifyCjoPackage}
+import std.math.trailingZeros
 import std.sync.AtomicInt64
 
-// Visits the set bits of one serialized attribute word in ascending order and
-// stops after the highest set bit, so sparse words skip the empty 64-bit probe.
+// Clear the lowest set bit after each visit, preserving wire order.
 func ForEachCjoWireAttrBit(word: UInt64, base: Int64, visit: (Int64) -> Unit): Unit {
     var rest = word
-    var bit = base
     while (rest != 0u64) {
-        if ((rest & 1u64) != 0u64) {
-            visit(bit)
-        }
-        rest = rest >> 1u64
-        bit++
+        visit(base + trailingZeros(rest))
+        rest &= rest - 1u64
     }
 }
 
@@ -56,15 +52,16 @@ public class CjoFlatBuffer {
         return TableField(table, TableVTable(table), slot)
     }
 
+    @OverflowWrapping
     func TableVTable(table: Int64): (Int64, Int64) {
         if (!IsInBounds(table, 4)) {
             return (-1, 0)
         }
-        let vtable = table - ReadI32(table)
+        let vtable = table - Int64(unsafe { Int32(data.ReadCjoU32Unchecked(table)) })
         if (!IsInBounds(vtable, 4)) {
             return (-1, 0)
         }
-        return (vtable, Int64(ReadU16(vtable)))
+        return (vtable, Int64(unsafe { data.ReadCjoU16Unchecked(vtable) }))
     }
 
     func TableField(table: Int64, vtable: (Int64, Int64), slot: Int64): Int64 {
@@ -90,12 +87,16 @@ public class CjoFlatBuffer {
     }
 
     public func StringField(table: Int64, slot: Int64): String {
-        return StringAt(OffsetField(table, slot))
+        return StringField(table, TableVTable(table), slot)
+    }
+
+    func StringField(table: Int64, vtable: (Int64, Int64), slot: Int64): String {
+        return StringAt(Indirect(TableField(table, vtable, slot)))
     }
 
     public func U8Field(table: Int64, slot: Int64, defaultValue: UInt8): UInt8 {
         let pos = TableField(table, slot)
-        return if (pos >= 0 && IsInBounds(pos, 1)) { data[pos] } else { defaultValue }
+        return if (pos >= 0) { data[pos] } else { defaultValue }
     }
 
     public func U16Field(table: Int64, slot: Int64, defaultValue: UInt16): UInt16 {

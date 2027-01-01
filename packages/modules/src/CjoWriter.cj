@@ -280,10 +280,9 @@ extend ASTWriter {
         while (searchingIndex < searchingQueue.size) {
             let decl = searchingQueue[searchingIndex]
             searchingIndex++
-            if (searched.contains(decl)) {
+            if (!searched.add(decl)) {
                 continue
             }
-            searched.add(decl)
             if (let Some(fd) <- (decl as FuncDecl)) {
                 CollectFullExportParamDecl(fullExportDecls, fd, searchingQueue)
             } else if (let Some(pd) <- (decl as PropDecl)) {
@@ -329,10 +328,9 @@ extend ASTWriter {
     // ASTWriter.cpp:646-689 ASTWriterImpl::DFSCollectFilesDeclarations.
     private func DFSCollectFilesDeclarations(file: File, alreadyVisitedFiles: HashSet<Node>,
         topLevelDeclsOrdered: ArrayList<Decl>): Unit {
-        if (alreadyVisitedFiles.contains(file)) {
+        if (!alreadyVisitedFiles.add(file)) {
             return
         }
-        alreadyVisitedFiles.add(file)
 
         let topLevelDeclsOfFile = ArrayList<Decl>()
         for (decl in file.decls) {

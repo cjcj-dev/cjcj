@@ -291,15 +291,10 @@ extend ASTWriter {
     }
 
     func SaveAttributes(attrs: AttributePack): ArrayList<UInt64> {
-        let words = ArrayList<UInt64>()
-        let attrIndices = attrs.GetAllIdxOfAttr()
-        for (attrIndex in attrIndices) {
-            let wordIndex = Int64(attrIndex / 64u64)
-            let bitIndex = attrIndex % 64u64
-            while (wordIndex >= words.size) {
-                words.add(0u64)
-            }
-            words[wordIndex] = words[wordIndex] | (1u64 << bitIndex)
+        // The wire uses the same bit ordinals, but omits trailing empty words.
+        let words = attrs.GetRawAttrs()
+        while (!words.isEmpty() && words[words.size - 1] == 0u64) {
+            words.remove(at: words.size - 1)
         }
         return words
     }

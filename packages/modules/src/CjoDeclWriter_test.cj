@@ -62,6 +62,24 @@ private class WriterTestServices <: CjoDiagnostics & CjoTypeManager {
 
 @Test
 class CjoDeclWriterTest {
+    @TestCase
+    func attributeWordsOnlyTrimTrailingZeroes(): Unit {
+        let services = WriterTestServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        try (writer = ASTWriter("", imports, false, OptimizationLevel.O2, saveFileWithAbsPath: false,
+            diag: services, typeManager: services, serializingCommon: false, exportContent: true,
+            exportForIncr: false, exportFuncBody: true)) {
+            let attrs = AttributePack()
+            @Expect(writer.SaveAttributes(attrs).isEmpty())
+            attrs.SetAttr(AstAttribute.GLOBAL, true)
+            @Expect(writer.SaveAttributes(attrs).toArray(), [16u64])
+            attrs.SetAttr(AstAttribute.JS_ASYNC, true)
+            @Expect(writer.SaveAttributes(attrs).toArray(), [16u64, 1u64 << 44u64])
+            attrs.SetAttr(AstAttribute.GLOBAL, false)
+            @Expect(writer.SaveAttributes(attrs).toArray(), [0u64, 1u64 << 44u64])
+        }
+    }
+
     private func MakePackage(): Package {
         let pkg = Package("java.lang")
         let file = File()

@@ -134,18 +134,18 @@ private class CjoVerifier {
     // All arithmetic widens 16/32-bit wire values to Int64. Only vtable
     // displacements are signed. Every child edge must advance in the buffer.
     func verifyTable(pos: Int64, fields: Array<CjoField>): Bool {
-        if (!verifier.VerifyTableStart(pos)) { return false }
-        let vt = pos - Int64(ReadScalar(data, pos, 0i32))
-        let vtSize = Int64(ReadScalar(data, vt, 0u16))
+        let (vt, vtSize) = verifier.VerifyTableHeader(pos)
         if (vtSize < 4) { return false }
-        let size = Int64(ReadScalar(data, vt + 2, 0u16))
+        // The entire even-sized vtable is in bounds, including the object size
+        // and both bytes of every even slot below vtSize.
+        let size = Int64(unsafe { data.ReadU16Unchecked(vt + 2) })
         if (size < 4 || !verifier.Verify(pos, size)) { return false }
         // Union tags always precede their payloads. Retain the checked
         // position of the tag (or tag vector), with zero for an absent slot.
         var previous: Int64 = 0
         for (i in 0..fields.size) {
             let slot = 4 + i * 2
-            let offset = if (slot < vtSize) { Int64(ReadScalar(data, vt + slot, 0u16)) } else { 0 }
+            let offset = if (slot < vtSize) { Int64(unsafe { data.ReadU16Unchecked(vt + slot) }) } else { 0 }
             if (offset == 0) {
                 if (let RequiredRecord(_) <- fields[i]) { return false }
                 if (let Constants <- fields[i]) {

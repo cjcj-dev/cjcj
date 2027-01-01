@@ -6,6 +6,17 @@ import std.unittest.testmacro.*
 @Test
 class CjoFlatBufferTest {
     @TestCase
+    func forwardVtableInMutableSlice(): Unit {
+        let bytes: Array<UInt8> = [0, 0xf8, 0xff, 0xff, 0xff, 42, 0, 0, 0, 6, 0, 8, 0, 4, 0]
+        let reader = CjoFlatBuffer(bytes[1..])
+        @Expect(reader.U8Field(0, 4, 7u8), 42u8)
+        @Expect(reader.U8Field(0, 6, 7u8), 7u8)
+        bytes[13] = 0
+        @Expect(reader.U8Field(0, 4, 7u8), 7u8)
+        @Expect(CjoFlatBuffer(bytes[1..12]).TableField(0, 4), -1)
+    }
+
+    @TestCase
     func readsLittleEndianScalarsWithinAnArraySlice(): Unit {
         let backing: Array<UInt8> = [0xaa, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xbb]
         let reader = CjoFlatBuffer(backing[1..10])

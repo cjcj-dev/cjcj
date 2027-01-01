@@ -58,9 +58,12 @@ extend ASTCloner {
     }
 
     func CloneRefType(source: RefType, visitFunc: (Node, Node) -> Unit): RefType {
-        let target = RefType()
+        let target = RefType(cloneSrcIdentifier(source.ref.identifier))
         CopyNodeField(source, target)
-        target.ref = cloneReference(source.ref)
+        target.ref.target = source.ref.target
+        if (let Some(targets) <- source.ref.GetTargetsOrNone()) {
+            for (decl in targets) { target.ref.targets.add(decl) }
+        }
         target.leftAnglePos = source.leftAnglePos
         if (let Some(typeArgs) <- source.GetTypeArgumentsOrNone()) {
             for (typeArg in typeArgs) {
@@ -168,15 +171,5 @@ extend ASTCloner {
                 for (constraint in src.genericConstraints) { if (let Some(cloned) <- (CloneNode(constraint, visitFunc) as GenericConstraint)) { dst.genericConstraints.add(cloned) } }
             }
         }
-    }
-
-    private static func cloneReference(source: Reference): Reference {
-        let target = Reference()
-        target.identifier = cloneSrcIdentifier(source.identifier)
-        target.target = source.target
-        if (let Some(targets) <- source.GetTargetsOrNone()) {
-            for (decl in targets) { target.targets.add(decl) }
-        }
-        return target
     }
 }

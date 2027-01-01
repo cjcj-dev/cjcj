@@ -9,6 +9,9 @@ import cjcj::ast.Walker
 import cjcj::option.IsUnsafeBackend as OptionIsUnsafeBackend
 import cjcj::utils.CJC_ASSERT
 
+private let CONTEXTUAL_KEYWORDS = GetContextualKeyword()
+private let NAMED_ARG_COLON = [TokenKind.COLON]
+
 public func GetTypeFirst(): Array<TokenKind> {
     return [TokenKind.INT8, TokenKind.INT16, TokenKind.INT32, TokenKind.INT64, TokenKind.INTNATIVE,
         TokenKind.UINT8, TokenKind.UINT16, TokenKind.UINT32, TokenKind.UINT64, TokenKind.UINTNATIVE,
@@ -42,10 +45,7 @@ func GetMemberAccessEndPos(memberAccess: MemberAccess): Unit {
 
 extend Parser {
     func SeeingNamedFuncArgs(): Bool {
-        if (SeeingContextualKeyword() || Seeing(TokenKind.IDENTIFIER)) {
-            return lexer.Seeing([TokenKind.COLON], skipNewline: true)
-        }
-        return false
+        return SeeingIdentifierLike() && lexer.Seeing(NAMED_ARG_COLON, skipNewline: true)
     }
 
     func LookupExprsFollowedCommas(ek: ExprKind): Option<(TokenKind, TokenKind)> {
@@ -412,12 +412,7 @@ extend Parser {
     }
 
     func SeeingContextualKeyword(): Bool {
-        for (kind in GetContextualKeyword()) {
-            if (Seeing(kind)) {
-                return true
-            }
-        }
-        return false
+        return CONTEXTUAL_KEYWORDS.contains(PeekView().kind)
     }
 
     func SeeingKeywordAndOperater(): Bool {
@@ -543,15 +538,7 @@ extend Parser {
     }
 
     func IsIdentifierOrContextualKeyword(kind: TokenKind): Bool {
-        if (kind == TokenKind.IDENTIFIER) {
-            return true
-        }
-        for (contextual in GetContextualKeyword()) {
-            if (kind == contextual) {
-                return true
-            }
-        }
-        return false
+        return kind == TokenKind.IDENTIFIER || CONTEXTUAL_KEYWORDS.contains(kind)
     }
 
     func IsPackageIdentifierOrContextualKeyword(kind: TokenKind): Bool {
@@ -563,12 +550,9 @@ extend Parser {
     }
 
     func SkipKeyWordIdentifier(): Bool {
-        for (kind in GetContextualKeyword()) {
-            if (Skip(kind)) {
-                return true
-            }
-        }
-        return false
+        if (!SeeingContextualKeyword()) { return false }
+        Next()
+        return true
     }
 
     func SeeingIdentifierAndTargetOp(tokenKinds: Array<TokenKind>): Bool {
@@ -671,13 +655,12 @@ extend Parser {
     }
 
     // C++: Parse/ParserUtils.cpp:767-779 ParserImpl::SeeingAnnotationTrailingClosure.
-    func SeeingAnnotationTrailingClosure(tokenKinds: Array<TokenKind>): Bool {
-        if (!SeeingAny([TokenKind.AT, TokenKind.AT_EXCL])) {
+    func SeeingAnnotationTrailingClosure(): Bool {
+        if (!Seeing(TokenKind.AT) && !Seeing(TokenKind.AT_EXCL)) {
             return false
         }
-        let tokens = lexer.LookAheadViewsSkipNL(tokenKinds.size + 1)
-        let contextual = GetContextualKeyword()
-        if (tokens[0].kind == TokenKind.IDENTIFIER || contextual.contains(tokens[0].kind)) {
+        let tokens = lexer.LookAheadViewsSkipNL(2)
+        if (IsIdentifierOrContextualKeyword(tokens[0].kind)) {
             return tokens[tokens.size - 1].kind == TokenKind.LSQUARE
         }
         return false

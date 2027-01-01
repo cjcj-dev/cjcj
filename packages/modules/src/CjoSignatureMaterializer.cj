@@ -659,21 +659,18 @@ extend CjoSignatureMaterializer {
     }
 
     private func MaterializeCjoFiles(reader: CjoFlatBuffer, pkg: Package): (HashMap<UInt32, File>, HashMap<UInt64, File>) {
-        let filesByIndex = HashMap<UInt32, File>()
-        let idToFileMap = HashMap<UInt64, File>()
         let root = reader.RootTable()
         let filesVec = if (root >= 0) { reader.VectorField(root, 14) } else { -1 }
-        if (filesVec >= 0) {
-            var idx: Int64 = 0
-            while (idx < reader.VectorLength(filesVec)) {
-                let storedPath = reader.StringAt(reader.VectorOffsetElement(filesVec, idx))
-                let fileID = diag.GetSourceManager().AddSource(storedPath, "", packageName: Some(pkg.fullPackageName))
-                let file = CreateImportedCjoFile(pkg, fileID)
-                filesByIndex[UInt32(idx + 1)] = file
-                if (!idToFileMap.contains(fileID)) {
-                    idToFileMap[fileID] = file
-                }
-                idx++
+        let count = reader.VectorLength(filesVec)
+        let filesByIndex = HashMap<UInt32, File>(count)
+        let idToFileMap = HashMap<UInt64, File>(count)
+        for (idx in 0..count) {
+            let storedPath = reader.StringAt(reader.VectorOffsetElement(filesVec, idx))
+            let fileID = diag.GetSourceManager().AddSource(storedPath, "", packageName: Some(pkg.fullPackageName))
+            let file = CreateImportedCjoFile(pkg, fileID)
+            filesByIndex[UInt32(idx + 1)] = file
+            if (!idToFileMap.contains(fileID)) {
+                idToFileMap[fileID] = file
             }
         }
         return (filesByIndex, idToFileMap)

@@ -687,6 +687,21 @@ private func callDepth(expr: Expr): Int64 {
 @Test
 class ParserPortTest {
     @TestCase
+    func contextualNameAndOptionalSuffixLookahead(): Unit {
+        let parser = Parser("public /* comment */\n\nname?\n.field", DiagnosticEngine(), SourceManager())
+        @Assert(parser.SkipKeyWordIdentifier())
+        @Expect(parser.newlineSkipped)
+        @Expect(parser.firstNLPosition.line, 1)
+        @Expect(!parser.SkipKeyWordIdentifier())
+        @Assert(parser.Skip(TokenKind.IDENTIFIER))
+        @Expect(parser.SeeingOptionalSuffix())
+        @Assert(parser.Seeing(TokenKind.QUEST))
+        @Expect(parser.SeeingOptionalSuffix())
+        let call = Parser("?\n()", DiagnosticEngine(), SourceManager())
+        @Expect(!call.SeeingOptionalSuffix())
+    }
+
+    @TestCase
     func primaryConstructorAbstractnessTracksBodyPresence(): Unit {
         let parser = Parser("", DiagnosticEngine(), SourceManager())
         let ctor = PrimaryCtorDecl()

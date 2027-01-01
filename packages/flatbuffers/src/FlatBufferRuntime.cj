@@ -580,25 +580,24 @@ public class VerifierTemplate {
     }
 
     public func VerifyString(str: Option<Int64>): Bool {
-        if (let None <- str) {
-            return true
-        }
-        let end = CoreBox<Int64>(0)
-        let strPos = str.getOrThrow()
-        return VerifyVectorOrString(strPos, 1, end: Some(end)) && Verify(end.value, 1) &&
-            Check(data[end.value] == 0u8)
+        let pos = str ?? return true
+        let byteSize = VectorByteSize(pos, 1)
+        if (byteSize < 0 || !Verify(pos, byteSize)) { return false }
+        let end = pos + byteSize
+        return Verify(end, 1) && Check(data[end] == 0u8)
+    }
+
+    // Validate the length prefix before reading it. The caller checks the whole span.
+    private func VectorByteSize(vec: Int64, elemSize: Int64): Int64 {
+        if (!VerifyAlignment(vec, 4) || !Verify(vec, 4)) { return -1 }
+        let vectorSize = Int64(unsafe { data.ReadU32Unchecked(vec) })
+        if (!Check(vectorSize < opts.maxSize / elemSize)) { return -1 }
+        return 4 + elemSize * vectorSize
     }
 
     public func VerifyVectorOrString(vec: Int64, elemSize: Int64, end!: Option<CoreBox<Int64>> = None): Bool {
-        if (!Verify<UInt32>(vec)) {
-            return false
-        }
-        let vectorSize = ReadScalar(data, vec, 0u32)
-        let maxElems = opts.maxSize / elemSize
-        if (!Check(Int64(vectorSize) < maxElems)) {
-            return false
-        }
-        let byteSize = 4 + elemSize * Int64(vectorSize)
+        let byteSize = VectorByteSize(vec, elemSize)
+        if (byteSize < 0) { return false }
         if (let Some(endPos) <- end) {
             endPos.value = vec + byteSize
         }
@@ -639,16 +638,17 @@ public class VerifierTemplate {
 
     @OverflowWrapping
     public func VerifyTableStart(table: Int64): Bool {
-        if (!Verify<Int32>(table)) {
-            return false
-        }
+        return VerifyTableHeader(table)[0] >= 0
+    }
+
+    // Return the checked vtable span so the schema walk need not reload either header.
+    func VerifyTableHeader(table: Int64): (Int64, Int64) {
+        if (!VerifyAlignment(table, 4) || !Verify(table, 4)) { return (-1, 0) }
         let vtable = table - Int64(ReadScalar(data, table, 0i32))
-        if (!(VerifyComplexity() && Verify<UInt16>(vtable) &&
-            VerifyAlignment(Int64(ReadScalar(data, vtable, 0u16)), 2))) {
-            return false
-        }
-        let vtableSize = ReadScalar(data, vtable, 0u16)
-        return Check((vtableSize & 1u16) == 0u16) && Verify(vtable, Int64(vtableSize))
+        if (!VerifyComplexity() || !VerifyAlignment(vtable, 2) || !Verify(vtable, 2)) { return (-1, 0) }
+        let size = Int64(unsafe { data.ReadU16Unchecked(vtable) })
+        if (!Check((size & 1) == 0) || !Verify(vtable, size)) { return (-1, 0) }
+        return (vtable, size)
     }
 
     public func VerifyBufferFromStart(start: Int64, verifyRoot: (Int64, VerifierTemplate) -> Bool): Bool {
@@ -699,10 +699,10 @@ public class VerifierTemplate {
 
     @OverflowWrapping
     public func VerifyOffset(start: Int64): Int64 {
-        if (!Verify<UInt32>(start)) {
+        if (!VerifyAlignment(start, 4) || !Verify(start, 4)) {
             return 0
         }
-        let offset = ReadScalar(data, start, 0u32)
+        let offset = unsafe { data.ReadU32Unchecked(start) }
         if (!Check(offset != 0u32)) {
             return 0
         }
