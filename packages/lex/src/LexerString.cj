@@ -247,6 +247,21 @@ extend Lexer {
         return token
     }
 
+    // Plain ASCII is already part of the eventual source slice. Leave escapes,
+    // interpolation, line tracking and Unicode diagnostics to the normal reader.
+    private func ReadStringBoundary(quoteChar: UInt8): Unit {
+        var cursor = pNext
+        while (cursor < bytes.size) {
+            let ch = bytes[cursor]
+            if (ch >= BYTE_X_FLAG || ch == quoteChar || ch == b'\\' || ch == b'$' || ch == b'\r' || ch == b'\n') {
+                break
+            }
+            cursor++
+        }
+        pNext = cursor
+        ReadUTF8Char()
+    }
+
     internal func ScanStringOrJString(pStart: Int64, needStringParts!: Bool = true, isJString!: Bool = false): (ScannedToken, Bool) {
         var res = true
         let stringParts = ArrayList<StringPart>()
@@ -258,9 +273,11 @@ extend Lexer {
         var beginPos = GetPos(begin)
         let quoteChar = currentChar
         while (true) {
-            ReadUTF8Char()
+            ReadStringBoundary(UInt8(quoteChar))
             if (currentChar == quoteChar) {
-                stringParts.add(StringPart(StringPartKind.STR, input[begin..pCurrent], beginPos, GetPos(pCurrent)))
+                if (needStringParts) {
+                    stringParts.add(StringPart(StringPartKind.STR, input[begin..pCurrent], beginPos, GetPos(pCurrent)))
+                }
                 break
             } else if (IsCurrentCharLineTerminator() || currentChar == -1) {
                 stringStarts.remove(at: stringStarts.size - 1)
@@ -423,11 +440,13 @@ extend Lexer {
         var begin = pStart + beginOffset
         var beginPos = GetPos(begin)
         while (true) {
-            ReadUTF8Char()
+            ReadStringBoundary(UInt8(quoteChar))
             if (currentChar == Int64(b'\\')) {
                 ProcessEscape(pStart, true, false)
             } else if (currentChar == quoteChar && getNextChar(0) == UInt8(quoteChar) && getNextChar(1) == UInt8(quoteChar)) {
-                stringParts.add(StringPart(StringPartKind.STR, input[begin..pCurrent], beginPos, GetPos(pCurrent)))
+                if (needStringParts) {
+                    stringParts.add(StringPart(StringPartKind.STR, input[begin..pCurrent], beginPos, GetPos(pCurrent)))
+                }
                 ReadUTF8Char()
                 ReadUTF8Char()
                 break

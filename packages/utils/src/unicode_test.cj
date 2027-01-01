@@ -7,6 +7,27 @@ import std.unittest.testmacro.*
 @Test
 class UnicodeTest {
     @TestCase
+    func streamedIdentifierAndKeywordChecks(): Unit {
+        for (name in ["_", "if", "Int64", "synchronized", "true"]) {
+            @Expect(!IsCangjieIdentifier(name, true))
+            @Expect(IsCangjieIdentifier("`" + name + "`", false))
+        }
+        @Expect(IsCangjieIdentifier("private", true))
+        @Expect(!IsCangjieIdentifier("private", false))
+        for (name in ["common", "a1_变量", "a\u{301}", "_1", "`变量`", "if2"]) {
+            @Expect(IsCangjieIdentifier(name, false))
+        }
+        for (name in ["", "``", "`ab", "3abc", "\u{301}a", "a\0b", "a-变量"]) {
+            @Expect(!IsCangjieIdentifier(name, true))
+        }
+        let truncated = unsafe { String.fromUtf8Unchecked([b'a', 0xe2u8, 0x82u8]) }
+        @Expect(!IsCangjieIdentifier(truncated, true))
+        @Expect(NfcQuickCheck(truncated), NfcQcResult.NO)
+        @Expect(NfcQuickCheck("a\u{301}\u{327}"), NfcQcResult.NO)
+        @Expect(NfcQuickCheck("a\u{301}b\u{327}"), NfcQcResult.MAYBE)
+    }
+
+    @TestCase
     func asciiPredicatesUseTheWholeScalar(): Unit {
         @Expect(!IsASCIIIdStart(0x2665u32))
         @Expect(!IsASCIIIdContinue(0x2665u32))

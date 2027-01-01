@@ -37,9 +37,9 @@ public func GetHash(content: String): UInt64 {
     let fnvPrime = 1099511628211u64
     let fnvOffsetBasis = 14695981039346656037u64
     var hash = fnvOffsetBasis
-    for (byte in content.toArray()) {
+    for (i in 0..content.size) {
         // C++ anchor: src/Basic/Utils.cpp:33-35 converts signed char to uint64_t before XOR.
-        hash ^= UInt64(Int64(Int8(byte)))
+        hash ^= UInt64(Int64(Int8(content[i])))
         hash *= fnvPrime
     }
     return hash

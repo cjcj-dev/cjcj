@@ -5,6 +5,16 @@ import std.unittest.testmacro.*
 
 @Test
 class FloatAndSipHashTest {
+    @TestCase
+    func out64UsesShortestSpellingAndOptionalDelimiters(): Unit {
+        @Expect(Out64().toString(), "")
+        @Expect(Out64(v: 62u64).toString(), "&+&")
+        @Expect(Out64(v: 63u64, start: false).toString(), "-&")
+        @Expect(Out64(v: 64u64, finish: false).toString(), "&10")
+        @Expect(Out64(v: UInt64.Max).toString(), "&f----------&")
+        @Expect(Out64(v: 64u64, start: false, finish: false).append(10u64).toString(), "1a")
+    }
+
     // C++ anchor: cangjie_compiler/unittests/Utils/UtilsTests.cpp:711 TEST(UtilsTest, Float32ToFloat16)
     @TestCase
     func float32ToFloat16(): Unit {

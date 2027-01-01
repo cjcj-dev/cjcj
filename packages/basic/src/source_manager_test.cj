@@ -106,6 +106,47 @@ private func GetContentBetweenTest(sm: SourceManager, fileID: UInt64): Unit {
 @Test
 class SourceManagerTest {
     @TestCase
+    func indexedLineBoundaries(): Unit {
+        let sm = SourceManager()
+        for (text in ["", "\n", "\r\n", "a\r\rb", "é\r\n\n汉\r\nend", "\r\r\n\r\n"]) {
+            let id = sm.AddSource("lines.cj", text)
+            let source = sm.GetSource(id)
+            let lines = SplitLines(text)
+            var start: Int64 = 0
+            for (i in 0..lines.size) {
+                let length = lines[i].size
+                let end = start + length
+                let next = end + Int64(GetLineTerminatorLength(text.toArray(), end))
+                @Expect(sm.GetLineEnd(Position(id, i + 1, 1)), length)
+                for (column in 1..(length + 3)) {
+                    let expected = if (column <= length + 1) { start + column - 1 } else { next }
+                    @Expect(source.PosToOffset(Position(id, i + 1, column)), expected)
+                }
+                @Expect(source.PosToOffset(Position(id, i + 1, Int64.Max)), next)
+                start = next
+            }
+            let eof = source.GetEndPos()
+            @Expect(eof.line, if (lines.isEmpty()) { 1 } else { lines.size })
+            @Expect(eof.column, if (lines.isEmpty()) { 1 } else { lines[lines.size - 1].size + 1 })
+            @Expect(source.PosToOffset(eof), text.size)
+            @Expect(source.PosToOffset(Position(id, 0, 2)), 0)
+            @Expect(source.PosToOffset(Position(id, 1, 0)), 0)
+            @Expect(source.PosToOffset(Position(id, Int64.Max, 0)), text.size)
+            @Expect(sm.GetLineEnd(Position(id, Int64.Max, 1)), 0)
+        }
+    }
+
+    @TestCase
+    func lineEndsFollowReplacedBuffer(): Unit {
+        let sm = SourceManager()
+        let id = sm.AddSource("changed.cj", "before\n")
+        let source = sm.GetSource(id)
+        source.buffer = "a\r\nb\ncde"
+        @Expect(sm.GetLineEnd(Position(id, 3, 1)), 3)
+        @Expect(source.GetEndPos(), Position(id, 3, 4))
+    }
+
+    @TestCase
     func sparseMacroFilesAreRecognized(): Unit {
         let sm = SourceManager()
         let id = sm.AddSource("a.macrocall", "a", isCjmpFile: true)

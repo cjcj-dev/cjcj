@@ -167,7 +167,7 @@ private func isContinuation(byte: UInt8): Bool {
     return (byte & 0xc0u8) == 0x80u8
 }
 
-private func decodeOne(bytes: Array<UInt8>, start: Int64): (ConversionResult, UTF32, Int64) {
+internal func decodeOne(bytes: Array<UInt8>, start: Int64): (ConversionResult, UTF32, Int64) {
     if (start >= bytes.size) {
         return (ConversionResult.SOURCE_EXHAUSTED, 0u32, start)
     }
@@ -236,7 +236,7 @@ public let UNI_MAX_UTF8_BYTES_PER_CODE_POINT: Int64 = 4
 private let UNI_UTF32_BYTE_ORDER_MARK_NATIVE: UTF32 = 0x0000feffu32
 private let UNI_UTF32_BYTE_ORDER_MARK_SWAPPED: UTF32 = 0xfffe0000u32
 
-private let RESERVED_IDENTIFIER_WORDS: Array<String> = [
+private let RESERVED_IDENTIFIER_WORDS = HashSet<String>([
     "_", "Int8", "Int16", "Int32", "Int64", "IntNative", "UInt8", "UInt16", "UInt32", "UInt64",
     "UIntNative", "Float16", "Float32", "Float64", "Rune", "Bool", "Nothing", "Unit", "struct", "enum",
     "VArray", "This", "is", "as", "package", "import", "class", "interface", "func", "macro", "quote", "let", "var", "const",
@@ -245,12 +245,12 @@ private let RESERVED_IDENTIFIER_WORDS: Array<String> = [
     "public", "private", "internal", "protected", "override", "redef", "abstract", "sealed", "open",
     "foreign", "inout", "mut", "unsafe", "operator", "spawn", "synchronized", "main",
     "true", "false"
-]
+])
 
-private let CONTEXTUAL_IDENTIFIER_WORDS: Array<String> = [
+private let CONTEXTUAL_IDENTIFIER_WORDS = HashSet<String>([
     "public", "private", "internal", "protected", "override", "redef", "abstract", "sealed", "open",
     "common", "specific", "features"
-]
+])
 
 public func ConvertCodepointToUTF8(codepoint: UTF32): Option<Array<UTF8>> {
     if (!IsLegalUnicode(codepoint)) {
@@ -383,7 +383,7 @@ public func IsXIDStart(c: UTF32): Bool {
 }
 
 public func IsCJXIDStart(c: UTF32): Bool {
-    return c == UInt32(b'_') || IsXIDStart(c)
+    return if (IsASCII(c)) { IsASCIIIdStart(c) } else { IsXIDStart(c) }
 }
 
 public func IsXIDContinue(c: UTF32): Bool {
@@ -407,41 +407,22 @@ public func IsCangjieIdentifier(str: String, useContextualKeyWords: Bool): Bool 
         isRawIdentifier = true
         content = str[1..str.size - 1]
     }
-    let (status, codepoints) = ConvertUTF8ToUTF32(content.toArray())
-    if (status != ConversionResult.OK || codepoints.isEmpty()) {
-        return false
-    }
-    var first = true
-    for (codepoint in codepoints) {
-        if (first) {
-            if (!IsASCIIIdStart(codepoint) && !IsCJXIDStart(codepoint)) {
-                return false
-            }
-            first = false
-        } else if (!IsASCIIIdContinue(codepoint) && !IsXIDContinue(codepoint)) {
-            return false
+    // Only borrow the bytes while validating; decode non-ASCII scalars on demand.
+    let bytes = unsafe { content.rawData() }
+    var i: Int64 = 0
+    while (i < bytes.size) {
+        let first = i == 0
+        if (bytes[i] < 0x80u8) {
+            let c = UInt32(bytes[i])
+            if (first && !IsASCIIIdStart(c) || !first && !IsASCIIIdContinue(c)) { return false }
+            i++
+        } else {
+            let (status, c, next) = decodeOne(bytes, i)
+            if (status != ConversionResult.OK) { return false }
+            if (first && !IsCJXIDStart(c) || !first && !IsXIDContinue(c)) { return false }
+            i = next
         }
     }
-    if (!isRawIdentifier && IsKeyword(str)) {
-        return useContextualKeyWords && IsContextualKeyword(str)
-    }
-    return true
-}
-
-private func IsKeyword(str: String): Bool {
-    for (word in RESERVED_IDENTIFIER_WORDS) {
-        if (word == str) {
-            return true
-        }
-    }
-    return false
-}
-
-private func IsContextualKeyword(str: String): Bool {
-    for (word in CONTEXTUAL_IDENTIFIER_WORDS) {
-        if (word == str) {
-            return true
-        }
-    }
-    return false
+    return isRawIdentifier || !RESERVED_IDENTIFIER_WORDS.contains(str) ||
+        (useContextualKeyWords && CONTEXTUAL_IDENTIFIER_WORDS.contains(str))
 }

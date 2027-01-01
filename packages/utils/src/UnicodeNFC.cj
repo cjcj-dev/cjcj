@@ -184,15 +184,18 @@ private func canonicalDecomposeToUTF32(s: String): Array<UTF32> {
 public func NfcQuickCheck(s: String): NfcQcResult {
     var lastcc = 0u8
     var result = NfcQcResult.YES
-    let (status, codepoints) = ConvertUTF8ToUTF32(s.toArray())
-    if (status != ConversionResult.OK) {
-        return NfcQcResult.NO
-    }
-    for (ch in codepoints) {
-        if (ch <= 0x7fu32) {
+    // Quick checks only need the current scalar and the previous combining class.
+    let bytes = unsafe { s.rawData() }
+    var i: Int64 = 0
+    while (i < bytes.size) {
+        if (bytes[i] < 0x80u8) {
             lastcc = 0u8
+            i++
             continue
         }
+        let (status, ch, next) = decodeOne(bytes, i)
+        if (status != ConversionResult.OK) { return NfcQcResult.NO }
+        i = next
         let cc = GetCanonicalCombiningClass(ch)
         if (lastcc > cc && cc != 0u8) {
             return NfcQcResult.NO

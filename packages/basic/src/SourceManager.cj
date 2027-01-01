@@ -37,10 +37,15 @@ func basicLastDirSplit(str: String): Option<Int64> {
 }
 
 func BasicNormalizePath(input: String, toUnix!: Bool = false): String {
-    let result = ArrayList<UInt8>()
+    if (!input.contains("//") && !input.contains("\0") && !input.contains("\\") &&
+        (basicPreferredDirSeparator(toUnix) == "/" || !input.contains("/"))) {
+        return input
+    }
+    let result = ArrayList<UInt8>(input.size)
     var previousIsSlash = false
-    let slash = basicPreferredDirSeparator(toUnix).toArray()[0]
-    for (byte in input.toArray()) {
+    let slash = basicPreferredDirSeparator(toUnix)[0]
+    for (i in 0..input.size) {
+        let byte = input[i]
         if (byte == 0u8) {
             break
         }
@@ -123,7 +128,15 @@ public class Token {
 public class Source {
     public var fileID: UInt64
     public var path: String
-    public var buffer: String
+    private var text: String
+    public mut prop buffer: String {
+        get() { text }
+        set(value) {
+            text = value
+            lineOffsets.clear()
+            buildLineOffsets()
+        }
+    }
     public var fileHash: UInt64
     public let lineOffsets: ArrayList<Int64> = ArrayList<Int64>()
     public var packageName: Option<String>
@@ -138,29 +151,25 @@ public class Source {
     ) {
         this.fileID = fileID
         this.path = path
-        this.buffer = buffer
+        this.text = buffer
         this.fileHash = fileHash
         this.packageName = packageName
-        lineOffsets.add(0)
         buildLineOffsets()
     }
 
     private func buildLineOffsets(): Unit {
-        if (buffer.isEmpty()) {
-            return
+        lineOffsets.add(0)
+        // Both supported terminators (LF and CRLF) end in exactly one LF.
+        for (i in 0..text.size) {
+            if (text[i] == b'\n') { lineOffsets.add(i + 1) }
         }
-        let bytes = buffer.toArray()
-        var ptr: Int64 = 0
-        while (ptr < bytes.size) {
-            while (ptr < bytes.size && GetLineTerminatorLength(bytes, ptr) == 0u8) {
-                ptr++
-            }
-            if (ptr >= bytes.size) {
-                break
-            }
-            ptr += Int64(GetLineTerminatorLength(bytes, ptr))
-            lineOffsets.add(ptr)
-        }
+    }
+
+    // Exclusive byte end before the terminator, for a zero-based line index.
+    internal func lineContentEnd(index: Int64): Int64 {
+        if (index == lineOffsets.size - 1) { return text.size }
+        let end = lineOffsets[index + 1] - 1
+        return if (end > lineOffsets[index] && text[end - 1] == b'\r') { end - 1 } else { end }
     }
 
     public func PosToOffset(pos: Position): Int64 {
@@ -171,29 +180,17 @@ public class Source {
             return 0
         }
         let index = pos.line - 1
-        let bytes = buffer.toArray()
-        var columnOffset: Int64 = 0
         let lineStart = lineOffsets[index]
-        while (lineStart + columnOffset < bytes.size &&
-            GetLineTerminatorLength(bytes, lineStart + columnOffset) == 0u8 &&
-            columnOffset < pos.column - 1) {
-            columnOffset++
-        }
-        if (lineStart + columnOffset < bytes.size && columnOffset < pos.column - 1) {
-            columnOffset += Int64(GetLineTerminatorLength(bytes, lineStart + columnOffset))
-        }
-        let offset = lineStart + columnOffset
-        return if (offset < buffer.size) { offset } else { buffer.size }
+        let displacement = pos.column - 1
+        // Compare before adding (Int64.Max is a valid request). Out-of-line
+        // columns consume the entire terminator, never just the CR of CRLF.
+        if (displacement <= lineContentEnd(index) - lineStart) { return lineStart + displacement }
+        return if (pos.line < lineOffsets.size) { lineOffsets[pos.line] } else { text.size }
     }
 
     public func GetEndPos(): Position {
-        let lines = SplitLines(buffer)
-        if (lines.isEmpty()) {
-            return Position(fileID, 1, 1)
-        }
-        let sourceLine = lines.size
-        let column = lines[sourceLine - 1].size + 1
-        return Position(fileID, sourceLine, column)
+        let line = lineOffsets.size
+        return Position(fileID, line, text.size - lineOffsets[line - 1] + 1)
     }
 }
 
@@ -314,14 +311,10 @@ public class SourceManager {
     }
 
     public func GetLineEnd(pos: Position): Int64 {
-        if (pos.line <= 0 || !sources.contains(pos.fileID)) {
-            return 0
-        }
-        let sourceSplitted = SplitLines(GetSource(pos.fileID).buffer)
-        if (pos.line > sourceSplitted.size) {
-            return 0
-        }
-        return sourceSplitted[pos.line - 1].size
+        let source = sources.get(pos.fileID) ?? return 0
+        if (pos.line <= 0 || pos.line > source.lineOffsets.size) { return 0 }
+        let index = pos.line - 1
+        return source.lineContentEnd(index) - source.lineOffsets[index]
     }
 
     public func GetContentBetween(begin: Position, end: Position, importGenericContent!: String = ""): String {

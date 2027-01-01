@@ -638,41 +638,33 @@ public class Out64 {
         if (value == 0u64) {
             return ""
         }
-        let chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-".toArray()
-        let cache = ArrayList<UInt8>()
+        let chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-"
+        // A UInt64 needs at most eleven base-64 digits plus two delimiters.
+        let encoded = Array<UInt8>(13, repeat: b'&')
+        let end = if (delimAtFinish) { encoded.size } else { encoded.size - 1 }
+        var start = encoded.size - 1
         var current = value
         while (current != 0u64) {
-            cache.add(chars[Int64(current % 64u64)])
+            start--
+            encoded[start] = chars[Int64(current % 64u64)]
             current >>= 6u64
         }
-        let builder = StringBuilder()
-        if (delimAtStart) {
-            builder.append("&")
-        }
-        var idx = cache.size - 1
-        while (idx >= 0) {
-            builder.append(String.fromUtf8([cache[idx]]))
-            idx--
-        }
-        if (delimAtFinish) {
-            builder.append("&")
-        }
-        return builder.toString()
+        if (delimAtStart) { start-- }
+        return String.fromUtf8(encoded[start..end])
     }
 }
 
 @OverflowWrapping
 public func HashString64(str: String): String {
-    let bytes = str.toArray()
     let m = 0xc6a4a7935bd1e995u64
-    let len = bytes.size
+    let len = str.size
     var hash = 0xc70f6907u64 ^ (UInt64(len) * m)
     var i = 0
     while (len - i >= 8) {
         var data = 0u64
         var j = 0
         while (j < 8) {
-            data |= UInt64(bytes[i + j]) << UInt64(j * 8)
+            data |= UInt64(str[i + j]) << UInt64(j * 8)
             j++
         }
         data *= m
@@ -687,7 +679,7 @@ public func HashString64(str: String): String {
         var data = 0u64
         var j = 0
         while (j < rem) {
-            data |= UInt64(bytes[i + j]) << UInt64(j * 8)
+            data |= UInt64(str[i + j]) << UInt64(j * 8)
             j++
         }
         hash ^= data

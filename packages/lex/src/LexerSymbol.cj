@@ -272,7 +272,7 @@ extend Lexer {
         }
         ReadUTF8Char()
         let tok = if (isCJXIDStart(currentChar)) {
-            let identifier = ScanIdentifierOrKeyword(pStart + 1)
+            let identifier = ScanIdentifierOrKeyword(pStart + 1, GetPos(pStart + 1))
             if (identifier.kind != TokenKind.IDENTIFIER) {
                 DiagUnexpectedDollarIdentifier(identifier)
             }
