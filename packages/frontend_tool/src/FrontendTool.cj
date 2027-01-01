@@ -117,9 +117,8 @@ public func ExecuteFrontendWithResult(
         }
     }
     ConfigureFrontendProfiling(globalOptions)
-    if (!TempFileManager.Instance().Init(globalOptions, true)) {
-        return FrontendExecutionResult(1)
-    }
+    let session = TempFileManager.Open(globalOptions, true) ?? return FrontendExecutionResult(1)
+    try (scope = session) {
     ConfigureFrontendDiagnostics(diag, globalOptions)
 
     ConfigureIncrementalCompilation(globalOptions)
@@ -150,6 +149,7 @@ public func ExecuteFrontendWithResult(
         } catch (e: Exception) {
             if (!failed) { throw e }
         }
+    }
     }
     } catch (e: Exception) {
         diagnosticScopeFailed = true

@@ -13,7 +13,7 @@ import cjcj::chir.Position as ChirPosition
 import cjcj::meta_transformation.{ChirArenaFuncRef, MetaTransform}
 import cjcj::option.{CandidateEmitCHIRPhase, TempFileManager}
 import std.collection.{ArrayList}
-import std.fs.{Directory, removeIfExists}
+import std.fs.{Directory, File, exists, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -158,9 +158,9 @@ class ExecutePluginTest {
         return id
     }
 
-    private func MakePackageWithInit(attrs!: UInt64 = 0): ChirArenaPackage {
+    private func MakePackageWithInit(attrs!: UInt64 = 0, name!: String = "declarations"): ChirArenaPackage {
         let types = ChirTypeArena()
-        let pkg = ChirArenaPackage(types, name: "declarations")
+        let pkg = ChirArenaPackage(types, name: name)
         let id = Declare(pkg, "init", types.GetFuncTy([], types.GetUnitTy()), attrs: attrs)
         Define(pkg, id).Freeze(verify: true)
         types.SetPackageInitFuncIds(id, id)
@@ -176,6 +176,72 @@ class ExecutePluginTest {
         let instance = CompilerInstance(invocation, DiagnosticEngine())
         instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
         return instance
+    }
+
+    private func DumpInstance(output: String): CompilerInstance {
+        let invocation = CompilerInvocation()
+        let opts = invocation.globalOptions
+        opts.output = output
+        opts.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+        opts.dumpCHIR = true
+        return CompilerInstance(invocation, DiagnosticEngine())
+    }
+
+    private func LowerAndDump(instance: CompilerInstance, name: String): Unit {
+        let input = MakePackageWithInit(name: name)
+        let compiler = ToCHIR(instance, ASTPackage(name))
+        instance.GetAllArenaPackages().add(compiler.RunLoweredArenaPipeline(input, 1).getOrThrow())
+    }
+
+    private func Leave(directory: String, file: String): String {
+        if (!exists(directory)) { Directory.create(directory) }
+        let path = directory + "/" + file
+        File.writeTo(path, "old".toArray())
+        return path
+    }
+
+    @TestCase
+    func chirDumpCleanupBelongsToOneCompilation(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let staleA = Leave(root + "/a_CHIR", "stale")
+            let staleB = Leave(root + "/b_CHIR", "stale")
+            let a = DumpInstance(root + "/a.chir")
+            let b = DumpInstance(root + "/b.chir")
+            LowerAndDump(a, "first")
+            LowerAndDump(b, "first")
+            @Expect(!exists(staleA))
+            @Expect(!exists(staleB))
+            @Expect(exists(root + "/a_CHIR/0_AST_CHIR.chirtxt"))
+
+            // Both packages of one compilation dump next to the same output file.
+            let kept = Leave(root + "/a_CHIR", "first-package")
+            LowerAndDump(a, "second")
+            @Expect(exists(kept))
+
+            // A later compilation in this process starts from a clean directory.
+            LowerAndDump(DumpInstance(root + "/a.chir"), "first")
+            @Expect(!exists(kept))
+            @Expect(exists(root + "/b_CHIR/0_AST_CHIR.chirtxt"))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func everyPackageClearsItsOwnChirDumpDirectory(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let staleFirst = Leave(root + "/first_CHIR", "stale")
+            let staleSecond = Leave(root + "/second_CHIR", "stale")
+            let instance = DumpInstance(root)
+            LowerAndDump(instance, "first")
+            LowerAndDump(instance, "second")
+            @Expect(!exists(staleFirst))
+            @Expect(!exists(staleSecond))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 
     @TestCase

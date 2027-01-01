@@ -173,8 +173,6 @@ private func WriteArenaCHIRDump(path: String, pkg: ChirArenaWirePackage): Unit {
 }
 
 class ToCHIR {
-    private static var clearDumpDir: Bool = false
-
     private let instance: CompilerInstance
     private var pkg: Option<RealASTPackage>
     private let outputPath: String
@@ -183,11 +181,16 @@ class ToCHIR {
     private let delVirtFuncWrapForIncr: VirtualWrapperDepMap = VirtualWrapperDepMap()
     private let ccOutFuncsRawMangle: HashSet<String> = HashSet<String>()
     private var debugFileIndex: UInt64 = 0u64
+    // Each compilation publishes its packages here after lowering them, so this is
+    // only true for the first package of the current compilation.
+    private let firstPackage: Bool
+    private var dumpDirReady: Bool = false
 
     public init(instance: CompilerInstance, pkg: RealASTPackage) {
         this.instance = instance
         this.pkg = Some(pkg)
         this.outputPath = instance.invocation.globalOptions.output
+        this.firstPackage = instance.chirData.map({data => data.GetAllArenaPackages().isEmpty()}) ?? true
     }
 
     public func RunArenaPipeline(): Option<ChirArenaPackage> {
@@ -326,14 +329,18 @@ class ToCHIR {
 
     private func DumpCHIRToFile(arena: ChirArenaPackage, suffix: String): Unit {
         if (!instance.invocation.globalOptions.NeedDumpCHIRToFile()) { return }
-        let directory = if (FileUtil.IsDir(outputPath)) {
+        let ownDirectory = FileUtil.IsDir(outputPath)
+        let directory = if (ownDirectory) {
             FileUtil.JoinPath(outputPath, arena.name + "_CHIR")
         } else {
             FileUtil.GetFileBase(outputPath) + "_CHIR"
         }
-        if (!ToCHIR.clearDumpDir) {
-            if (FileUtil.FileExist(directory)) { FileUtil.RemoveDirectoryRecursively(directory) }
-            ToCHIR.clearDumpDir = true
+        if (!dumpDirReady) {
+            dumpDirReady = true
+            // A file output gives all packages one directory. Later packages keep its dumps.
+            if ((ownDirectory || firstPackage) && FileUtil.FileExist(directory)) {
+                FileUtil.RemoveDirectoryRecursively(directory)
+            }
         }
         let path = FileUtil.JoinPath(directory, debugFileIndex.toString() + "_" + suffix + CHIR_READABLE_FILE_EXTENSION)
         debugFileIndex++

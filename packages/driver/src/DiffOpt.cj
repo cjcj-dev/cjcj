@@ -5,7 +5,7 @@ import std.fs.Directory as FSDirectory
 import std.fs.File
 import cjcj::utils.TryParseInt
 import cjcj::frontend.{DiagnosticEngine, SourceManager}
-import cjcj::option.{ArgList, ArgType, CreateOptionTable, ID, OptionArgInstance, TempFileManager}
+import cjcj::option.{ArgList, ArgType, CreateOptionTable, ID, OptionArgInstance}
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 foreign {
@@ -108,18 +108,8 @@ private func CompileDiffVariant(args: DiffArguments, level: String, output: Stri
 internal func WithDiffVariant(compile: (DiagnosticEngine) -> Bool): Bool {
     var ok = false
     try (diag = DiagnosticEngine()) {
-        var completed = false
-        try {
-            diag.SetSourceManager(SourceManager())
-            ok = compile(diag)
-            completed = true
-        } finally {
-            try {
-                TempFileManager.Instance().DeleteTempFiles()
-            } catch (e: Exception) {
-                if (completed) { throw e }
-            }
-        }
+        diag.SetSourceManager(SourceManager())
+        ok = compile(diag)
     }
     return ok
 }

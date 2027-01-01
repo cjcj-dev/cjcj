@@ -51,21 +51,24 @@ class DiffOptDriverTest {
 
     @TestCase
     func throwingVariantStillCleansUp(): Unit {
-        let manager = TempFileManager.Instance()
-        @Assert(manager.Init(DriverOptions(), false))
+        let sessions = ArrayList<TempFileManager>()
         let diagnostics = ArrayList<DiagnosticEngine>()
         try {
             let _ = WithDiffVariant { diag =>
                 diagnostics.add(diag)
-                throw Exception("compile failed")
+                // Driver.ExecuteCompilation owns its session in the same way.
+                try (session = TempFileManager.Open(DriverOptions(), false).getOrThrow()) {
+                    sessions.add(session)
+                    throw Exception("compile failed")
+                }
+                return false
             }
             @Fail("expected compilation exception")
         } catch (e: Exception) {
             @Expect(e.message, "compile failed")
-            @Expect(manager.IsDeleted())
+            @Expect(sessions[0].IsDeleted())
+            @Expect(!FileUtil.FileExist(sessions[0].GetTempFolder()))
             @Expect(diagnostics[0].isClosed())
-        } finally {
-            manager.DeleteTempFiles()
         }
     }
 }
