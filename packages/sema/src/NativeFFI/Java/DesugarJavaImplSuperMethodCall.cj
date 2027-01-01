@@ -1,6 +1,5 @@
 package cjcj::sema.NativeFFI.Java
 
-import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.NativeFFI.{CreateJavaRefCall, InteropLibBridge, TyOf, Utils}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK}

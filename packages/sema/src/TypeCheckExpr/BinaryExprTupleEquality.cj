@@ -5,7 +5,6 @@ import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
-import cjcj::sema.Desugar.*
 
 internal func HasTupleEqualityOperands(be: BinaryExpr): Bool {
     if (be.op != TokenKind.EQUAL && be.op != TokenKind.NOTEQ) {

@@ -5,7 +5,6 @@ import cjcj::ast.*
 import cjcj::basic.Diagnostic
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
-import cjcj::sema.Desugar.*
 
 private func IsArithmeticIntegerKind(kind: TypeKind): Bool {
     return kind == TypeKind.TYPE_INT8 || kind == TypeKind.TYPE_INT16 || kind == TypeKind.TYPE_INT32 ||

@@ -3,7 +3,6 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.*
-import cjcj::sema.Desugar.*
 
 internal func GetChildBinaryExpr(child: Expr): Option<BinaryExpr> {
     let binary = match (child) {

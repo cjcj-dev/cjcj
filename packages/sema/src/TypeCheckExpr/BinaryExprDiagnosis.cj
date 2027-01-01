@@ -4,7 +4,6 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
-import cjcj::sema.Desugar.*
 
 internal func DiagnoseForBinaryExpr(typeManager: TypeManager, be: BinaryExpr,
     synthesizer: Option<BinaryOperandSynthesizer>, diag: Option<BasicDiagnosticEngine>): Unit {

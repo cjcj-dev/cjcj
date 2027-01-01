@@ -4,7 +4,6 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
-import cjcj::sema.Desugar.*
 import cjcj::utils.CORE_PACKAGE_NAME as UTILS_CORE_PACKAGE_NAME
 import cjcj::utils.STD_LIB_OPTION
 
