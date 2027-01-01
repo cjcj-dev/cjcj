@@ -394,7 +394,7 @@ test('stage1 compiles at -O2 only when the host cjc is cjcj',linux,async t=>{
     const options=argv[argv.indexOf('--override-compile-option')+1];
     assert.equal(argv.includes('--opt-level')?argv[argv.indexOf('--opt-level')+1]:'manifest',selfHosted?'manifest':'1',name);
     assert.match(options,/^--trimpath /,name);
-    assert.equal(options.includes('--fno-chir-devirtualization'),selfHosted,name);
+    assert.doesNotMatch(options,/--fno-chir-devirtualization/,name);
     assert.doesNotMatch(options,/--apc/,name+' leaves partitioning to cjc');
     assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),original,name);
   }

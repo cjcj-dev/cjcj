@@ -854,8 +854,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     const extraCompileOptions = options.stage === 'stage2' ? ['--runtime-abi=legacy-c'] : [];
     // Keep the key=value pair together in both cjpm option parsers.
     if (options.thinlto) extraCompileOptions.push(JSON.stringify('--lto=thin'));
-    // The 0.0.7 seed predates package-qualified $devirt$ clones (8b170ba1d3).
-    if (stage1 && !bootstrapO1) extraCompileOptions.push('--fno-chir-devirtualization');
     // cjpm --incremental decides from source mtimes alone. Give content-identical
     // package directories the mtimes cjpm last saw so a restored target cache is
     // reused, but only when the compiler binaries, stdlib interfaces and cjpm
