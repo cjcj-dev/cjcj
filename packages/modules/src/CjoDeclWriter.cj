@@ -352,7 +352,7 @@ extend ASTWriter {
         if (let Some(ty) <- typeNode.GetTy()) {
             return ty
         }
-        throw IllegalArgumentException("not yet serialized in faithful .cjo writer: type node without semantic type")
+        throw IllegalArgumentException("cannot serialize to .cjo: type node without semantic type")
     }
 
     private func SaveDeclInfo(decl: Decl): FlatBufferOffset {
@@ -396,7 +396,7 @@ extend ASTWriter {
         if ((decl is GenericParamDecl)) {
             return 0u32
         }
-        throw IllegalArgumentException("not yet serialized in faithful .cjo writer: " + ASTKindName(decl.astKind))
+        throw IllegalArgumentException("cannot serialize to .cjo: " + ASTKindName(decl.astKind))
     }
 
     private func SaveFuncInfo(funcDecl: FuncDecl): FlatBufferOffset {
@@ -571,7 +571,7 @@ extend ASTWriter {
 
     func SaveFuncBody(funcDecl: FuncDecl): FlatBufferOffset {
         let body = funcDecl.funcBody ??
-            throw IllegalArgumentException("not yet serialized in faithful .cjo writer: function without body signature")
+            throw IllegalArgumentException("cannot serialize to .cjo: function without body signature")
         return SaveFuncBody(body, Some(funcDecl))
     }
 
@@ -588,7 +588,7 @@ extend ASTWriter {
                 return builder.EndTable()
             }
         }
-        let paramLists = ArrayList<FlatBufferOffset>()
+        let paramLists = ArrayList<FlatBufferOffset>(body.paramLists.size)
         for (paramList in body.paramLists) {
             paramLists.add(SaveFuncParamList(funcDecl, paramList))
         }
@@ -599,10 +599,10 @@ extend ASTWriter {
         var bodyIdx = 0u32
         var captureKind = 0u8
         var always = false
-        if (ShouldSaveFunctionBody(body, funcDecl)) {
-            bodyIdx = SaveExpr(body.body.getOrThrow())
+        if (let Some(block) <- body.body && ShouldSaveFunctionBody(body, funcDecl)) {
+            bodyIdx = SaveExpr(block)
             captureKind = CaptureKindToFlat(body.captureKind)
-            always = ShouldAlwaysLoadFunctionBody(body, funcDecl)
+            always = ShouldAlwaysLoadFunctionBody(funcDecl)
         }
         let retMode = OptionalMode(body.retType.map({ t => t.resolvedMode }) ?? ASTMode.NOT)
         builder.StartTable(6)
@@ -615,8 +615,7 @@ extend ASTWriter {
         return builder.EndTable()
     }
 
-    func ShouldAlwaysLoadFunctionBody(body: FuncBody, funcDecl: Option<FuncDecl>): Bool {
-        let _ = body
+    private func ShouldAlwaysLoadFunctionBody(funcDecl: Option<FuncDecl>): Bool {
         let fd = funcDecl ?? return true
         if (IsGenericInCommonSerialization(fd)) { return true }
         var current: Option<FuncDecl> = Some(fd)
@@ -624,12 +623,9 @@ extend ASTWriter {
             if (NeedsAlwaysLoadedBody(fn)) { return true }
             if (let Some(owner) <- fn.ownerFunc) {
                 current = Some(owner)
-            } else if (fn.outerDecl.flatMap({ decl => decl as FuncDecl }).isSome()) {
-                // Nested functions inside a serialized body are only materialized while
-                // deserializing their enclosing block, so always materialize once reached.
-                return true
             } else {
-                current = None
+                // Nested functions are needed when their enclosing block is loaded.
+                return fn.outerDecl.flatMap({ decl => decl as FuncDecl }).isSome()
             }
         }
         return false
@@ -675,10 +671,11 @@ extend ASTWriter {
     }
 
     func ShouldSaveFunctionBody(body: FuncBody, funcDecl: Option<FuncDecl>): Bool {
-        if (!exportContent || !exportFuncBody || body.body.isNone() || !Ty.IsTyCorrect(body.GetTy())) {
+        let block = body.body ?? return false
+        if (!exportContent || !exportFuncBody || !Ty.IsTyCorrect(body.GetTy())) {
             return false
         }
-        if (BodyContainsInlineAsm(body.body.getOrThrow())) {
+        if (BodyContainsInlineAsm(block)) {
             return false
         }
         if (let Some(fd) <- funcDecl) {
@@ -810,7 +807,7 @@ extend ASTWriter {
     }
 
     // Returns the 1-based expr index of the serialized initializer, or 0 (INVALID_FORMAT_INDEX)
-    // when no faithful expr record is emitted.
+    // when the initializer is omitted.
     private func SaveVarInitializer(varDecl: VarDecl): UInt32 {
         if (!ShouldExportSource(varDecl)) {
             return 0u32
@@ -825,9 +822,9 @@ extend ASTWriter {
     // child under expression exporting; its initializer and irrefutable pattern are always emitted.
     private func SaveVarWithPatternInfo(vpd: VarWithPatternDecl): FlatBufferOffset {
         let value = vpd.initializer ??
-            throw IllegalArgumentException("VarWithPatternDecl without initializer is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: VarWithPatternDecl without initializer")
         let irrefutablePattern = vpd.irrefutablePattern ??
-            throw IllegalArgumentException("VarWithPatternDecl without irrefutablePattern is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: VarWithPatternDecl without irrefutablePattern")
         let initializer = SaveExpr(value)
         let pattern = SavePattern(irrefutablePattern)
         builder.StartTable(4)
@@ -877,9 +874,7 @@ extend ASTWriter {
         return false
     }
 
-    // Serialize a decl's annotations into the Decl.annotations vector (Decl field 10).
-    // Anno/AnnoArg records (schema/ModuleFormat.fbs:305-331). Bounded faithful slice:
-    // built-in annotation kinds plus literal (LitConstExpr) args. Only custom annotations have a target FullId.
+    // Only custom annotations carry a target FullId.
     private func SaveAnnotations(decl: Decl): FlatBufferOffset {
         let annotations = ArrayList<FlatBufferOffset>()
         var hasArkTSOptions = false
@@ -1106,7 +1101,7 @@ extend ASTWriter {
         let aliasedTy = if (let Some(typeNode) <- typeAliasDecl.typeNode) {
             SaveType(typeManager.ObtainsAliasType(Some(typeNode)) ?? TypeNodeTyForSerialization(typeNode))
         } else {
-            throw IllegalArgumentException("not yet serialized in faithful .cjo writer: type alias without target type")
+            throw IllegalArgumentException("cannot serialize to .cjo: type alias without target type")
         }
         // ModuleFormat.fbs AliasInfo fields: 0 aliasedTy.
         builder.StartTable(1)
@@ -1232,7 +1227,7 @@ extend ASTWriter {
         let typeIndex = if (let Some(refType) <- constraint.refType) {
             SaveType(TypeNodeTyForSerialization(refType))
         } else {
-            throw IllegalArgumentException("not yet serialized in faithful .cjo writer: generic constraint without reference type")
+            throw IllegalArgumentException("cannot serialize to .cjo: generic constraint without reference type")
         }
         let begin = PositionBytes(constraint.begin)
         let end = PositionBytes(constraint.end)

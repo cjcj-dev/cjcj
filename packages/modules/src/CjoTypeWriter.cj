@@ -173,7 +173,7 @@ extend ASTWriter {
 
     private func SaveGenericTyInfo(genericTy: GenericsTy): FlatBufferOffset {
         if (let None <- genericTy.decl) {
-            throw IllegalArgumentException("not yet serialized in faithful .cjo writer: generic type without declaration " +
+            throw IllegalArgumentException("cannot serialize to .cjo: generic type without declaration " +
                 genericTy.String())
         }
         let uppers = SaveSortedUpperBounds(genericTy)
@@ -215,7 +215,7 @@ extend ASTWriter {
 
     private func CompositeTyFullId(ty: Ty): FlatBufferOffset {
         if (let None <- Ty.GetDeclPtrOfTy(Some(ty))) {
-            throw IllegalArgumentException("not yet serialized in faithful .cjo writer: composite type without declaration " +
+            throw IllegalArgumentException("cannot serialize to .cjo: composite type without declaration " +
                 ty.String())
         }
         let decl = Ty.GetDeclPtrOfTy(Some(ty)).getOrThrow()
@@ -243,7 +243,7 @@ extend ASTWriter {
         let pkgName = if (decl.fullPackageName.isEmpty()) { currentPackageName } else { decl.fullPackageName }
         if (pkgName == currentPackageName) {
             if (!IsSupportedSerializedDecl(decl)) {
-                throw IllegalArgumentException("not yet serialized in faithful .cjo writer: local type reference " +
+                throw IllegalArgumentException("cannot serialize to .cjo: local type reference " +
                     ASTKindName(decl.astKind))
             }
             return SaveFullId(LOCAL_PACKAGE_INDEX, "", PreSaveDecl(decl))

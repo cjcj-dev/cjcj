@@ -424,6 +424,65 @@ class CjoFuncBodyAlwaysFlagTest {
     }
 
     @TestCase
+    func DirectDefaultHelperImportRequiresLegacyProducer(): Unit {
+        let pkg = Package("helpers")
+        let file = File()
+        file.filePath = "helpers.cj"
+        file.begin = Position(7, 1, 1)
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let ty = PrimitiveTy(TypeKind.TYPE_INT64)
+        let owner = MakeFunc("owner", file, pkg.fullPackageName, ty)
+        owner.isInline = true
+        file.decls.add(owner)
+        let helper = MakeFunc("helper", file, pkg.fullPackageName, ty)
+        helper.ownerFunc = owner
+        helper.EnableAttr(AstAttribute.HAS_INITIAL)
+        helper.isInline = true
+        let param = CreateFuncParam("x", None, None, ty)
+        param.begin = file.begin
+        param.curFile = file
+        param.fullPackageName = pkg.fullPackageName
+        param.desugarDecl = helper
+        owner.funcBody.getOrThrow().paramLists[0].params.add(param)
+
+        let services = CjoRoundTripServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O2,
+            diag: services, typeManager: services)
+        let (always, bodyIdx) = ReadAlwaysAndBodyIdx(data)["helper"]
+        @Assert(!always && bodyIdx != 0u32)
+        let reader = CjoFlatBuffer(data)
+        let decls = reader.VectorField(reader.RootTable(), Int64(MF_PACKAGE_VT_ALLDECLS))
+        var wire = 0u32
+        for (i in 0..reader.VectorLength(decls)) {
+            let table = reader.VectorOffsetElement(decls, i)
+            if (reader.StringField(table, Int64(MF_DECL_VT_IDENTIFIER)) == "helper") { wire = UInt32(i + 1) }
+        }
+        @Assert(wire != 0u32)
+
+        // Change only the producer string, leaving the ABI and body flags identical.
+        let pos = reader.OffsetField(reader.RootTable(), Int64(MF_PACKAGE_VT_VERSION))
+        @Assert(reader.StringAt(pos).size >= 5)
+        for ((producer, expected) in [("0.0.6", true), ("0.0.7", false), ("", false)]) {
+            for (i in 0..4) { data[pos + i] = 0u8 }
+            data[pos] = UInt8(producer.size)
+            for (i in 0..producer.size) { data[pos + 4 + i] = producer[i] }
+            data[pos + 4 + producer.size] = 0u8
+            @Assert(reader.StringAt(pos), producer)
+            let loader = CjoSignatureMaterializer("helpers", Package("helpers"), HashMap<UInt32, File>(),
+                HashMap<UInt64, File>(), ArrayList<Package>(), HashMap<String, PackageDecl>(),
+                HashMap<String, HashMap<String, Decl>>(), services, services, canInline: false)
+            @Assert(loader.LoadPackageDependencies(data))
+            let decl = loader.MaterializeDeclByWireIndex(wire).getOrThrow()
+            let body = (decl as FuncDecl).getOrThrow().funcBody.getOrThrow()
+            @Assert(body.hasSerializedBody && decl.TestAttr(AstAttribute.HAS_INITIAL))
+            @Expect(body.body.isSome(), expected)
+            @Expect(decl.TestAttr(AstAttribute.SRC_IMPORTED), expected)
+        }
+    }
+
+    @TestCase
     func WriterPersistsAlwaysOnlyForRequiredFunctionBodies(): Unit {
         let pkg = Package("std.core")
         let file = File()

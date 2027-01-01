@@ -25,6 +25,7 @@ public open class CjoSignatureMaterializer {
     var flatAllTypes: Int64 = -1
     var flatAllExprs: Int64 = -1
     var flatImports: Int64 = -1
+    var legacyDefaultBodies = false
     var flatImportNames: Array<Option<String>> = Array<Option<String>>()
     var flatImportExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
     var flatImportExportMapsEpoch: Int64 = -1
@@ -692,6 +693,9 @@ extend CjoSignatureMaterializer {
     func SetFlatPackage(reader: CjoFlatBuffer): Unit {
         flat = Some(reader)
         let root = reader.RootTable()
+        // Only the seed producer omitted FuncBody.always. The ABI triplet does not identify it.
+        let producer = reader.StringField(root, Int64(MF_PACKAGE_VT_VERSION))
+        legacyDefaultBodies = producer == "0.0.6" || producer == "v0.0.6"
         flatAllTypes = reader.VectorField(root, 18)
         flatAllDecls = reader.VectorField(root, 20)
         flatAllExprs = reader.VectorField(root, 22)

@@ -62,10 +62,6 @@ extend ASTWriter {
         return exprIndex
     }
 
-    // Per-kind dispatch. Bounded faithful slice: RefExpr, MemberAccess, CallExpr, UnaryExpr,
-    // BinaryExpr, SubscriptExpr, AssignExpr, JumpExpr, PointerExpr, TypeConvExpr, ThrowExpr, SpawnExpr, TryExpr, WhileExpr, DoWhileExpr,
-    // MatchExpr, ForInExpr, IfExpr, Block, ReturnExpr, LitConstExpr, ArrayLit, TupleLit. Other kinds throw
-    // a package_unsupport_save diagnostic through SaveUnsupportExpr.
     private func SaveExprByKind(realExpr: Expr, overflowStrategy: OverflowStrategy): FlatBufferOffset {
         let nodeInfo = PackNodeInfo(realExpr)
         nodeInfo.mapExpr = if (let Some(jump) <- (realExpr as JumpExpr)) {
@@ -236,7 +232,7 @@ extend ASTWriter {
     // nested FuncBody and supportMock flag; ExprInfo_LambdaInfo's union tag value is 7.
     private func SaveExpression(le: LambdaExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let body = le.funcBody ??
-            throw IllegalArgumentException("LambdaExpr without FuncBody is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: LambdaExpr without FuncBody")
         let funcBody = SaveFuncBody(body)
         let info = CreateLambdaInfo(builder, funcBody, le.TestAttr(Attribute.MOCK_SUPPORTED))
 
@@ -247,7 +243,7 @@ extend ASTWriter {
     // carries only OP_KIND_MAP.at(ue.op). ExprInfo_UnaryInfo's union tag value is 2 (fbs:412-438).
     private func SaveExpression(ue: UnaryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let expr = ue.expr ??
-            throw IllegalArgumentException("UnaryExpr without operand is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: UnaryExpr without operand")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(expr))
         let operandsVec = builder.CreateVectorU32(operands)
@@ -271,9 +267,9 @@ extend ASTWriter {
     // elseBody-or-INVALID_FORMAT_INDEX. There is no IfExprInfo table in ModuleFormat.fbs.
     private func SaveExpression(ie: IfExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let condExpr = ie.condExpr ??
-            throw IllegalArgumentException("IfExpr without condition is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: IfExpr without condition")
         let thenBody = ie.thenBody ??
-            throw IllegalArgumentException("IfExpr without then body is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: IfExpr without then body")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(condExpr))
         operands.add(SaveExpr(thenBody))
@@ -288,7 +284,7 @@ extend ASTWriter {
     // ExprKind_ThrowExpr is index 17 of enum ExprKind (ModuleFormat.fbs:333-373).
     private func SaveExpression(te: ThrowExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let expr = te.expr ??
-            throw IllegalArgumentException("ThrowExpr without expr is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: ThrowExpr without expr")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(expr))
         let operandsVec = builder.CreateVectorU32(operands)
@@ -323,7 +319,7 @@ extend ASTWriter {
     // optional algebraic-effect handlers (ExprInfo_TryInfo's union tag value is 15).
     private func SaveExpression(te: TryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let tryBlock = te.tryBlock ??
-            throw IllegalArgumentException("TryExpr without tryBlock is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: TryExpr without tryBlock")
         let resources = ArrayList<FlatBufferOffset>()
         for (resource in te.resourceSpec) {
             let declIndex = GetDeclIndex(resource)
@@ -453,7 +449,7 @@ extend ASTWriter {
     // initializer, and LetPatternDestructorInfo owns the serialized pattern list (fbs:490-492).
     private func SaveExpression(lpd: LetPatternDestructor, nodeInfo: NodeInfo): FlatBufferOffset {
         let value = lpd.initializer ??
-            throw IllegalArgumentException("LetPatternDestructor without initializer is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: LetPatternDestructor without initializer")
         let patterns = ArrayList<FlatBufferOffset>()
         for (pattern in lpd.patterns) {
             patterns.add(SavePattern(pattern))
@@ -474,11 +470,11 @@ extend ASTWriter {
     // (ModuleFormat.fbs:493-496, union tag 17). SaveExpr has already unwrapped desugarExpr.
     private func SaveExpression(fie: ForInExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let loopPattern = fie.pattern ??
-            throw IllegalArgumentException("ForInExpr without pattern is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: ForInExpr without pattern")
         let inExpression = fie.inExpression ??
-            throw IllegalArgumentException("ForInExpr without inExpression is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: ForInExpr without inExpression")
         let body = fie.body ??
-            throw IllegalArgumentException("ForInExpr without body is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: ForInExpr without body")
         let pattern = SavePattern(loopPattern)
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(inExpression))
@@ -496,9 +492,9 @@ extend ASTWriter {
     // rightExpr; AssignInfo carries isCompound plus OP_KIND_MAP.at(ae.op).
     private func SaveExpression(ae: AssignExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let leftValue = ae.leftValue ??
-            throw IllegalArgumentException("AssignExpr without leftValue is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: AssignExpr without leftValue")
         let rightExpr = ae.rightExpr ??
-            throw IllegalArgumentException("AssignExpr without rightExpr is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: AssignExpr without rightExpr")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(leftValue))
         operands.add(SaveExpr(rightExpr))
@@ -512,7 +508,7 @@ extend ASTWriter {
     // ExprKind_TypeConvExpr is index 16 of enum ExprKind (ModuleFormat.fbs:333-373).
     private func SaveExpression(tce: TypeConvExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let expr = tce.expr ??
-            throw IllegalArgumentException("TypeConvExpr without expr is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: TypeConvExpr without expr")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(expr))
         let operandsVec = builder.CreateVectorU32(operands)
@@ -524,7 +520,7 @@ extend ASTWriter {
     // thread-context arg. SpawnInfo owns futureObj as a local FullId after the VarDecl is serialized.
     private func SaveExpression(se: SpawnExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let futureObj = se.futureObj ??
-            throw IllegalArgumentException("SpawnExpr without futureObj is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: SpawnExpr without futureObj")
         let operands = ArrayList<UInt32>()
         if (let Some(arg) <- se.arg) {
             operands.add(SaveExpr(arg))
@@ -540,9 +536,9 @@ extend ASTWriter {
     // Operands are condExpr and body.
     private func SaveExpression(we: WhileExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let condExpr = we.condExpr ??
-            throw IllegalArgumentException("WhileExpr without condition is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: WhileExpr without condition")
         let body = we.body ??
-            throw IllegalArgumentException("WhileExpr without body is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: WhileExpr without body")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(condExpr))
         operands.add(SaveExpr(body))
@@ -554,9 +550,9 @@ extend ASTWriter {
     // Operands are body and condExpr.
     private func SaveExpression(dwe: DoWhileExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let body = dwe.body ??
-            throw IllegalArgumentException("DoWhileExpr without body is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: DoWhileExpr without body")
         let condExpr = dwe.condExpr ??
-            throw IllegalArgumentException("DoWhileExpr without condition is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: DoWhileExpr without condition")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(body))
         operands.add(SaveExpr(condExpr))
@@ -568,9 +564,9 @@ extend ASTWriter {
     // Lowered tuple comparisons rely on SIDE_EFFECT to evaluate mapped bases only once.
     private func SaveExpression(be: BinaryExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let leftExpr = be.leftExpr ??
-            throw IllegalArgumentException("BinaryExpr without left operand is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: BinaryExpr without left operand")
         let rightExpr = be.rightExpr ??
-            throw IllegalArgumentException("BinaryExpr without right operand is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: BinaryExpr without right operand")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(leftExpr))
         operands.add(SaveExpr(rightExpr))
@@ -584,7 +580,7 @@ extend ASTWriter {
     // indexExprs; SubscriptInfo carries isTupleAccess (ExprInfo union tag 12).
     private func SaveExpression(se: SubscriptExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let baseExpr = se.baseExpr ??
-            throw IllegalArgumentException("SubscriptExpr without baseExpr is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: SubscriptExpr without baseExpr")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(baseExpr))
         for (indexExpr in se.indexExprs) {
@@ -641,7 +637,7 @@ extend ASTWriter {
     // ModuleFormat.fbs:433-436 and ExprInfo_CallInfo's union tag value is 1 (fbs:412-432).
     private func SaveExpression(ce: CallExpr, nodeInfo: NodeInfo): FlatBufferOffset {
         let baseFunc = ce.baseFunc ??
-            throw IllegalArgumentException("CallExpr without baseFunc is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: CallExpr without baseFunc")
         let operands = ArrayList<UInt32>()
         operands.add(SaveExpr(baseFunc))
         if (let Some(desugarArgs) <- ce.desugarArgs) {
@@ -669,7 +665,7 @@ extend ASTWriter {
         let operands = ArrayList<UInt32>()
         if (!isDefaultVal) {
             let value = arg.expr ??
-                throw IllegalArgumentException("FuncArg without expr is not supported in faithful .cjo writer")
+                throw IllegalArgumentException("cannot serialize to .cjo: FuncArg without expr")
             operands.add(SaveExpr(value))
         }
         let operandsVec = builder.CreateVectorU32(operands)
@@ -719,7 +715,7 @@ extend ASTWriter {
     // operatorCallExpr; types contains the pattern ty at index 0 (fbs:527-536).
     private func SaveConstPattern(cp: ConstPattern): FlatBufferOffset {
         let literal = cp.literal ??
-            throw IllegalArgumentException("ConstPattern without literal is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: ConstPattern without literal")
         let exprs = ArrayList<UInt32>()
         exprs.add(SaveExpr(literal))
         if (let Some(operatorCallExpr) <- cp.operatorCallExpr) {
@@ -738,7 +734,7 @@ extend ASTWriter {
     // serializes the bound variable ty through the regular declaration/type path.
     private func SaveVarPattern(vp: VarPattern): FlatBufferOffset {
         let varDecl = vp.varDecl ??
-            throw IllegalArgumentException("VarPattern without VarDecl is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: VarPattern without VarDecl")
         let declIndex = GetDeclIndex(varDecl)
         let exprs = ArrayList<UInt32>()
         exprs.add(declIndex)
@@ -757,7 +753,7 @@ extend ASTWriter {
 
     private func SaveTypePattern(tp: TypePattern): FlatBufferOffset {
         let child = tp.pattern ??
-            throw IllegalArgumentException("TypePattern without child pattern is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: TypePattern without child pattern")
         let patterns = ArrayList<FlatBufferOffset>()
         patterns.add(SavePattern(child))
         let patternsVec = builder.CreateVectorOffsets(patterns)
@@ -767,7 +763,7 @@ extend ASTWriter {
 
     private func SaveEnumPattern(ep: EnumPattern): FlatBufferOffset {
         let ctor = ep.constructor ??
-            throw IllegalArgumentException("EnumPattern without constructor is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: EnumPattern without constructor")
         let exprs = ArrayList<UInt32>()
         exprs.add(SaveExpr(ctor))
         let exprsVec = builder.CreateVectorU32(exprs)
@@ -837,7 +833,7 @@ extend ASTWriter {
     // built and closed before the parent Expr table opens.
     private func SaveExpression(ma: MemberAccess, nodeInfo: NodeInfo): FlatBufferOffset {
         let baseExpr = ma.baseExpr ??
-            throw IllegalArgumentException("MemberAccess without base expr is not supported in faithful .cjo writer")
+            throw IllegalArgumentException("cannot serialize to .cjo: MemberAccess without base expr")
         let baseIdx = SaveExpr(baseExpr)
         let operands = ArrayList<UInt32>()
         operands.add(baseIdx)

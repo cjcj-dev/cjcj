@@ -266,7 +266,7 @@ extend CjoSignatureMaterializer {
         if (infoTable >= 0) {
             let bodyTable = reader.OffsetField(infoTable, 4)
             if (bodyTable >= 0) {
-                le.funcBody = Some(LoadFlatFuncBody(reader, bodyTable, None, false, true))
+                le.funcBody = Some(LoadFlatFuncBody(reader, bodyTable, None, importSrcCode))
             }
             if (reader.U8Field(infoTable, 6, 0u8) != 0u8) {
                 le.EnableAttr(Attribute.MOCK_SUPPORTED)

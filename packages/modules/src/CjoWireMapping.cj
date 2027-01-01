@@ -201,7 +201,7 @@ func OperatorKindToFlat(kind: TokenKind): UInt8 {
         case TokenKind.BITOR_ASSIGN => 41u8
         case TokenKind.AND_ASSIGN => 42u8
         case TokenKind.OR_ASSIGN => 43u8
-        case _ => throw IllegalArgumentException("not yet serialized in faithful .cjo writer: operator " + TokenKindLiteral(kind))
+        case _ => throw IllegalArgumentException("cannot serialize to .cjo: operator " + TokenKindLiteral(kind))
     }
 }
 

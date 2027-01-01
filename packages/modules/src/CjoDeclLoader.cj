@@ -143,10 +143,7 @@ extend CjoSignatureMaterializer {
         ApplyFlatDeclHash(reader, record, decl)
     }
 
-    // Loads the Decl.annotations vector (Decl field 10 -> vtable slot 24) onto the decl.
-    // Mirrors ASTLoader::ASTLoaderImpl::LoadDeclBasicInfo annotation loop (ASTLoader.cpp:628-638)
-    // and LoadAnnotation/LoadAnnotationArgs (ASTLoader.cpp:641-708). Bounded faithful slice:
-    // built-in annotation kinds plus literal (LitConstExpr) args, matching the writer slice.
+    // Decode the built-in annotations and literal arguments emitted by SaveAnnotations.
     private func ApplyFlatAnnotations(reader: CjoFlatBuffer, record: CjoFlatDecl, decl: Decl): Unit {
         decl.DisableAttr(Attribute.ARKTS)
         let annos = reader.VectorField(record.table, 24)
@@ -488,11 +485,7 @@ extend CjoSignatureMaterializer {
             throw IllegalStateException("FlatBuffer package index ${pkgIndex} is not registered for package '${packageName}'")
         }
         let fullPackageName = reader.StringAt(reader.VectorOffsetElement(flatImports, importOffset))
-        let importedPackage = FindImportedPackage(fullPackageName)
-        if (let None <- importedPackage) {
-            return None
-        }
-        let imported = importedPackage.getOrThrow()
+        let imported = FindImportedPackage(fullPackageName) ?? return None
         if (Int64(fileIndex) >= imported.files.size) {
             throw IllegalStateException("FlatBuffer file index ${fileIndex} is out of range for package '${fullPackageName}'")
         }
@@ -685,8 +678,7 @@ extend CjoSignatureMaterializer {
             throw IllegalStateException("FlatBuffer FuncDecl '${reader.StringField(record.table, 18)}' has no FuncBody")
         }
         let shouldImportBody = ShouldImportFlatFuncBody(reader, bodyTable, funcDecl)
-        let body = LoadFlatFuncBody(reader, bodyTable, Some(funcDecl), funcDecl.isInline, shouldImportBody)
-        body.funcDecl = Some(funcDecl)
+        let body = LoadFlatFuncBody(reader, bodyTable, Some(funcDecl), shouldImportBody)
         funcDecl.funcBody = Some(body)
         SetFlatGeneric(reader, record, funcDecl)
         if (importSrcCode && !shouldImportBody && body.hasSerializedBody) {
@@ -771,7 +763,7 @@ extend CjoSignatureMaterializer {
 
     private func ShouldImportFlatFuncBody(reader: CjoFlatBuffer, bodyTable: Int64, funcDecl: FuncDecl): Bool {
         if (!importSrcCode) { return false }
-        let always = reader.U8Field(bodyTable, 10, 0u8) != 0u8
+        let always = reader.U8Field(bodyTable, Int64(MF_FUNC_BODY_VT_ALWAYS), 0u8) != 0u8
         if (always || funcDecl.isInline || funcDecl.isConst) { return true }
         if (loadingExprBodyDepth > 0 || ownerForcedBodyImport) { return true }
         if (funcDecl.TestAttr(Attribute.DEFAULT)) { return true }
@@ -780,11 +772,8 @@ extend CjoSignatureMaterializer {
             funcDecl.TestAttr(Attribute.CONTAINS_MOCK_CREATION_CALL))) {
             return true
         }
-        // Compatibility with legacy .cjo files (e.g. v0.0.6 seed) where FuncBody.always was never set:
-        // a default-param helper referenced directly outside its owner's param list belongs to an
-        // actively deserialized expression and must keep its body.
-        if (!inParamDesugarLoad && funcDecl.TestAttr(Attribute.HAS_INITIAL)) { return true }
-        return false
+        // A directly referenced legacy helper has no owner to request its body.
+        return legacyDefaultBodies && !inParamDesugarLoad && funcDecl.TestAttr(Attribute.HAS_INITIAL)
     }
 
     private func IsFlatCPointerExtend(reader: CjoFlatBuffer, record: CjoFlatDecl): Bool {
@@ -797,20 +786,12 @@ extend CjoSignatureMaterializer {
         return typeTable >= 0 && reader.U16Field(typeTable, 4, 0u16) == MF_TYPE_KIND_C_POINTER
     }
 
-    // Loads FuncBody.body (fbs FuncBody field 2 / slot 8 = body expr index), gated by the current
-    // selfhost shouldImportBody path. On import, the loaded Block is the un-wrapped funcBody.body
-    // (LoadExpr<Block>, no dummy-RefExpr wrap), and every nested ReturnExpr's refFuncBody is set to
-    // this funcBody (ExprLoader.cpp:500-509).
     func LoadFlatFuncBody(reader: CjoFlatBuffer, bodyTable: Int64, funcDecl: Option<FuncDecl>,
-        isInline: Bool, isConst: Bool): FuncBody {
+        shouldImportBody: Bool): FuncBody {
         let body = FuncBody()
-        let always = reader.U8Field(bodyTable, 10, 0u8) != 0u8
-        let shouldImportBody = importSrcCode && (always || isInline || isConst)
         LoadFlatFuncParamLists(reader, bodyTable, body, shouldImportBody)
         body.captureKind = FlatCaptureKind(reader.U8Field(bodyTable, 12, 0u8))
-        if (let Some(fd) <- funcDecl) {
-            body.funcDecl = Some(fd)
-        }
+        body.funcDecl = funcDecl
         LoadFlatFuncBodyContent(reader, bodyTable, shouldImportBody, body)
         body.EnableAttr(Attribute.IMPORTED)
         return body
@@ -870,10 +851,12 @@ extend CjoSignatureMaterializer {
         let list = FuncParamList()
         let receiverIndex = reader.U32Field(listTable, 8, 0u32)
         if (receiverIndex != 0u32) {
-            let record = GetFormatDeclByIndexImpl(receiverIndex).getOrThrow()
+            let record = GetFormatDeclByIndexImpl(receiverIndex) ?? throw IllegalStateException("missing CJO receiver")
             if (record.kind != 14u16) { throw IllegalStateException("invalid CJO receiver declaration") }
-            list.thisParam = EnsureFlatDecl(record).getOrThrow() as ThisParam
-            if (list.thisParam.getOrThrow().resolvedMode == ASTMode.NOT) {
+            let receiver = EnsureFlatDecl(record).flatMap({ decl => decl as ThisParam }) ??
+                throw IllegalStateException("invalid CJO receiver declaration")
+            list.thisParam = receiver
+            if (receiver.resolvedMode == ASTMode.NOT) {
                 throw IllegalStateException("missing CJO receiver mode")
             }
         }
@@ -1254,13 +1237,14 @@ extend CjoSignatureMaterializer {
         }
         let exportIdDeclMap = GetCurrentExportIdDeclMap()
         let key = if (decl.exportId.isEmpty()) { decl.identifier.Val() } else { decl.exportId }
-        if (let None <- exportIdDeclMap.get(key)) {
+        let existingDecl = if (let Some(existing) <- exportIdDeclMap.get(key)) {
+            existing
+        } else {
             if (isLoadCache) { pendingCacheExports.add(key) }
             exportIdDeclMap[key] = decl
             return
         }
         if (decl.exportId.isEmpty()) { return }
-        let existingDecl = exportIdDeclMap.get(key).getOrThrow()
         var reportError = existingDecl != decl && importSrcCode
         reportError = reportError && !isChirNow
         if (decl.TestAttr(Attribute.FROM_COMMON_PART)) {
