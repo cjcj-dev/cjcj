@@ -230,7 +230,7 @@ public struct BackendOptions {
         }
         let pipeline = ArrayList<String>([defaultPass])
         if (opts.enableCoverage) { pipeline.add("insert-gcov-profiling") }
-        if (opts.EnableAsan()) { pipeline.add("asan-module") }
+        if (opts.EnableAsan()) { pipeline.add("asan") }
         if (opts.EnableTsan()) { pipeline.add("cj-tsan") }
         if (opts.EnableHwAsan()) { pipeline.add("hwasan") }
         if (!opts.optPassOptions.isEmpty()) { pipeline.add(opts.optPassOptions) }

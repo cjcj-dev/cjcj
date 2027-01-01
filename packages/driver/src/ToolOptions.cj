@@ -90,7 +90,7 @@ public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, d
 
 public func OPTSetNewPassManagerOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     SetOptionIf(setOptionHandler, driverOptions.enableCoverage, "-insert-gcov-profiling")
-    SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-asan-module")
+    SetOptionIf(setOptionHandler, driverOptions.EnableAsan(), "-asan")
     SetOptionIf(setOptionHandler, driverOptions.EnableTsan(), "-cj-tsan")
     SetOptionIf(setOptionHandler, driverOptions.EnableHwAsan(), "-hwasan")
     SetOptionIf(setOptionHandler, !driverOptions.optPassOptions.isEmpty(), "-" + driverOptions.optPassOptions)
