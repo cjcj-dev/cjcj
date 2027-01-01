@@ -7,7 +7,7 @@ import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{CreateIsPtrNullCheckCall, InteropLibBridge, WithinFile}
 
 public class JMethodIdCache {
-    private static var nextId: Int64 = 0
+    private var nextId: Int64 = 0
     private let importManager: SemaImportManager
     private let typeManager: TypeManager
     private let ilib: InteropLibBridge
@@ -24,8 +24,8 @@ public class JMethodIdCache {
     }
 
     private func GetNewAccessorName(method: JavaMemberSignature): String {
-        let id = JMethodIdCache.nextId
-        JMethodIdCache.nextId = id + 1
+        let id = nextId
+        nextId++
         return "jmethod$" + method.UnqualifiedTypeName() + "$$" + method.name + "${id}"
     }
 
