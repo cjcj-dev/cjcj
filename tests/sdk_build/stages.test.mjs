@@ -59,7 +59,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
   }
   assert.equal(pins.repos.cjcjRuntime.url,'https://github.com/cjcj-dev/cjcj-runtime.git');
   assert.equal(pins.repos.cjcjRuntime.sha,'7e5ff52d7b0fcfbde71639e353cb8a77224290f4');
-  assert.equal(pins.repos.tools.sha,'db6eed29e0ac6e1c80cbe6f8079bf037095c17aa');
+  assert.equal(pins.repos.tools.sha,'b89fb93526a79e507bb6e9bfe5904729f4a4335a');
 });
 
 test('runtime pin supports stdlib builds without external bounds sources',()=>{
