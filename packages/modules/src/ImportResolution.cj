@@ -29,14 +29,29 @@ extend ImportManager {
         depPkgCjdPaths[fullPackageName] = cjoPath[0..end] + CJ_D_FILE_EXTENSION
     }
 
-    func GetPackageCjo(importSpec: ImportSpec): (String, String) {
+    func GetPackageCjo(
+        importSpec: ImportSpec,
+        allowHostFallback!: Bool = false,
+        allowStdMacroHostFallback!: Bool = false
+    ): (String, String, Bool) {
         let mapped = GetPackageNameByImport(importSpec)
         if (!mapped.isEmpty()) {
-            return (mapped, FindCjoPath(mapped))
+            let targetPath = FindCjoPath(mapped)
+            if (!targetPath.isEmpty()) {
+                return (mapped, targetPath, false)
+            }
+            if (allowHostFallback || (allowStdMacroHostFallback && IsStdMacroPackage(mapped))) {
+                let hostPath = FindHostCjoPath(mapped)
+                if (!hostPath.isEmpty()) {
+                    return (mapped, hostPath, true)
+                }
+            }
+            return (mapped, "", false)
         }
         var cjoPath = ""
         var cjoPackageName = ""
         var inGroupPackageName = ""
+        var fromHost = false
         for (candidate in importSpec.content.GetPossiblePackageNames()) {
             cjoPackageName = candidate
             if (inGroupPackageName.isEmpty() && GetPackageInfo(cjoPackageName).isSome()) {
@@ -46,16 +61,25 @@ extend ImportManager {
             if (!cjoPath.isEmpty()) {
                 break
             }
+            if (allowHostFallback || (allowStdMacroHostFallback && IsStdMacroPackage(cjoPackageName))) {
+                let hostPath = FindHostCjoPath(cjoPackageName)
+                if (!hostPath.isEmpty()) {
+                    cjoPath = hostPath
+                    fromHost = true
+                    break
+                }
+            }
         }
         if (!inGroupPackageName.isEmpty() && inGroupPackageName != cjoPackageName) {
             cjoPackageName = inGroupPackageName
             cjoPath = ""
+            fromHost = false
         }
         if (cjoPackageName.isEmpty()) {
             cjoPackageName = importSpec.content.GetImportedPackageName()
         }
         AddImportedPackageName(importSpec, cjoPackageName)
-        return (cjoPackageName, cjoPath)
+        return (cjoPackageName, cjoPath, fromHost)
     }
 
     func ResolveImportedPackages(packages: ArrayList<Package>): Bool {
@@ -393,15 +417,27 @@ extend ImportManager {
                 continue
             }
             let isVisibleImport = importSpec.IsReExport() && IsVisibleFromPackage(importSpec, relation)
-            let packageAndPath = GetPackageCjo(importSpec)
-            let fullPackageName = packageAndPath[0]
-            let cjoPath = packageAndPath[1]
+            let allowStdMacroHostFallback = !rootPkg.isMacroPackage
+            let allowHostFallback = !rootPkg.isMacroPackage && isMacroRelated && !isVisibleImport
+            let (fullPackageName, cjoPath, fromHost) = GetPackageCjo(
+                importSpec,
+                allowHostFallback: allowHostFallback,
+                allowStdMacroHostFallback: allowStdMacroHostFallback
+            )
             if (!cjoPath.isEmpty()) {
                 SaveDepPkgCjoPath(fullPackageName, cjoPath)
             }
+            let isMainPartPkgForTestPkg = globalOptions.compileTestsOnly && IsTestPackage(curPkg.fullPackageName) &&
+                GetMainPartPkgNameForTestPkg(curPkg.fullPackageName) == fullPackageName
             if (let Some(importPkg) <- GetPackage(fullPackageName)) {
                 if (importPkg.TestAttr(Attribute.IMPORTED) && !importPkg.TestAttr(Attribute.TOOL_ADD) &&
                     cjoPath.isEmpty()) {
+                    if (IsLoadedFromHostModules(fullPackageName)) {
+                        let _ = CheckCjoPathLegality(importSpec, "", fullPackageName, isRecursive,
+                            isMainPartPkgForTestPkg)
+                        success = false
+                        continue
+                    }
                     throw IllegalStateException("already-parsed imported package has empty cjo path")
                 }
                 if (!importPkg.TestAttr(Attribute.IMPORTED) && curPkg.TestAttr(Attribute.IMPORTED)) {
@@ -418,21 +454,22 @@ extend ImportManager {
                 }
                 continue
             }
-            let isMainPartPkgForTestPkg = globalOptions.compileTestsOnly && IsTestPackage(curPkg.fullPackageName) &&
-                GetMainPartPkgNameForTestPkg(curPkg.fullPackageName) == fullPackageName
             if (!CheckCjoPathLegality(importSpec, cjoPath, fullPackageName, isRecursive, isMainPartPkgForTestPkg) ||
                 !LoadImportedPackageFromCjo(fullPackageName, cjoPath, window)) {
                 success = false
                 continue
             }
             if (let Some(importPkg) <- GetPackage(fullPackageName)) {
+                if (fromHost) {
+                    SetLoadedFromHostModules(fullPackageName, true)
+                }
                 if (importPkg.isMacroPackage && isRecursive && !isVisibleImport && isMacroRelated) {
                     RemovePackage(fullPackageName, importPkg)
                     continue
                 }
                 let macroReExportCommonPackage = isVisibleImport && isMacroRelated && !importPkg.isMacroPackage
-                if ((!IsMacroRelatedPackageName(curPkg.fullPackageName) && !importPkg.isMacroPackage) ||
-                    rootPkg.isMacroPackage || macroReExportCommonPackage) {
+                if (!fromHost && ((!IsMacroRelatedPackageName(curPkg.fullPackageName) && !importPkg.isMacroPackage) ||
+                    rootPkg.isMacroPackage || macroReExportCommonPackage)) {
                     HandleStdPackage(fullPackageName, cjoPath, isRecursive: isRecursive)
                     for (depStdPkg in importPkg.GetAllDependentStdPkgs()) {
                         HandleStdPackage(depStdPkg, FindAndSaveDepStdCjoPath(depStdPkg), isRecursive: true)
@@ -452,7 +489,8 @@ extend ImportManager {
         if (let Some(root) <- curPackage) {
             shouldPromoteMacroUse = root.isMacroPackage || (isUsedAsCommon && !pkg.isMacroPackage)
         }
-        if (IsOnlyUsedByMacro(pkg.fullPackageName) && shouldPromoteMacroUse) {
+        if (IsOnlyUsedByMacro(pkg.fullPackageName) && shouldPromoteMacroUse &&
+            !IsLoadedFromHostModules(pkg.fullPackageName)) {
             SetOnlyUsedByMacro(pkg.fullPackageName, false)
             HandleStdPackage(pkg.fullPackageName, filePath, isRecursive: isRecursive)
             for (depStdPkg in pkg.GetAllDependentStdPkgs()) {
@@ -527,6 +565,9 @@ extend ImportManager {
     }
 
     private func FindAndSaveDepStdCjoPath(fullPackageName: String): String {
+        if (IsLoadedFromHostModules(fullPackageName)) {
+            return ""
+        }
         if (let Some(cachedPath) <- cjoFilePaths.get(fullPackageName)) {
             return cachedPath
         }
@@ -538,6 +579,9 @@ extend ImportManager {
     }
 
     func HandleStdPackage(fullPackageName: String, cjoPath: String, isRecursive!: Bool = false): Unit {
+        if (IsLoadedFromHostModules(fullPackageName)) {
+            return
+        }
         let depType = if (isRecursive) { DepType.INDIRECT } else { DepType.DIRECT }
         if (let Some(entry) <- stdDepsMap.get(cjoPath)) {
             if (entry.depType != depType) {

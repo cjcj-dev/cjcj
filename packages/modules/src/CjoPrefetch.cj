@@ -112,14 +112,28 @@ extend ImportManager {
         if (globalOptions.GetJobs() <= 1u64) { return window }
         let paths = window.paths
         let seen = HashSet<String>()
+        let isMacroRelated = pkg.isMacroPackage || IsMacroRelatedPackageName(pkg.fullPackageName)
+        let rootPkg = curPackage
+        let allowStdMacroHostFallback = if (let Some(root) <- rootPkg) { !root.isMacroPackage } else { false }
+        let relation = if (let Some(root) <- rootPkg) {
+            GetPackageRelation(root.fullPackageName, pkg.fullPackageName)
+        } else {
+            PackageRelation.NONE
+        }
         // Name binding and dependency discovery remain ordered: speculation only reads bytes,
         // never registers a package, updates an alias, or reports an error.
         for (file in pkg.files) {
             for (spec in file.imports) {
                 if (spec.IsImportMulti() || !spec.withImplicitExport) { continue }
+                let isVisibleImport = spec.IsReExport() && IsVisibleFromPackage(spec, relation)
+                let allowHostFallback = allowStdMacroHostFallback && isMacroRelated && !isVisibleImport
                 for (name in spec.content.GetPossiblePackageNames()) {
                     if (GetPackage(name).isSome()) { break }
-                    let path = FindCjoPath(name)
+                    var path = FindCjoPath(name)
+                    if (path.isEmpty() && (allowHostFallback ||
+                        (allowStdMacroHostFallback && IsStdMacroPackage(name)))) {
+                        path = FindHostCjoPath(name)
+                    }
                     if (path.isEmpty()) { continue }
                     if (!prefetchedCjoData.contains(path) && seen.add(path)) {
                         paths.add(path)

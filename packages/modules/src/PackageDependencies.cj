@@ -48,6 +48,7 @@ class CjoPackageInfo {
     var declMap = PackageMemberViews()
     public let implicitDeclMap: HashMap<String, Decl> = HashMap<String, Decl>()
     public var onlyUsedByMacro: Bool = false
+    public var loadedFromHostModules: Bool = false
 
     public init(pkg: Package) {
         this.pkg = pkg
@@ -427,7 +428,8 @@ extend ImportManager {
             for (depName in dependencies.keys()) {
                 if (let Some(item) <- dependencies.get(depName)) {
                     if (item.isStd) {
-                        CollectStdDependency(stdDependencies, item.packageName, path)
+                        CollectStdDependency(stdDependencies, item.packageName, path,
+                            allowStdMacroHostFallback: !pkg.isMacroPackage)
                     }
                 }
             }
@@ -457,8 +459,13 @@ extend ImportManager {
             arguments: [JoinStrings(cycle, " -> ")])
     }
 
-    private func CollectStdDependency(stdDependencies: HashMap<String, HashSet<String>>, stdPkg: String,
-        path: ArrayList<String>): Unit {
+    private func CollectStdDependency(
+        stdDependencies: HashMap<String, HashSet<String>>,
+        stdPkg: String,
+        path: ArrayList<String>,
+        allowHostFallback!: Bool = false,
+        allowStdMacroHostFallback!: Bool = false
+    ): Unit {
         if (!STANDARD_LIBS.contains(stdPkg)) { return }
         for (idx in 0..path.size) {
             if (path[idx] == stdPkg) {
@@ -466,20 +473,33 @@ extend ImportManager {
                 return
             }
         }
+        let canUseHostFallback = allowHostFallback || (allowStdMacroHostFallback && IsStdMacroPackage(stdPkg))
+        if (IsLoadedFromHostModules(stdPkg) && !canUseHostFallback) {
+            diag.DiagnoseRefactor(DiagKindRefactor.package_search_error, DEFAULT_POSITION, arguments: [stdPkg])
+            return
+        }
         if (stdDependencies.contains(stdPkg)) {
             return
         }
         let importInfo = HashSet<String>()
         stdDependencies[stdPkg] = importInfo
         var pkgOpt = GetPackage(stdPkg)
+        var fromHost = IsLoadedFromHostModules(stdPkg)
         if (let None <- pkgOpt) {
-            let cjoPath = FileUtil.FindSerializationFile(stdPkg, ".cjo", searchPath.toArray())
+            var cjoPath = FindCjoPath(stdPkg)
+            if (cjoPath.isEmpty() && canUseHostFallback) {
+                cjoPath = FindHostCjoPath(stdPkg)
+                fromHost = !cjoPath.isEmpty()
+            }
             if (cjoPath.isEmpty()) {
                 diag.DiagnoseRefactor(DiagKindRefactor.package_search_error, DEFAULT_POSITION, arguments: [stdPkg])
                 return
             }
             if (!LoadImportedPackageFromCjo(stdPkg, cjoPath)) {
                 return
+            }
+            if (fromHost) {
+                SetLoadedFromHostModules(stdPkg, true)
             }
             pkgOpt = GetPackage(stdPkg)
         }
@@ -496,13 +516,17 @@ extend ImportManager {
                 }
             }
         }
+        let childAllowHostFallback = allowHostFallback || fromHost ||
+            (allowStdMacroHostFallback && (pkgOpt?.isMacroPackage ?? false))
         let importNames = ArrayList<String>()
         for (importName in importInfo) {
             importNames.add(importName)
         }
         path.add(stdPkg)
         for (importName in importNames) {
-            CollectStdDependency(stdDependencies, importName, path)
+            CollectStdDependency(stdDependencies, importName, path,
+                allowHostFallback: childAllowHostFallback,
+                allowStdMacroHostFallback: allowStdMacroHostFallback)
         }
         path.remove(at: path.size - 1)
     }

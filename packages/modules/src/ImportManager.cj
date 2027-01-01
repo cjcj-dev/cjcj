@@ -48,6 +48,21 @@ public func FindImplementingInterface(extendDecl: ExtendDecl, matches: (Decl) ->
     return (false, hidden)
 }
 
+let STD_MACRO_PACKAGES: Array<String> = [
+    "std.unittest.testmacro",
+    "std.unittest.mock.mockmacro",
+    "std.deriving"
+]
+
+func IsStdMacroPackage(fullPackageName: String): Bool {
+    for (packageName in STD_MACRO_PACKAGES) {
+        if (packageName == fullPackageName) {
+            return true
+        }
+    }
+    return false
+}
+
 public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     let diag: CjoDiagnostics
     let typeManager: CjoTypeManager
@@ -56,6 +71,10 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     // Resolved .cjo paths; "" records a miss. Only the resolving thread uses it.
     private let cjoPathCache = HashMap<String, String>()
     private var cjoPathCacheSearchPath: Array<String> = Array<String>()
+    // Host-tuple modules directory for cross-compilation macro .cjo fallback.
+    // Kept separate from searchPath so ordinary target imports never resolve host stdlibs.
+    private var hostModulesPath: String = ""
+    private let hostCjoPathCache = HashMap<String, String>()
     let importedPackages: ArrayList<Package> = ArrayList<Package>()
     let packageDecls: HashMap<String, PackageDecl> = HashMap<String, PackageDecl>()
     let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>> =
@@ -134,14 +153,26 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         return path
     }
 
+    func FindHostCjoPath(fullPackageName: String): String {
+        if (hostModulesPath.isEmpty()) {
+            return ""
+        }
+        if (let Some(path) <- hostCjoPathCache.get(fullPackageName)) { return path }
+        let path = FileUtil.FindSerializationFile(fullPackageName, ".cjo", [hostModulesPath])
+        hostCjoPathCache[fullPackageName] = path
+        return path
+    }
+
     func ClearCjoPathCache(): Unit {
         cjoPathCache.clear()
         cjoPathCacheSearchPath = Array<String>()
+        hostCjoPathCache.clear()
     }
 
     public func UpdateSearchPath(cangjieModules: String): Unit {
         ClearCjoPathCache()
         searchPath.clear()
+        hostModulesPath = ""
         for (path in globalOptions.importPaths) {
             searchPath.add(path)
         }
@@ -164,6 +195,16 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         }
         if (!home.isEmpty()) {
             searchPath.add(FileUtil.JoinPath(home, "third_party/flatbuffers/modules"))
+            if (globalOptions.IsCrossCompiling()) {
+                let hostDirName = globalOptions.GetCangjieLibHostPathName()
+                let targetDirName = globalOptions.GetCangjieLibTargetPathName()
+                if (!hostDirName.isEmpty() && hostDirName != targetDirName) {
+                    let candidate = FileUtil.JoinPath(FileUtil.JoinPath(home, "modules"), hostDirName)
+                    if (FileUtil.FileExist(candidate)) {
+                        hostModulesPath = candidate
+                    }
+                }
+            }
         }
     }
 
@@ -443,6 +484,19 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         }
     }
 
+    public func IsLoadedFromHostModules(fullPackageName: String): Bool {
+        if (let Some(info) <- GetPackageInfo(fullPackageName)) {
+            return info.loadedFromHostModules
+        }
+        return false
+    }
+
+    public func SetLoadedFromHostModules(fullPackageName: String, loadedFromHostModules: Bool): Unit {
+        if (let Some(info) <- GetPackageInfo(fullPackageName)) {
+            info.loadedFromHostModules = loadedFromHostModules
+        }
+    }
+
     public func IsMacroRelatedPackageName(fullPackageName: String): Bool {
         if (let Some(info) <- GetPackageInfo(fullPackageName)) {
             return info.onlyUsedByMacro
@@ -640,9 +694,8 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     }
 
     public func GetImportedStdMacroPackages(): ArrayList<String> {
-        let stdMacroPackages = ["std.unittest.testmacro", "std.unittest.mock.mockmacro", "std.deriving"]
         let out = ArrayList<String>()
-        for (packageName in stdMacroPackages) {
+        for (packageName in STD_MACRO_PACKAGES) {
             if (GetPackageDecl(packageName).isSome()) {
                 out.add(packageName)
             }
@@ -798,7 +851,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
         let manager = this
         manager.AddImplicitImports(pkg, globalOptions)
         for (spec in file.imports where !spec.IsImportMulti()) {
-            let (name, _) = manager.GetPackageCjo(spec)
+            let (name, _, _) = manager.GetPackageCjo(spec, allowStdMacroHostFallback: !pkg.isMacroPackage)
             if (GetPackage(name).isNone()) {
                 throw IllegalArgumentException("generated import is not loaded: " + name)
             }
@@ -821,7 +874,7 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
             if (importSpec.IsImportMulti()) {
                 continue
             }
-            let cjoPath = manager.GetPackageCjo(importSpec)[1]
+            let cjoPath = manager.GetPackageCjo(importSpec, allowStdMacroHostFallback: !pkg.isMacroPackage)[1]
             if (cjoPath.isEmpty()) {
                 InternalError("Failed to resolve imports for macro file")
             }
