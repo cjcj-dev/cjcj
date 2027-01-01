@@ -4,11 +4,11 @@
 #
 # Usage:
 #   sdk/browser-wasm/llvm-backend/build_llvm_wasm_backend.sh [options]
-#     --llvm-src <dir>       LLVM 23 + lld monorepo root (default: /root/cj_build/wt_008_int_llvm)
+#     --llvm-src <dir>       LLVM 23 + lld monorepo root (or LLVM_SRC)
 #     --llvm-tblgen <path>   Host llvm-tblgen binary (auto-detected if omitted)
-#     --build-dir <dir>      Build root (default: /root/cj_build/build_browser_llvm_wasm)
+#     --build-dir <dir>      Build root (default: target/browser-llvm-wasm)
 #     --dist-dir <dir>       Published artifact dir (default: <build-dir>/dist)
-#     --emsdk <dir>          Emscripten SDK root (default: /root/emsdk)
+#     --emsdk <dir>          Emscripten SDK root (default: EMSDK or active PATH)
 #     --jobs <n>             Parallel ninja jobs (default: nproc)
 #     --skip-llvm            Skip step 1 (reuse existing <build-dir>/llvm static libs)
 #     --clean-obj            Remove intermediate .o files after publishing dist/
@@ -17,11 +17,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-LLVM_SRC="/root/cj_build/wt_008_int_llvm"
+LLVM_SRC="${LLVM_SRC:-}"
 LLVM_TBLGEN=""
-BUILD_DIR="/root/cj_build/build_browser_llvm_wasm"
+BUILD_DIR="$REPO_ROOT/target/browser-llvm-wasm"
 DIST_DIR=""
-EMSDK_DIR="/root/emsdk"
+EMSDK_DIR="${EMSDK:-}"
 JOBS="$(nproc)"
 SKIP_LLVM=0
 CLEAN_OBJ=0
@@ -45,24 +45,18 @@ done
 
 DIST_DIR="${DIST_DIR:-$BUILD_DIR/dist}"
 
-if [[ -z "$LLVM_TBLGEN" ]]; then
-  for cand in \
-    /root/cj_build/build_007_perf_llvm/bin/llvm-tblgen \
-    /root/cj_build/build_llvm23_004/bin/llvm-tblgen \
-    "$(command -v llvm-tblgen || true)"; do
-    if [[ -n "$cand" && -x "$cand" ]]; then
-      LLVM_TBLGEN="$cand"
-      break
-    fi
-  done
+if [[ -z "$LLVM_SRC" || ! -d "$LLVM_SRC/llvm" || ! -d "$LLVM_SRC/lld" ]]; then
+  echo 'error: pass --llvm-src or set LLVM_SRC to the LLVM + lld source tree' >&2
+  exit 1
 fi
+LLVM_TBLGEN="${LLVM_TBLGEN:-$(command -v llvm-tblgen || true)}"
 
 if [[ -z "$LLVM_TBLGEN" || ! -x "$LLVM_TBLGEN" ]]; then
   echo "error: host llvm-tblgen not found (pass --llvm-tblgen <path>)" >&2
   exit 1
 fi
 
-if [[ -f "$EMSDK_DIR/emsdk_env.sh" ]]; then
+if [[ -n "$EMSDK_DIR" && -f "$EMSDK_DIR/emsdk_env.sh" ]]; then
   # shellcheck disable=SC1091
   source "$EMSDK_DIR/emsdk_env.sh" >/dev/null 2>&1
 fi

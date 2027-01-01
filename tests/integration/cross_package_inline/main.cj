@@ -1,4 +1,4 @@
-import waveinline.*
+import inlinebase.*
 
 public func simpleProbe(n: Int64): Int64 {
     step(n) + acquire(n).item
@@ -30,6 +30,6 @@ main(): Int64 {
             return 1
         }
     }
-    println("wave4")
+    println("inline checks passed")
     return 0
 }

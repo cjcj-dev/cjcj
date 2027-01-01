@@ -8,7 +8,7 @@ import {compareOrWrite, configureToolchain, executable, finishGolden, normalized
 
 const fixtureDir = path.join(import.meta.dirname, 'macro_fixtures');
 const goldenDir = path.join(fixtureDir, 'golden');
-const home = process.env.CANGJIE_HOME || '/root/cj_build/cangjie_compiler/output';
+const home = process.env.CANGJIE_HOME;
 const reference = process.env.REF_CJC || `${home}/bin/cjc`;
 configureToolchain(home, false);
 const state = parseGoldenMode(reference);
@@ -22,7 +22,7 @@ if (!await executable(state.compiler)) {
 }
 
 await fs.mkdir(goldenDir, {recursive: true});
-const fixtures = ['f1_decl_identity', 'f2_multi_decl', 'f3_nested', 'f4_attr_macro', 'f5_unused_import'];
+const fixtures = ['decl_identity', 'multi_decl', 'nested', 'attr_macro', 'unused_import'];
 const results = [];
 let pass = 0;
 let fail = 0;

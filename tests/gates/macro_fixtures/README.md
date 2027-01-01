@@ -19,13 +19,13 @@ reference compiler's behavior (exit codes + normalized diagnostics + run result)
 
 | Fixture | C++ path exercised | Reference behavior |
 |---|---|---|
-| `f1_decl_identity` | Collect→Evaluate→ReplaceAST, single call/single decl | compiles; app returns 42 |
-| `f2_multi_decl` | `ReplaceDecls`/decl-vector splice (one call → many decls) | compiles; app returns 3 |
-| `f3_nested` | nested expansion / `ReEvalAfterEvalMacroCalls` | compiles; app returns 7 |
-| `f4_attr_macro` | attribute macro `(attr, input)` / `CheckAttrTokens` | compiles; app returns 5 |
-| `f5_unused_import` | `SaveUsedMacros`→`AddUsedMacroDecls`→CheckUnusedImport (IM3 gate) | positive: no unused-import warning, app returns 3; control: genuinely-unused `import std.collection.*` still warns |
+| `decl_identity` | Collect→Evaluate→ReplaceAST, single call/single decl | compiles; app returns 42 |
+| `multi_decl` | `ReplaceDecls`/decl-vector splice (one call → many decls) | compiles; app returns 3 |
+| `nested` | nested expansion / `ReEvalAfterEvalMacroCalls` | compiles; app returns 7 |
+| `attr_macro` | attribute macro `(attr, input)` / `CheckAttrTokens` | compiles; app returns 5 |
+| `unused_import` | `SaveUsedMacros`→`AddUsedMacroDecls`→CheckUnusedImport | positive: no unused-import warning, app returns 3; control: genuinely-unused `import std.collection.*` still warns |
 
-`f5` includes a `control/` case proving the positive suppression is real
+`unused_import` includes a `control/` case proving the positive suppression is real
 macro-usage accounting, not a blanket disable of the unused-import check.
 
 ## Usage
@@ -36,13 +36,9 @@ npx --yes zx@8 tests/gates/macro_gate.mjs --check               # re-run referen
 npx --yes zx@8 tests/gates/macro_gate.mjs --self <path-to-cjc>  # run selfhost cjc, diff vs golden
 ```
 
-Env overrides: `CANGJIE_HOME` (default `/root/cj_build/cangjie_compiler/output`),
-`REF_CJC` (default `$CANGJIE_HOME/bin/cjc`). The selfhost compiler is assumed to
+Set `CANGJIE_HOME` to the SDK root. `REF_CJC` defaults to
+`$CANGJIE_HOME/bin/cjc`. The selfhost compiler is assumed to
 reuse the reference `CANGJIE_HOME` std/runtime; only the `cjc` frontend differs.
 
 Fixtures build in throwaway temp dirs, so this tree is never polluted with
 `.cjo`/`.so`/binaries. Only sources and `golden/` are committed.
-
-Current selfhost pass counts are intentionally not stored in this README. Use `--self`
-with the compiler binary built from the HEAD under review; otherwise a historical
-campaign result is easily mistaken for current status.

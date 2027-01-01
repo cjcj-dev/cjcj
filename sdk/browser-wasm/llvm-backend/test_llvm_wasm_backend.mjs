@@ -26,9 +26,11 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-const DIST_DIR = process.env.LLVM_WASM_DIST || '/root/cj_build/build_browser_llvm_wasm/dist';
-const FIXTURE_DIR = process.env.E2E_FIXTURE_DIR || '/root/cj_build/build_browser_llvm_wasm/e2e_fixture';
-const SDK_ROOT = process.env.CANGJIE_SDK_ROOT || '/root/cj_build/bench_v008/sdk_v008/cangjie';
+const buildDir = path.resolve(import.meta.dirname, '../../../target/browser-llvm-wasm');
+const DIST_DIR = process.env.LLVM_WASM_DIST || path.join(buildDir, 'dist');
+const FIXTURE_DIR = process.env.E2E_FIXTURE_DIR || path.join(buildDir, 'e2e_fixture');
+const SDK_ROOT = process.env.CANGJIE_SDK_ROOT || process.env.CANGJIE_HOME;
+if (!SDK_ROOT) throw new Error('Set CANGJIE_SDK_ROOT or CANGJIE_HOME');
 
 const backendMjs = path.join(DIST_DIR, 'llvm-wasm-backend.mjs');
 const demoLlPath = path.join(FIXTURE_DIR, 'temps', 'demo.ll');

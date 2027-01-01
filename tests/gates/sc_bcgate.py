@@ -20,10 +20,7 @@ bg = importlib.util.module_from_spec(spec); spec.loader.exec_module(bg)
 CANGJIE_HOME = bg.CANGJIE_HOME
 
 def env():
-    e = dict(os.environ)
-    e["LD_LIBRARY_PATH"] = f"{CANGJIE_HOME}/third_party/llvm/lib:{CANGJIE_HOME}/runtime/lib/linux_x86_64_cjnative:{CANGJIE_HOME}/tools/lib:" + e.get("LD_LIBRARY_PATH", "")
-    e["cjHeapSize"] = os.environ.get("cjHeapSize", "24GB"); e["CANGJIE_HOME"] = CANGJIE_HOME
-    return e
+    return bg.build_env(heap=os.environ.get("cjHeapSize", "24GB"))
 
 def emit_pkg_funcs(compiler, pkg, workdir, e, timeout):
     d = workdir / hashlib.md5(compiler.encode()).hexdigest()[:8]

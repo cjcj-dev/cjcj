@@ -283,7 +283,7 @@ CJ_WASM_EXPORT int cj_llvm_wasm_compile_ir(const char *irPath,
     features.AddFeature(f.trim());
   std::string featureString = features.getString();
 
-  // Phase 1: Cangjie + LLVM optimization pipeline (New Pass Manager)
+  // Cangjie + LLVM optimization pipeline (New Pass Manager)
   auto tOptStart = std::chrono::steady_clock::now();
   SmallPtrSet<const Function *, 32> featuresAppliedTo;
   {
@@ -321,7 +321,7 @@ CJ_WASM_EXPORT int cj_llvm_wasm_compile_ir(const char *irPath,
   }
   g_lastOptMs = elapsedMs(tOptStart);
 
-  // Phase 2: WebAssembly object emission (llc equivalent)
+  // WebAssembly object emission (llc equivalent)
   auto tCgStart = std::chrono::steady_clock::now();
   options.ObjectFilenameForDebug = objPath;
   options.MCOptions.AsmVerbose = false;

@@ -1,31 +1,31 @@
 # file	expected	coverage	note
-s01_basic_alias.cj	run	resolve	basic type A = Int64; use as type & value
-s02_nested_alias_chain.cj	run	resolve,chain	A->B->C chain GetLastTypeAliasTarget
-s03_cycle_simple.cj	reject	cycle	D=F=D TypeAliasCircleCheck
-s04_cycle_generic.cj	reject	cycle,generic	generic cycle + unused param warn
-s05_unused_typeparam.cj	run	unused	GetUnusedTysInTypeAlias single
-s06_unused_multi.cj	run	unused	unused multi params
-s07_generic_class_alias.cj	run	generic,expand	generic alias to class + fully applied
-s08_nested_generic_expand.cj	run	chain,generic,expand	nested TypeClass mapping
-s09_alias_extend.cj	run	extend	extend on alias-expanded type
-s10_arity_mismatch.cj	reject	arity	type arg count vs alias params
-s11_infer_fail.cj	reject	infer	unable to infer via alias ctor
-s12_infer_context.cj	run	infer,expand	contextual inference through alias
-s13_nested_unused.cj	reject	unused,expand	unused Y in TypeClass3 + arity
-s14_func_type_alias.cj	run	func	alias to function type
-s15_enum_alias.cj	run	resolve,enum	alias to generic enum + match
-s16_option_alias.cj	run	resolve	alias to Option
-s17_nested_static_prop.cj	run	chain,expand	multi-hop + static prop via alias
-s18_extend_via_alias.cj	run	extend	static method via alias of Array
-s19_constraint_prop.cj	reject	constraint	where T<:ToString through alias (fail)
-s20_constraint_ok.cj	run	constraint	where through alias (ok)
-s21_dup_interface.cj	reject	dup_iface	duplicate interface via alias
-s22_alias_superclass.cj	run	inherit	alias as superclass
-s23_partial_infer_static.cj	run	infer,expand	partial infer static call C.test
-s24_access_external_internal.cj	reject	access	public alias to private type
-s25_func_alias_run.cj	run	func,expand	func-type alias assigned + call
-s26_byteslice_alias.cj	run	generic,expand	nested Array alias instantiation
-s27_triple_nested.cj	run	chain,generic	A2=A1=A triple
-s28_constraint_field.cj	run	constraint	field typed as constrained alias (ok)
-s29_constraint_field_fail.cj	reject	constraint	field constraint fail through alias
-s30_unalias_binop.cj	reject	resolve,unused	unalias then binop type check
+basic_alias.cj	run	resolve	basic type A = Int64; use as type & value
+nested_alias_chain.cj	run	resolve,chain	A->B->C chain GetLastTypeAliasTarget
+cycle_simple.cj	reject	cycle	D=F=D TypeAliasCircleCheck
+cycle_generic.cj	reject	cycle,generic	generic cycle + unused param warn
+unused_typeparam.cj	run	unused	GetUnusedTysInTypeAlias single
+unused_multi.cj	run	unused	unused multi params
+generic_class_alias.cj	run	generic,expand	generic alias to class + fully applied
+nested_generic_expand.cj	run	chain,generic,expand	nested TypeClass mapping
+alias_extend.cj	run	extend	extend on alias-expanded type
+arity_mismatch.cj	reject	arity	type arg count vs alias params
+infer_fail.cj	reject	infer	unable to infer via alias ctor
+infer_context.cj	run	infer,expand	contextual inference through alias
+nested_unused.cj	reject	unused,expand	unused Y in TypeClass3 + arity
+func_type_alias.cj	run	func	alias to function type
+enum_alias.cj	run	resolve,enum	alias to generic enum + match
+option_alias.cj	run	resolve	alias to Option
+nested_static_prop.cj	run	chain,expand	multi-hop + static prop via alias
+extend_via_alias.cj	run	extend	static method via alias of Array
+constraint_prop.cj	reject	constraint	where T<:ToString through alias (fail)
+constraint_ok.cj	run	constraint	where through alias (ok)
+dup_interface.cj	reject	dup_iface	duplicate interface via alias
+alias_superclass.cj	run	inherit	alias as superclass
+partial_infer_static.cj	run	infer,expand	partial infer static call C.test
+access_external_internal.cj	reject	access	public alias to private type
+func_alias_run.cj	run	func,expand	func-type alias assigned + call
+byteslice_alias.cj	run	generic,expand	nested Array alias instantiation
+triple_nested.cj	run	chain,generic	A2=A1=A triple
+constraint_field.cj	run	constraint	field typed as constrained alias (ok)
+constraint_field_fail.cj	reject	constraint	field constraint fail through alias
+unalias_binop.cj	reject	resolve,unused	unalias then binop type check

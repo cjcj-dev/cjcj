@@ -13,7 +13,7 @@ for this regression because its generic pointer operators bypass our codegen.
 
 Reference: cangjie_compiler/src/CodeGen/Base/IntrinsicsDispatcher.cpp:529-551.
 
-Run on kkk2 through box.sh:
+Run on a Unix host:
 
 ```sh
 bash tests/cpointer_stride/run.sh TARGET_SDK COLOURED_RUNTIME_LIB_DIR OUTPUT_DIR

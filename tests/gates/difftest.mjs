@@ -17,9 +17,10 @@ import {spawn} from 'node:child_process';
 const accessAsync = promisify(access);
 
 const repo = path.resolve(import.meta.dirname, '../..');
-const tc = process.env.DIFFTEST_TC || '/root/.cjv/toolchains/nightly-1.2.0-alpha.20260721165458';
+const tc = process.env.DIFFTEST_TC || process.env.CANGJIE_HOME;
+if (!tc) throw new Error('Set DIFFTEST_TC or CANGJIE_HOME');
 const self = process.env.DIFFTEST_SELF || `${repo}/target/release/bin/cjc`;
-const ref = process.env.DIFFTEST_REF || '/root/.cjv/bin/cjc';
+const ref = process.env.DIFFTEST_REF || `${tc}/bin/cjc`;
 const hostRuntime = process.env.CJ_HOST_RTLIB ? path.resolve(process.env.CJ_HOST_RTLIB) : '';
 
 const RUNTIME_SUB = 'runtime/lib/linux_x86_64_cjnative';

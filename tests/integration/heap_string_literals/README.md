@@ -1,6 +1,6 @@
 # Managed String literal backing
 
-Run these fixtures on kkk2 through the workflow wrapper. Use a private target
+Run these fixtures on a Unix host. Use a private target
 SDK with the rebuilt static/shared std closure. Set `CANGJIE_HOME`,
 `LITERAL_HOST` (compiler host SDK), `LITERAL_RUNTIME` (runtime/boundscheck
 pair), `LITERAL_OUT` (fresh directory), and `LITERAL_CORES` (reserved CPUs).

@@ -2515,7 +2515,7 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
     return true;
   };
 
-  // Phase 1: Monotone greatest fixed point elimination.
+  // Monotone greatest fixed point elimination.
   bool Converged = false;
   while (!Converged) {
     Converged = true;
@@ -2559,7 +2559,7 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
     }
   }
 
-  // Phase 2: Concrete-leaf grounding (LFP) to prune vacuous dead cycles.
+  // Concrete-leaf grounding (LFP) to prune vacuous dead cycles.
   SmallPtrSet<const Argument *, 32> GroundedParams;
   SmallPtrSet<const Function *, 32> GroundedReturns;
   bool GroundChanged = true;
@@ -2619,7 +2619,7 @@ static bool propagateManagedHeapSlotMetadata(Module &M) {
     }
   }
 
-  // Phase 3: Attach `!cj.heap.slot !{}` to proven managed-heap accesses.
+  // Attach `!cj.heap.slot !{}` to proven managed-heap accesses.
   bool Changed = false;
   MDNode *EmptyMD = MDNode::get(M.getContext(), {});
   auto isGroundedHeapPtr = [&](const Value *V) -> bool {

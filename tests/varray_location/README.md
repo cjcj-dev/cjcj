@@ -1,6 +1,6 @@
 # VArray compound assignment source ranges
 
-Run on kkk2 with a built product stage1 and a matching workspace SDK:
+Run with a built product stage1 and a matching workspace SDK:
 
 ```sh
 python3 tests/varray_location/run.py --compiler /absolute/cjcj-stage1 \

@@ -35,10 +35,10 @@ def check_stages(out):
     assert "Invoke " in raw_dispatch and "Invoke " in raw_iterator, "the controls must begin as dispatches"
     return {
         "cross-package function, generic constructor and getter": bool(simple)
-        and not re.search(r"\b(?:Apply|Invoke)\b[^\n]*waveinline|\b(?:Box|UnBoxToValue|UnBoxToRef)\b", simple),
+        and not re.search(r"\b(?:Apply|Invoke)\b[^\n]*inlinebase|\b(?:Box|UnBoxToValue|UnBoxToRef)\b", simple),
         "generic method and constructor callbacks before RLE": bool(closure)
         and "Lambda" not in closure
-        and not re.search(r"\b(?:Apply|Invoke)\s+(?:@_CN10waveinline|%)", closure),
+        and not re.search(r"\b(?:Apply|Invoke)\s+(?:@_CN10inlinebase|%)", closure),
         "non-generic imported interface target before RLE": bool(dispatch)
         and not re.search(r"\bInvoke\b|\bApply\b[^\n]*ConcreteAdjust5apply", dispatch),
         "imported iterator next before RLE": bool(iterator)
@@ -65,12 +65,12 @@ def main():
     provider = out / "provider"
     provider.mkdir(parents=True, exist_ok=True)
     flags = ["-O2", "-j", "12", "--no-sub-pkg", "--int-overflow=wrapping"]
-    run([cjc, sources / "provider.cj", *flags, "--output-type=staticlib", "-o", "libwaveinline.a"], provider)
-    assert (provider / "waveinline.cjo").is_file()
+    run([cjc, sources / "provider.cj", *flags, "--output-type=staticlib", "-o", "libinlinebase.a"], provider)
+    assert (provider / "inlinebase.cjo").is_file()
 
     consumer = out / "consumer"
     consumer.mkdir(exist_ok=True)
-    link = [f"--import-path={provider}", "-L", provider, "-lwaveinline"]
+    link = [f"--import-path={provider}", "-L", provider, "-linlinebase"]
     run([cjc, sources / "main.cj", *flags, *link, "--dump-chir", "-o", "fixture"], consumer)
     run([consumer / "fixture"], consumer)
     checks = check_stages(consumer)
@@ -86,8 +86,8 @@ def main():
     optimized = (llvm_only / "optimized.ll").read_text()
     caller = function(optimized, "define ", "simpleProbe")
     checks["LLVM second chance with CHIR inlining disabled"] = (
-        bool(re.search(r"^define available_externally [^\n]*@_CN10waveinline4stepHl\(", frontend, re.M))
-        and bool(caller) and not re.search(r"\b(?:call|invoke)\b[^\n]*waveinline4step", caller)
+        bool(re.search(r"^define available_externally [^\n]*@_CN10inlinebase4stepHl\(", frontend, re.M))
+        and bool(caller) and not re.search(r"\b(?:call|invoke)\b[^\n]*inlinebase4step", caller)
         and '@":.ti"' not in frontend
     )
     for check, passed in checks.items():

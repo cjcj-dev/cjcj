@@ -13,6 +13,8 @@
 | `python3 tests/run.py host` | Linux 上运行 SDK、runtime_shim、脚本自测与写屏障检查器，需 Node.js、Python 3、C/C++ 工具链、MinGW 头文件和 zx 8 |
 | `python3 tests/run.py codegen "$SDK" "$OUT"` | Linux x64 开发 SDK，需 LLVM 头文件、共享库、llvm-dis、llvm-objdump、opt、FileCheck 和 C++ 编译器。逐套件输出到独立子目录 |
 | `python3 tests/run.py primitive_loop_codegen "$SDK" "$OUT"` | 单独验证外部与进程内后端、前端 IR 一致性和 LLVM 断言 |
+| `CJC="$SDK/bin/cjc" python3 tests/run.py diffopt` | 用同一源文件验证 `--diff-opt` 的一致结果和两次执行的首个输出差异 |
+| `python3 tests/run.py test_parity_gates.py -v` | 用临时编译器和反汇编器验证位码与类型别名门禁的正反例，需本机安装 zx 8 |
 | `python3 tests/run.py generic_tuple_payload "$SDK" "$OUT"` | `tests/generic_tuple_payload` 在 Linux x64 用当前源码构建的 stage2 SDK（含重建的 `std.collection`）验证泛型元组回调和跨库 TreeMap entry。CI 在 build-and-smoke 执行。 |
 | `python3 tests/run.py abi_csr_preservation "$SDK" "$OUT"` | 按 O0 和 O2 从 C 调用仓颉函数，检查被调用者保存寄存器和栈指针不变，并先自测检查器能报告每个被改写的寄存器 |
 | `python3 tests/run.py native_programs "$SDK" "$OUT"` | Linux x64，按 O0 和 O2 执行 catch、finally、赋值和构造器断言，并汇总失败 |
@@ -59,7 +61,7 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 | `tests/` | 构建、打包与持续集成 | `browser_sdk`、`sdk_build` |
 | `tests/` | 驱动与平台 | `android_api`、`driver_hash_style`、`jobserver_protocol`、`opt_remarks`、`partial_link_output`、`removed_path_option`、`temp_file_signal_safe`、`wasip2`、`wasip3`、`windows_linker_response` |
 | `tests/` | 宏与互操作 | `cpointer_stride`、`ffi_common_specific`、`java_aftertypecheck`、`java_javagen`、`macro_expansion`、`macro_host_runtime`、`macro_runtime_path`、`objc_ast`、`objc_builtin_construction`、`objcmirror_inline` |
-| `tests/integration/` | 代码生成组合（codegen 另含 fresh_array_fill 和 sret_dse） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
+| `tests/integration/` | 代码生成组合（codegen 另含 fresh_array_fill 和 sret_dse） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`aggregate_and_literal_codegen`、`cross_package_inline_safety` |
 | `tests/integration/` | 布局与运行时 | `array_copy_size`、`extern_runtime`、`fast_math_ir`、`get_type_by_mangled_name`、`heap_string_literals`、`lambda_alias_cache`、`opaque_pointers`、`runtime_param_layout`、`soft_heap_config`、`store_strength` |
 | `tests/integration/` | 前端、类型与诊断 | `cjoffi_probe`、`condition_binding_lifetime`、`deprecated_diagnostic`、`does_not_throw`、`extension_def_type`、`generic_this_copyback`、`generic_this_payload`、`macro_local_mode`、`mermaid_macro_blowup`、`named_struct_factory`、`reduce_multi_type_subst`、`reference_producer`、`unreachable_diag`、`unreachable_successors` |
 | `tests/integration/` | ABI 与跨平台 | `ffi_abi`、`ios_lto_gate`、`macho_lto_staticlib`、`wasm_js_interop`、`wasm_roots` |
@@ -95,7 +97,7 @@ OFFICIAL_TC="$REF" SELFHOST_TC="$SDK" SELFHOST_CJC="$SDK/bin/cjc" python3 tests/
 | 工作区和库 | `class_recovery_unit.py`、`bchir_linker_test.sh`、`std_concurrent_gate.py` | `llvm_library.py` |
 | ObjC | `objc_preamble_unit.py`、`objc_registry_before_gate.py`、`objc_interop_gate.sh` | `objc_registry_fixtures`、`objc_interop_fixtures` |
 | 继承和覆盖 | `abstract_redeclaration_gate.py`、`override_extend_gate.sh`、`override_extend_unit.py`、`override_resolver_gate.mjs`、`override_resolver_unit.py`、`override_top_gate.sh` | `abstract_redeclaration_fixtures`、`override_extend_fixtures`、`override_resolver_fixtures`、`override_top_fixtures` |
-| 注解、宏与诊断 | `anno_gate.mjs`、`calldiag_gate.mjs`、`generic_gate.mjs`、`macro_gate.mjs`、`test_gate.mjs`、`w4annot_gate.mjs` | `anno_fixtures`、`calldiag_fixtures`、`generic_fixtures`、`macro_fixtures`、`test_fixtures`、`w4annot_fixtures`、`zx_gate_lib.mjs` |
+| 注解、宏与诊断 | `anno_gate.mjs`、`calldiag_gate.mjs`、`generic_gate.mjs`、`macro_gate.mjs`、`test_gate.mjs`、`runtime_annotation_gate.mjs` | `anno_fixtures`、`calldiag_fixtures`、`generic_fixtures`、`macro_fixtures`、`test_fixtures`、`runtime_annotation_fixtures`、`zx_gate_lib.mjs` |
 | 枚举和数组 | `enum_zero_offsets_gate.py`、`varray_source_diag_gate.py` | `enum_zero_offsets_fixtures`、`varray_source_diag_fixtures` |
 | 动态载荷 | `erased_dynpayload_gate.mjs`、`erased_dynpayload_gate.test.mjs` | `erased_dynpayload_fixtures` |
 | 聚合类型 | `cjcjcg_aggregate_ctype_gate.py`、`cjcjcg_aggregate_ctype_report_gate.py`、`cjcjcg_aggregate_ctype_gate.test.mjs` | `cjcjcg_aggregate_ctype_fixtures` |

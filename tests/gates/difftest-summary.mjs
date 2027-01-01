@@ -23,7 +23,7 @@ export function parseSummary(name, text) {
 
 // Retain the original compiler-check accounting and rejection criteria.
 export const FULL_GATE_FLOOR_SCHEMA = 1;
-export const FULL_GATE_FLOOR_EVIDENCE_RESULTS = 'G8_FULL_GATE.json';
+export const FULL_GATE_FLOOR_EVIDENCE_RESULTS = 'full-gate.json';
 
 const CAMPAIGN_ID = /^[0-9a-f]{40}-[0-9]{8}T[0-9]{6}Z-[1-9][0-9]*$/;
 const SHA40 = /^[0-9a-f]{40}$/;
@@ -147,7 +147,7 @@ export function buildFullGateFloor(candidate) {
       ...(missing.length ? [`missing=${missing.join(',')}`] : []),
       ...(invalid.length ? [`invalid=${invalid.join(',')}`] : []),
       ...(inadmissible.length
-        ? [`inadmissible=${inadmissible.join(',')} (the G8 gate would not have passed this run; ` +
+        ? [`inadmissible=${inadmissible.join(',')} (the full gate would not have passed this run; ` +
           'a floor is a run every later run must match or beat)']
         : []),
     ]);

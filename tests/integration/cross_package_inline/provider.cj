@@ -1,4 +1,4 @@
-package waveinline
+package inlinebase
 
 private var offset: Int64 = 7
 

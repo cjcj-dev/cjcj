@@ -28,7 +28,7 @@ Routing at -O2: Option-like enums (Bool selector) and patterns whose first
 payload sub-pattern is a variable are not table-optimizable
 (`CanOptimizeLetPatternToSwitch`, `IsOptimizableEnumTy`) and serve as controls.
 
-Observed on kkk2 (2026-12-06):
+Historical results (2026-12-06):
 
 | SDK | iflet_enum -O0 | iflet_enum -O2 | iflet_runtime -O0 | iflet_runtime -O2 |
 |---|---|---|---|---|

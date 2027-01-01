@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 CODEGEN = (
     "primitive_loop_codegen", "fresh_array_fill", "sret_dse", "option_generic_return", "short_string_equality",
-    "startup_section_codegen", "wave2_codegen", "cross_package_inline", "wave4_inline_audit",
+    "startup_section_codegen", "aggregate_and_literal_codegen", "cross_package_inline", "cross_package_inline_safety",
 )
 ENTRIES = (
     "run.py", "run.sh", "run.mjs", "check.py", "build.sh", "verify.py", "compare.py",
@@ -20,7 +20,10 @@ ENTRIES = (
 
 
 def discover():
-    entries = {"macro_stack": ROOT / "tests/integration/runtime_param_layout/stack/run.sh"}
+    entries = {
+        "diffopt": ROOT / "tests/diffopt_r2g.sh",
+        "macro_stack": ROOT / "tests/integration/runtime_param_layout/stack/run.sh",
+    }
     for area in ("tests", "tests/integration", "tests/gates"):
         for folder in (ROOT / area).glob("*"):
             if not folder.is_dir():

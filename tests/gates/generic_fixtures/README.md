@@ -6,17 +6,14 @@ exercises generic code, but does not isolate every multi-mapping and overload-co
 
 ## Fixtures
 
-- **gf1_constraint**: generic function with an interface upper bound (`where T <: Shape`).
-- **gf2_nested**: nested generic instantiation (`unwrap(wrap(42))`).
-- **gf3_overload**: generic versus fixed overload resolution.
-- **gf4_twoparam**: two type parameters with return-target-driven inference.
-- **gf5_ambiguous**: a type implementing two interfaces is passed to two constrained
+- **constraint**: generic function with an interface upper bound (`where T <: Shape`).
+- **nested**: nested generic instantiation (`unwrap(wrap(42))`).
+- **overload**: generic versus fixed overload resolution.
+- **twoparam**: two type parameters with return-target-driven inference.
+- **ambiguous**: a type implementing two interfaces is passed to two constrained
   overloads; the golden records the complete ambiguity diagnostic and notes.
-- **gf6_overload_conflict**: two declarations differ only in generic constraints; constraints
+- **overload_conflict**: two declarations differ only in generic constraints; constraints
   do not form an overload distinction, so the golden records the declaration conflict.
-
-The first five cases were introduced with the C2 generic-call campaign. `gf6` was added with
-the faithful `PreCheckFuncRedefinition` overload-conflict implementation.
 
 ## Usage
 

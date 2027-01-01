@@ -15,8 +15,8 @@ Cross-compiles LLVM 23 (`WebAssembly` target only), `libcjcj-llvm-passes` (all 4
 
 ```bash
 sdk/browser-wasm/llvm-backend/build_llvm_wasm_backend.sh \
-  --llvm-src /root/cj_build/wt_008_int_llvm \
-  --build-dir /root/cj_build/build_browser_llvm_wasm
+  --llvm-src "$LLVM_SRC" \
+  --build-dir "$PWD/target/browser-llvm-wasm"
 ```
 
 Outputs are published to `<build-dir>/dist/`:

@@ -23,13 +23,9 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from cmpir import normalize as cmpir_normalize  # noqa: E402
+from cmpir import CANGJIE_HOME, DIS, build_env as compiler_env, normalize as cmpir_normalize  # noqa: E402
 
-CANGJIE_HOME = os.environ.get(
-    "CANGJIE_HOME", "/root/.cjv/toolchains/nightly-1.2.0-alpha.20260619020029"
-)
 DEFAULT_BASE = f"{CANGJIE_HOME}/bin/cjc"
-DIS = f"{CANGJIE_HOME}/third_party/llvm/bin/llvm-dis"
 
 _DEFNAME = re.compile(r'define[^@]*@("[^"]+"|[^ (]+)')
 _TYPEDEF = re.compile(r'^(%("[^"]+"|[-A-Za-z0-9_.$]+)) = type (.+)$')
@@ -108,17 +104,7 @@ class DiffItem:
 
 
 def build_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env["CANGJIE_HOME"] = CANGJIE_HOME
-    libs = [
-        f"{CANGJIE_HOME}/third_party/llvm/lib",
-        f"{CANGJIE_HOME}/runtime/lib/linux_x86_64_cjnative",
-        f"{CANGJIE_HOME}/tools/lib",
-        env.get("LD_LIBRARY_PATH", ""),
-    ]
-    env["LD_LIBRARY_PATH"] = ":".join(p for p in libs if p)
-    env.setdefault("cjHeapSize", "16GB")
-    return env
+    return compiler_env(heap=os.environ.get("cjHeapSize", "16GB"))
 
 
 def resolve_tool(path: str) -> str:

@@ -18,21 +18,13 @@ HOST_RUNTIME = os.environ.get("CJ_HOST_RTLIB", "")
 REPO = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cmpir import CANGJIE_HOME, DIS, normalize as _normalize, canonicalize as _canonicalize  # noqa: E402
+from cmpir import CANGJIE_HOME, DIS, build_env, normalize as _normalize, canonicalize as _canonicalize  # noqa: E402
 
 TARGET_RUNTIME = f"{CANGJIE_HOME}/runtime/lib/linux_x86_64_cjnative"
 
 
 def env():
-    e = dict(os.environ)
-    e["CANGJIE_HOME"] = CANGJIE_HOME
-    libs = [f"{CANGJIE_HOME}/third_party/llvm/lib",
-            *([HOST_RUNTIME] if HOST_RUNTIME else []),
-            TARGET_RUNTIME,
-            f"{CANGJIE_HOME}/tools/lib", e.get("LD_LIBRARY_PATH", "")]
-    e["LD_LIBRARY_PATH"] = ":".join(p for p in libs if p)
-    e["cjHeapSize"] = "8GB"
-    return e
+    return build_env(host_runtime=HOST_RUNTIME)
 
 
 def runtime_mask_count(runtime):

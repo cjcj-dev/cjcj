@@ -1,5 +1,5 @@
 #!/usr/bin/env zx
-// Exercise the real difftest CLI and its G8 count consumer, not a copied classifier.
+// Exercise the real difftest CLI and its full gate count consumer, not a copied classifier.
 // DIFFTEST_TIMEOUT_SDK optionally uses a real installed compiler for the CJ cases.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -221,7 +221,7 @@ try {
     compiler = path.join(sdk, 'bin/cjc');
   } else {
     // Controlled compiler boundary: the executables really run/hang/signal.
-    // No replacement for timeout, zx, difftest, or G8 is installed.
+    // No replacement for timeout, zx, difftest, or the full gate is installed.
     sdk = path.join(root, 'fixture-sdk');
     await fs.mkdir(path.join(sdk, 'runtime/lib/linux_x86_64_cjnative'), {recursive: true});
     await fs.writeFile(path.join(sdk, 'runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so'), 'fixture only');
@@ -268,14 +268,14 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], ${JSON.stringify(`#!${process.exe
   }
   const counts = parseSummary('difftest', execution.stdout);
   const failures = process.env.DIFFTEST_TIMEOUT_SDK ? 1 : 2;
-  check('g8-counts', () => assert.deepEqual(counts, {total: failures + (failures === 1 ? 2 : 3), pass: 0, match: failures === 1 ? 2 : 3, unknown: failures + (failures === 1 ? 2 : 3), mismatch: 0, fail: failures}));
+  check('full-gate-counts', () => assert.deepEqual(counts, {total: failures + (failures === 1 ? 2 : 3), pass: 0, match: failures === 1 ? 2 : 3, unknown: failures + (failures === 1 ? 2 : 3), mismatch: 0, fail: failures}));
   const sha = '08148651dc2aeee42eae161eca98d83a5cdb4935';
   const floor = difftest => buildFullGateFloor({campaign_id: `${sha}-20261023T000000Z-1`,
     cjcj_head_sha: sha, measured_utc: '2026-10-23T00:00:00Z', baseline: {
       difftest, smoke: {pass: 1, fail: 0},
       bcgate: {shared: 1, byte_identical: 1, differing: 0, compile_errors: 0}, verify_exit: 0,
     }});
-  check('g8-rejects-incomplete-products', () => assert.throws(() => floor(counts), /difftest/));
+  check('full-gate-rejects-incomplete-products', () => assert.throws(() => floor(counts), /difftest/));
   const controls = path.join(root, 'controls');
   await fs.mkdir(controls);
   for (const code of [42, 124]) {
@@ -289,7 +289,7 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], ${JSON.stringify(`#!${process.exe
     command: [process.execPath, process.argv[1], script, '--jobs', '2', controls],
     compiler, sdk, rc: controlExecution.status, signal: controlExecution.signal, error: controlExecution.error?.message,
   }, null, 2) + '\n');
-  check('g8-refuses-unqualified-normal-controls', () => {
+  check('full-gate-refuses-unqualified-normal-controls', () => {
     assert.equal(controlExecution.error, undefined);
     assert.equal(controlExecution.status, 0, controlExecution.stderr);
     const controlCounts = parseSummary('difftest', controlExecution.stdout);

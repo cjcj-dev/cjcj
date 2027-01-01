@@ -39,7 +39,6 @@ test('browser SDK bundle has ZERO node:* imports, ZERO require(), and clean ESM 
 // ------------------------------------------------------------------ Design A `"cj"` standalone contract test
 test('[design-a] runWasmProgram executes standalone `"cj"` module (print/panic/main/@JSExport) with no .mjs glue', async () => {
   // Hand-assembled minimal wasm: imports cj.print(i32,i32,i32), exports memory, main()->i64, add(i32,i32)->i32
-  // Built cleanly via wasm-tools if available, else skip? No — encode 100% deterministically in JS!
   const encStr = s => [...new TextEncoder().encode(s)];
   const msg = encStr('design-a-ok\n');
   const uleb = n => { const out = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n); return out; };
@@ -116,8 +115,7 @@ test('E2E Cangjie program suite (>=8 programs, compile + execute + negative diag
   for (const prog of manifest.programs) {
     await t.test(`[${backendLabel}] ${prog.name}: ${prog.description}`, async () => {
       const files = prog.files.map(f => ({ path: f, content: fs.readFileSync(path.join(progDir, f), 'utf8') }));
-      // Note: v0.0.7 native-oracle had a -O2 DCE bug on @JSExport dylibs (fixed in v0.0.8 guard-export-roots).
-      const optLevel = (prog.mode === 'dylib' && backendLabel.includes('sdk_v007')) ? 'O0' : 'O2';
+      const optLevel = 'O2';
 
       if (prog.expectErrors) {
         const res = await compiler.compileAndRun(files, { outputType: prog.mode, optLevel });

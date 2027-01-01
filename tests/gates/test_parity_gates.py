@@ -54,7 +54,11 @@ echo "  ret i32 $(cat "$1")"
 echo '}}'
 ''')
                     args = ['--corpus', self.corpus] if gate == 'bcgate.py' else ['--no-cache', 'basic']
-                    self.check_gate([sys.executable, '-B', GATES / gate, '--self', self.cand, *args], status)
+                    out = self.check_gate([sys.executable, '-B', GATES / gate, '--self', self.cand, *args], status)
+                    if gate == 'bcgate.py':
+                        self.assertIn(f'fully-identical samples: {1 - status}/1', out)
+                    elif case not in ('identical', 'different'):
+                        self.assertIn('basic: ERROR', out)
 
     def test_typedef(self):
         def reject(message, rc=1, pos='1:2'):
@@ -68,8 +72,12 @@ echo '}}'
             ('success', product(0), product(0), 0),
             ('exact rejection', reject(diag), reject(diag), 0),
             ('empty', 'exit 1', 'exit 1', 1),
+            ('summary only', 'echo 1 error generated; exit 1', 'echo 1 error generated; exit 1', 1),
+            ('one failed', product(0), reject(diag), 1),
             ('timeout vs signal', 'exit 124', 'exit 139', 1),
             ('same timeout', reject(diag, 124), reject(diag, 124), 1),
+            ('same crash', reject(diag, 139), reject(diag, 139), 1),
+            ('partial match', reject('bad type'), reject('bad type alias'), 1),
             ('prefix', reject(diag + 'A'), reject(diag + 'B'), 1),
             ('location', reject(diag), reject(diag, pos='2:1'), 1),
             ('failed product', product(139), product(139), 1),
@@ -79,6 +87,16 @@ echo '}}'
                 self.tool(self.cand, cand)
                 out = self.check_gate(['zx', GATES / 'typedefgate.mjs', self.corpus], status)
                 self.assertIn(f'TOTAL=1  PASS={1 - status}', out)
+
+    def test_unexpected_outcome(self):
+        for sample, body in [('basic_alias.cj', 'echo "error: unexpected\n ==> basic_alias.cj:1:2" >&2\nexit 1'),
+                             ('cycle_simple.cj', '''printf '#!/bin/sh\\nexit 0\\n' > "$3"\nchmod +x "$3"''')]:
+            with self.subTest(sample=sample):
+                next(self.corpus.glob('*.cj')).rename(self.corpus / sample)
+                self.tool(self.ref, body)
+                self.tool(self.cand, body)
+                out = self.check_gate(['zx', GATES / 'typedefgate.mjs', self.corpus], 1)
+                self.assertIn('TOTAL=1  PASS=0  MISMATCH=1', out)
 
 
 if __name__ == '__main__':

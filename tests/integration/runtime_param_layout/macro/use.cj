@@ -1,4 +1,4 @@
-import f1def.*
+import identitydef.*
 
 @Keep
 func value(): Int64 { 42 }

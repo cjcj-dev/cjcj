@@ -13,7 +13,6 @@ func work(n: Int64, seed: Int64): Int64 {
     } }; for (v in c) { sum = (sum + v) % 1000000007 } }
     return sum
 }
-// v2 outer-repeat driver (lane opus_ten_stability_memory_1113). Everything above main is byte-identical to v1.
 // Each of `outer` repetitions re-parses the same seed from argv (so no repetition can be hoisted) and folds its
 // result into the printed checksum: acc = (acc * 1000003 + r_k) % 1000000007. Per-work n, seed and checks are unchanged.
 main(args: Array<String>): Int64 {

@@ -104,7 +104,7 @@ else:
   ret ptr %t1
 }
 
-; 5. Positive (Opus #4a): intra-block CSE of identical CJ_MCC_GetMethodOuterTI.
+; 5. Positive: intra-block CSE of identical CJ_MCC_GetMethodOuterTI.
 ; CHECK-LABEL: define ptr @pos_cse_outer_ti(
 ; CHECK: %o1 = call ptr @CJ_MCC_GetMethodOuterTI(ptr %t, ptr %itf, i64 0)
 ; CHECK-NOT: @CJ_MCC_GetMethodOuterTI
@@ -117,7 +117,7 @@ entry:
   ret ptr %sel
 }
 
-; 6. Negative (Opus #4a): arbitrary call between two GetMethodOuterTI calls
+; 6. Negative: arbitrary call between two GetMethodOuterTI calls
 ;    must NOT CSE (intervening call could load/unload dynamic extensions).
 ; CHECK-LABEL: define ptr @neg_cse_outer_ti_intervening_call(
 ; CHECK: %o1 = call ptr @CJ_MCC_GetMethodOuterTI(ptr %t, ptr %itf, i64 0)
@@ -245,7 +245,7 @@ entry:
   ret ptr %ti
 }
 
-; 16. Negative (Opus #4a): atomic fence between two GetMethodOuterTI calls
+; 16. Negative: atomic fence between two GetMethodOuterTI calls
 ;     must NOT CSE.
 ; CHECK-LABEL: define ptr @neg_cse_outer_ti_fence(
 ; CHECK: %o1 = call ptr @CJ_MCC_GetMethodOuterTI(ptr %t, ptr %itf, i64 0)
@@ -274,7 +274,7 @@ entry:
   ret ptr %ti, !dbg !6
 }
 
-; 18. Positive (Opus #4a): dominator-scoped CSE of dynamic SSA-arg
+; 18. Positive: dominator-scoped CSE of dynamic SSA-arg
 ;     GetOrCreateTypeInfo across distinct allocas, including chained nesting!
 ; CHECK-LABEL: define ptr @pos_cse_dynamic_ssa_chained(
 ; CHECK-NOT: load atomic

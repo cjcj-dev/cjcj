@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 export function configureToolchain(home, heap = true) {
+  if (!home) throw new Error('Set CANGJIE_HOME');
   process.env.CANGJIE_HOME = home;
   process.env.LD_LIBRARY_PATH = `${home}/third_party/llvm/lib:${home}/runtime/lib/linux_x86_64_cjnative:${home}/tools/lib:${process.env.LD_LIBRARY_PATH || ''}`;
   if (heap) process.env.cjHeapSize ||= '12GB';
@@ -80,7 +81,7 @@ export async function compareOrWrite({mode, label, fixture, transcript, golden, 
 }
 
 export async function runSingleFileGoldenGate(options) {
-  const {name, fixtureDir, goldenDir, home, reference, fixtures, includeHome, copyAsProg = false, replaceCjcBuild = false} = options;
+  const {name, fixtureDir, goldenDir, home, reference, fixtures, includeHome, copyAsProg = false} = options;
   configureToolchain(home);
   const state = parseGoldenMode(reference);
   if (state.mode === 'help') {
@@ -115,7 +116,6 @@ export async function runSingleFileGoldenGate(options) {
       const compileSource = copyAsProg ? localName : localSource;
       const compile = await $({cwd: work, nothrow: true, quiet: true})`${state.compiler} ${compileSource} -o ${path.join(work, copyAsProg ? 'app' : `${fixture}.app`)} ${state.extra}`;
       const replacements = [[work, copyAsProg ? '<BUILD>' : '<WORK>'], [home, '<HOME>']];
-      if (replaceCjcBuild) replacements.push(['/root/cj_build/', '<CJC>/']);
       let contents = `[compile] rc=${compile.exitCode}\n${normalized(compile.stdout + compile.stderr, replacements)}\n`;
       const app = path.join(work, copyAsProg ? 'app' : `${fixture}.app`);
       if (compile.exitCode === 0 && await executable(app)) {

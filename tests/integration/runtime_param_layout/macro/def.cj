@@ -2,7 +2,7 @@
 // Exercises MacroExpansion Collect -> Evaluate -> ReplaceAST on the simplest
 // path (single macro call, single expanded decl). C++: MacroExpansion.cpp
 // Execute/CollectMacros/ReplaceAST; MacroEvaluation returns input unchanged.
-macro package f1def
+macro package identitydef
 
 import std.ast.*
 

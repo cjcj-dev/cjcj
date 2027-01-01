@@ -10,7 +10,7 @@ const root = path.resolve(import.meta.dirname, '../..');
 const fixtures = path.join(root, 'tests/calign');
 const self = argv._[0] || `${root}/target/release/bin/cjc`;
 const work = await fs.mkdtemp(path.join(os.tmpdir(), 'calign-gate-'));
-configureToolchain(process.env.CANGJIE_HOME || '/root/.cjv/toolchains/nightly-1.2.0-alpha.20260721165458');
+configureToolchain(process.env.CANGJIE_HOME);
 try {
   const layoutBuild = await $({stdio: 'inherit', nothrow: true})`${self} ${fixtures}/calign_layout.cj -o ${work}/calign --set-runtime-rpath`;
   if (layoutBuild.exitCode !== 0) {

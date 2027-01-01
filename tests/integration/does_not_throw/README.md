@@ -1,6 +1,6 @@
 # DOES_NOT_THROW regression
 
-Run on kkk2 with a freshly built stage1 compiler and a private host SDK:
+Run with a freshly built stage1 compiler and a private host SDK:
 
 ```
 python3 tests/integration/does_not_throw/run.py --compiler /path/to/cjcj-stage1 --sdk /path/to/sdk-host --out /path/to/evidence

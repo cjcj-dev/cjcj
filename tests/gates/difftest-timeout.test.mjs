@@ -10,7 +10,7 @@ for (const args of [[], ['--matrix'], ['--loader'], ['--lifecycle'], ['--lifecyc
   ['--lifecycle', '--cancel', 'SIGINT', '--identity-delay'],
   ['--lifecycle', '--cancel', 'SIGTERM', '--identity-invalid'],
   ['--lifecycle', '--cancel', 'SIGTERM', '--identity-never']]) {
-  test(`difftest real CLI ${args.join(' ') || 'classification and G8'}`, {timeout: 160_000}, () => {
+  test(`difftest real CLI ${args.join(' ') || 'classification and gate totals'}`, {timeout: 160_000}, () => {
     const command = process.env.DIFFTEST_TEST_ZX ? process.execPath : 'npx';
     const prefix = process.env.DIFFTEST_TEST_ZX ? [process.env.DIFFTEST_TEST_ZX] : ['--yes', 'zx@8'];
     const result = spawnSync(command, [...prefix, runner, ...args,
@@ -28,8 +28,8 @@ for (const args of [[], ['--matrix'], ['--loader'], ['--lifecycle'], ['--lifecyc
     } else {
       const completion = args.includes('--lifecycle') ? 'PASS descendant lifecycle, cancellation or bounded escaped-pipe failure'
         : args.includes('--matrix') ? 'PASS matrix controls, single-arm failures, loader, output/pipe bounds, unrelated process'
-        : args.includes('--loader') ? 'PASS g8-preserves-match-and-unknown'
-        : 'PASS g8-refuses-unqualified-normal-controls';
+        : args.includes('--loader') ? 'PASS full-gate-preserves-match-and-unknown'
+        : 'PASS full-gate-refuses-unqualified-normal-controls';
       assert.ok(result.stdout.split('\n').includes(completion),
         `difftest driver did not reach ${completion}\n${result.stdout}\n${result.stderr}`);
     }

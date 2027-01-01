@@ -6,7 +6,7 @@ supply the GC layout for this copy. Reference loads follow
 `zBarrierSet.inline.hpp:173-179`; the headerless stack payload is a Cangjie ABI
 adaptation.
 
-Run on kkk2 with a private SDK and the built compiler:
+Run with a private SDK and the built compiler:
 
 ```sh
 export CANGJIE_HOME=/absolute/private/sdk
@@ -30,8 +30,7 @@ The six independent assertions inspect the compiler's actual IR and executable:
 
 The fixture also executes and checks the returned reference/value and mutation.
 This small execution alone does not prove relocation correctness. The IR/ELF
-checks establish the compiler's layout selection; an end-to-end bootstrap is
-recorded separately in the lane evidence.
+checks establish the compiler's layout selection.
 
 A product fault arm restores `CreateFunctionWrapperForNormalCases` to its old
 `CallGCReadAgg` plus synthetic `i8_array` layout, rebuilds the compiler and reruns

@@ -92,7 +92,7 @@ def main():
         print(('PASS ' if passed else 'FAIL ') + name + ' ' + json.dumps(detail), flush=True)
 
     try:
-        # At most four real compiler processes per lane; each has a bounded heap.
+        # At most four real compiler processes at once; each has a bounded heap.
         work = [(name, i, jobs) for name in ('literal', 'generic_receiver')
                 for i, jobs in enumerate(args.jobs)]
         with ThreadPoolExecutor(max_workers=args.workers) as pool:

@@ -4,11 +4,11 @@
 that fixture and links the existing basic/utils/option archives; it never
 recompiles or substitutes a copy of TempFileManager.
 
-After a normal workspace `cjpm build`, run on kkk2:
+After a normal workspace `cjpm build`, run:
 
 ```sh
-python3 tests/temp_file_signal_safe/run.py --tree "$PWD" --sdk "$CANGJIE_HOME" --out /root/<lane>/evidence/green
-python3 tests/temp_file_signal_safe/run.py --tree "$PWD" --sdk "$CANGJIE_HOME" --out /root/<lane>/evidence/sigint --sigint
+python3 tests/temp_file_signal_safe/run.py --tree "$PWD" --sdk "$CANGJIE_HOME" --out "$PWD/target/evidence"/green
+python3 tests/temp_file_signal_safe/run.py --tree "$PWD" --sdk "$CANGJIE_HOME" --out "$PWD/target/evidence"/sigint --sigint
 ```
 
 The first invocation observes the registered file and parent directory after
@@ -35,10 +35,10 @@ On x86-64, the optional `allocations.gdb.py` observer records CString return
 addresses, caller symbols, and matching native frees without altering calls:
 
 ```sh
-EXPECT_LIVE=0 ALLOCATION_RESULT=/root/<lane>/normal.json \
+EXPECT_LIVE=0 ALLOCATION_RESULT="$PWD/target/evidence"/normal.json \
   gdb -q -batch -ex 'set breakpoint pending on' \
   -ex 'handle SIGUSR1 SIGUSR2 SIGPWR nostop noprint pass' \
-  -x tests/temp_file_signal_safe/allocations.gdb.py --args /root/<lane>/green/fixture normal
+  -x tests/temp_file_signal_safe/allocations.gdb.py --args "$PWD/target/evidence"/green/fixture normal
 ```
 
 Use `reinit` with `EXPECT_LIVE=0` to exercise cleanup of the native paths kept
@@ -59,7 +59,7 @@ setup failure, not a passing empty observation.
 
 ```sh
 python3 tests/temp_file_signal_safe/reinit_signal.py --tree "$PWD" \
-  --sdk "$CANGJIE_HOME" --dependencies "$PWD" --out /root/<lane>/evidence/reinit
+  --sdk "$CANGJIE_HOME" --dependencies "$PWD" --out "$PWD/target/evidence"/reinit
 ```
 
 Restore Init's early `NOT_DELETED` store for the product control arm. Only the

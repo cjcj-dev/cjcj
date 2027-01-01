@@ -8,8 +8,7 @@ import path from 'node:path';
 
 const CANDIDATES = [
   process.env.CJC_SDK_HOME,
-  '/root/cj_build/bench_v008/sdk_v008/cangjie',
-  '/root/cj_build/bench_v008/sdk_v007/cangjie',
+  process.env.CANGJIE_HOME,
 ].filter(Boolean);
 
 export function findNativeSdk() {

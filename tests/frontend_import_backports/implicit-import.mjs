@@ -1,5 +1,5 @@
 #!/usr/bin/env zx
-// C12 real common/specific CJO round-trip, old-layout and malformed-slot controls.
+// Common/specific CJO round-trip, old-layout and malformed-slot controls.
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';

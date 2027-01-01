@@ -128,7 +128,7 @@ fs.chmodSync(out,0o755);
   });
   const counts = parseSummary('difftest', run.stdout);
   const total = Object.keys(cases).length;
-  check('g8-preserves-match-and-unknown', () => assert.deepEqual(counts,
+  check('full-gate-preserves-match-and-unknown', () => assert.deepEqual(counts,
     {total, pass: 0, match: total - 3, mismatch: 2, fail: 1, unknown: total}));
   const sha = '08148651dc2aeee42eae161eca98d83a5cdb4935';
   const floor = difftest => buildFullGateFloor({campaign_id: `${sha}-20261024T000000Z-1`,

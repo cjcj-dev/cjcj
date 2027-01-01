@@ -15,7 +15,7 @@ Usage:
       --chir    also show the selfhost CHIR dump (own funcs) for hand inspection
       --ll      write each side's normalized IR to /tmp/cmpir.{ref,self}.ll instead of diffing
 
-Env overrides: CANGJIE_HOME, REF_CJC, SELF_CJC.
+Set CANGJIE_HOME to the reference SDK. Optional overrides: REF_CJC, SELF_CJC.
 
 NOTE on noise: SSA value names (%0, %x) and basic-block labels differ cosmetically between the two
 backends and are NOT semantic — skim past them. Real divergences look like: a different instruction
@@ -32,9 +32,7 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-CANGJIE_HOME = os.environ.get(
-    "CANGJIE_HOME", "/root/.cjv/toolchains/nightly-1.2.0-alpha.20260619020029"
-)
+CANGJIE_HOME = os.environ.get("CANGJIE_HOME", "")
 REF = os.environ.get("REF_CJC", f"{CANGJIE_HOME}/bin/cjc")
 SELF = os.environ.get(
     "SELF_CJC", str(REPO / "target/release/bin/cjc")
@@ -42,17 +40,20 @@ SELF = os.environ.get(
 DIS = f"{CANGJIE_HOME}/third_party/llvm/bin/llvm-dis"
 
 
-def build_env():
+def build_env(*, host_runtime='', heap='8GB'):
+    if not CANGJIE_HOME:
+        raise SystemExit('Set CANGJIE_HOME to the reference SDK')
     env = dict(os.environ)
     env["CANGJIE_HOME"] = CANGJIE_HOME
     libs = [
         f"{CANGJIE_HOME}/third_party/llvm/lib",
+        host_runtime,
         f"{CANGJIE_HOME}/runtime/lib/linux_x86_64_cjnative",
         f"{CANGJIE_HOME}/tools/lib",
         env.get("LD_LIBRARY_PATH", ""),
     ]
     env["LD_LIBRARY_PATH"] = ":".join(p for p in libs if p)
-    env["cjHeapSize"] = "8GB"
+    env["cjHeapSize"] = heap
     return env
 
 
