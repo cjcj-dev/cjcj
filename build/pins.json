@@ -11,7 +11,7 @@
     },
     "cjcjRuntime": {
       "url": "https://github.com/cjcj-dev/cjcj-runtime.git",
-      "sha": "e65b2ddd2a95fe39ba1f4002a2b30f30c81b706d"
+      "sha": "3f10a12f06e0466e8965ed300360da0bcd246759"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
@@ -19,7 +19,7 @@
     },
     "std": {
       "url": "https://github.com/cjcj-dev/cjcj-std.git",
-      "sha": "145f810df218f48b75007a1d6c3c10e3a2bbbd50"
+      "sha": "0daf3b431ea1789246adc5288fb0819fb27174d4"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cjcj-stdx.git",
@@ -184,14 +184,14 @@
   "toolchains": {
     "node": "24.22.1",
     "nodeDarwinX64Sha256": "d132557e7ee2b85af08b0c8c34338e65c6430f2238d01f727728ef42dc83b035",
-    "sccache": "v0.21.0-cjcj.10",
+    "sccache": "v0.21.0-cjcj.11",
     "sccacheRepo": "cjcj-dev/sccache",
     "sccacheSha256": {
-      "linux-x64": "5e9784af0a2b61a3db0727bc1e6fdc1074614eae330ae40728f66517b8eba95b",
-      "linux-aarch64": "deda4dd24d3d7cada1947136c1237411dee5cb013778d115071b45e9aa001f61",
-      "darwin-arm64": "e5d2db59c4c59fb8a4bdc4cff421f1bbeaf866418cd2de6c0a5c86b33d87e3fa",
-      "darwin-x64": "4d37eada6e1882c6ff902260b36a25a2abdf6fa7ef6acdba3053a6564665c286",
-      "windows-x64": "f32444200d6f1a3a2439bef0589b11b6b9e8b0609630868dd5b3da372492577e"
+      "linux-x64": "c27079fdfae9e987eb8b7956620ace59297a61ce06c19f03d6835a1ddf019626",
+      "linux-aarch64": "918adb573306cba1d7b0c4b1a52fc81c11fb09c8d6de84ebc74cc9c4459d408a",
+      "darwin-arm64": "65803c96e8b8b5edfe9e3388f45b521fb4886ecd21638d2e3f68b30e33291528",
+      "darwin-x64": "4b38cd3d587fd4499498b01bd3e39c6e00ada00d32a30f4280ce21bc622fba21",
+      "windows-x64": "398c56b4d1926de0f326833bb85e26173a02b46dfb403e35b40f4a12dadefa96"
     },
     "lombok": {
       "version": "1.18.36",

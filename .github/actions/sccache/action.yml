@@ -49,7 +49,7 @@ inputs:
   sccache-version:
     description: cjcj-dev/sccache release tag to install.
     required: false
-    default: v0.21.0-cjcj.10
+    default: v0.21.0-cjcj.11
   require-requests:
     description: >-
       Report mode. Fail when sccache saw no cacheable compile requests. Pass 'true' whenever the C/C++
