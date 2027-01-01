@@ -54,6 +54,10 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaEmitState, cgFunc: CGFunct
                         let Some((consumer, value)) <- TryEmitRuneStringUse(builder, expr)) {
                         expr = consumer
                         value
+                    } else if (expr.Kind() == ExprKind.APPLY &&
+                        let Some((last, combined)) <- TryEmitStringConcat(builder, expr)) {
+                        expr = last
+                        combined
                     } else {
                         EmitOneExpression(cgMod, builder, expr, block, body.function)
                     }
