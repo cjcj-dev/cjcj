@@ -217,7 +217,8 @@ for (const { key, arch, python, triple } of targets) {
       assert.equal(build.env.SDKROOT, dir + '/MacOSX.sdk');
       assert.equal(fs.readFileSync(out + '/bin/cjc', 'utf8'), 'macho');
       assert.equal(fs.readFileSync(out + '/share/cjcj/runtime_shim/libcjselfhost_support.a', 'utf8'), 'macho-archive');
-      assert.ok(calls.some((c) => c.cmd === build.env.CANGJIE_HOME + '/third_party/flatbuffers/bin/flatc'));
+      assert.equal(calls.some((c) => c.cmd.endsWith('/flatc')), false);
+      assert.equal(fs.existsSync(out + '/include/flatbuffers/StdxChirFormat_generated.h'), false);
       for (const rel of ['bin/cjc', ...['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc'].map((n) => 'share/cjcj/runtime_shim/' + n + '.o')])
         assert.ok(calls.some((c) => c.cmd.endsWith('llvm-lipo-19') && c.args[1] === out + '/' + rel), rel);
       assert.equal(calls.some((c) => c.cmd.endsWith('llvm-lipo-19') && c.args.some((a) => a.endsWith('.a'))), false, 'llvm-lipo must never inspect .a archives');

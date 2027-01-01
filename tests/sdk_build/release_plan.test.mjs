@@ -296,7 +296,6 @@ cp.spawnSync = (cmd, args, opts = {}) => {
     fs.writeFileSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))}, 'fresh-cjc');
     return {status: 0};
   }
-  if (cmd.endsWith('/flatc')) return {status: 0};
   throw Error('unexpected command: ' + cmd + ' ' + JSON.stringify(args));
 };`);
 
@@ -349,7 +348,6 @@ cp.spawnSync = (cmd, args) => {
     fs.writeFileSync(${JSON.stringify(path.join(noGitTarget, 'release/bin/cjc'))}, 'clean-cjc');
     return {status: 0};
   }
-  if (cmd.endsWith('/flatc')) return {status: 0};
   throw Error('unexpected command: ' + cmd + ' ' + JSON.stringify(args));
 };`);
   const fallback = spawnSync(process.execPath, [
@@ -379,7 +377,7 @@ test('the Windows link override uses the fixed .native-link response path', asyn
   assert.ok(fs.existsSync(path.join(src, '.native-link/cjc.rsp')));
 });
 
-test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and mingw32 clang++', t => {
+test('Linux->Windows stage3 cross-build uses Linux cjpm/llvm-readobj and mingw32 clang++', t => {
   if (process.platform !== 'linux' || process.arch !== 'x64') return;
   const dir = fixture(t), src = path.join(dir, 'src'), parent = path.join(dir, 'linux-stage2');
   const linuxHost = path.join(dir, 'linux-host'), winHost = path.join(dir, 'win-host');
@@ -442,11 +440,8 @@ cp.spawnSync = (cmd, args, opts) => {
   if (cmd.endsWith('/bin/llvm-readobj')) {
     const img = args[1] || '';
     const dll = img.endsWith('libc++.dll') ? 'libunwind.dll' : 'libc++.dll';
-    return {status: 0, stdout: 'Import {\\n  Name: ' + dll + '\\n}\\n'};
-  }
-  if (cmd.endsWith('/third_party/flatbuffers/bin/flatc')) {
     fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(calls));
-    return {status: 0};
+    return {status: 0, stdout: 'Import {\\n  Name: ' + dll + '\\n}\\n'};
   }
   throw Error('unexpected command: ' + cmd + ' ' + JSON.stringify(args));
 };`);
@@ -479,6 +474,8 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.ok(cjpm.args.includes('--target') && cjpm.args.includes('x86_64-w64-mingw32'));
   assert.ok(cjpm.args.includes('--incremental'));
   assert.ok(calls.some(c => c.cmd === path.join(mingw, 'bin/llvm-readobj')));
+  assert.equal(calls.some(c => c.cmd.endsWith('/flatc')), false);
+  assert.equal(fs.existsSync(path.join(out, 'include/flatbuffers/StdxChirFormat_generated.h')), false);
   assert.equal(fs.readFileSync(path.join(out, 'bin/cjc.exe'), 'utf8'), 'win-cjc');
   assert.equal(fs.readFileSync(path.join(out, 'bin/cjc-frontend.exe'), 'utf8'), 'win-cjc');
   assert.equal(fs.readFileSync(path.join(out, 'tools/bin/chir-dis.exe'), 'utf8'), 'win-cjc');

@@ -1019,12 +1019,6 @@ async function assembleStage(options, crossSdk, pgo, split = null) {
     const schema = 'schema/StdxChirFormat.fbs';
     for (const file of [schema, 'schema/chir-attributes.txt'])
       copyTree(source + '/' + file, out + '/' + file);
-    ensureDir(out + '/include/flatbuffers');
-    run(
-      (crossSdk || native) + '/third_party/flatbuffers/bin/flatc' + hostExe,
-      ['--no-warnings', '-c', '-o', out + '/include/flatbuffers', out + '/' + schema],
-      { env },
-    );
   }
 }
 

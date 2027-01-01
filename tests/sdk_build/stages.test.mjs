@@ -2677,7 +2677,8 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, leaves manifests alone 
     assert.equal(fs.readFileSync(out+'/share/cjcj/cjo/driver.cjo','utf8'),'intel');
     assert.equal(fs.readFileSync(out+'/share/cjcj/runtime_shim/libcjselfhost_support.a','utf8'),'intel-archive');
     assert.equal(fs.readFileSync(out+'/third_party/llvm/bin/opt','utf8'),'intel');
-    assert.ok(calls.some(c=>c.cmd===build.home+'/third_party/flatbuffers/bin/flatc'));
+    assert.equal(calls.some(c=>c.cmd.endsWith('/flatc')),false);
+    assert.equal(fs.existsSync(out+'/include/flatbuffers/StdxChirFormat_generated.h'),false);
     assert.equal(calls.some(c=>['otool','install_name_tool','codesign'].includes(c.cmd)),false);
     for(const rel of ['bin/cjc',...objects.map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
       assert.ok(calls.some(c=>c.cmd==='lipo' && c.args[1]===out+'/'+rel),rel);
