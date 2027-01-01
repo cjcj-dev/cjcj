@@ -549,7 +549,7 @@ private class CGExtensionDef {
 
     // Tier-3 WPD (docs/design/thinlto_wpd_devirtualization.md 3.2, 3.4): only
     // class slot tables carry `!type`, only under LTO, and never for tables of
-    // externally defined types. Interface tables (`_CJT.mt.*`) are phase 3.
+    // externally defined types. Interface tables (`_CJT.mt.*`) are emitted separately.
     // Generic intro types are skipped until the erased type id is settled, so
     // they stay out of any whole-program devirtualization (fail closed).
     private func NeedsWPDTypeMetadata(inheritedType: ArenaTypeRef): Bool {

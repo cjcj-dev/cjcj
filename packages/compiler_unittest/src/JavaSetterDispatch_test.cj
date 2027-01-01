@@ -135,7 +135,7 @@ private func NamedTarget(expr: Expr): String {
 }
 
 @Test
-class BackportJava1129 {
+class JavaSetterDispatch {
     @TestCase
     func PrimitiveSetterUsesTypedRegionInEvaluationOrder(): Unit {
         try (diag = DiagnosticEngine()) {

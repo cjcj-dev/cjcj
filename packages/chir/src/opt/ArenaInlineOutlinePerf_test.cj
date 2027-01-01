@@ -287,9 +287,9 @@ class ArenaInlineOutlinePerfTest {
     }
 
     @TestCase
-    func wave5dInlinesBottomUpAndOutlinesDeterministically(): Unit {
+    func inlinesBottomUpAndOutlinesDeterministically(): Unit {
         let compile = { jobs: Int64 =>
-            let (f, guarded, cold, _, _, _) = MakeArenaThrowFixture("wave5d_outline", false)
+            let (f, guarded, cold, _, _, _) = MakeArenaThrowFixture("cold_outline", false)
             let leaf = f.Fn("leaf", ret: f.int)
             leaf.Exit(leaf.entry, args: [ArenaOptLiteral(leaf.body, f.int, LiteralKind.INT, bits: 17)])
             let middle = f.Fn("middle", ret: f.int)
@@ -744,7 +744,7 @@ class ArenaInlineOutlinePerfTest {
         var baseDef = DefSlot()
         baseDef.name = f.types.strings.Intern("Base")
         baseDef.sourceName = baseDef.name
-        baseDef.packageName = f.types.strings.Intern("phase5d")
+        baseDef.packageName = f.types.strings.Intern("arenaopt")
         baseDef.kind = 2
         baseDef.genericParams = f.types.StoreDeclarationIds([genericT])
         let baseDefId = f.types.ReserveDefinition(baseDef)
@@ -757,7 +757,7 @@ class ArenaInlineOutlinePerfTest {
         var subDef = DefSlot()
         subDef.name = f.types.strings.Intern("Sub")
         subDef.sourceName = subDef.name
-        subDef.packageName = f.types.strings.Intern("phase5d")
+        subDef.packageName = f.types.strings.Intern("arenaopt")
         subDef.kind = 2
         subDef.superClass = baseIntTy
         let subDefId = f.types.ReserveDefinition(subDef)
@@ -927,7 +927,7 @@ class ArenaInlineOutlinePerfTest {
         var ownerDef = DefSlot()
         ownerDef.name = f.types.strings.Intern("GenericBox")
         ownerDef.sourceName = ownerDef.name
-        ownerDef.packageName = f.types.strings.Intern("phase5d")
+        ownerDef.packageName = f.types.strings.Intern("arenaopt")
         ownerDef.kind = 2
         ownerDef.genericParams = f.types.StoreDeclarationIds([ownerT])
         let ownerDefId = f.types.ReserveDefinition(ownerDef)

@@ -72,7 +72,7 @@ class ArenaImportedClosureWireTest {
             uselessLambda: lambdas, keepForCodegen: true)
         @Assert(f.pkg.codegenSourceImports.contains(simple.id))
         @Assert(!f.pkg.codegenSourceImports.contains(host.id))
-        return ArenaPhase5BWirePackage(f.pkg)
+        return ArenaExportWirePackage(f.pkg)
     }
 
     @TestCase

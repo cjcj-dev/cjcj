@@ -6,7 +6,7 @@ import cjcj::basic.SourceManager
 import cjcj::option.OSType
 import cjcj::utils.CJC_ASSERT
 
-// GAP_TODO(C07-debug-location-parity):
+// GAP_TODO(debug-location-parity):
 // - Dispatcher-level EmitLocation sites still not ported from C++:
 //   ApplyImpl.cpp:346; ArithmeticOpImpl.cpp:342,370; TupleExprImpl.cpp:199,236;
 //   MemoryExprDispatcher.cpp:73,108,185,264,285, especially line 108 removable=true;

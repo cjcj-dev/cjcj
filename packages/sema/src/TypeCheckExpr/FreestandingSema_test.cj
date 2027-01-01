@@ -639,7 +639,7 @@ class Other <: Object { public func f(): Int64 { later } }
     }
 
     @TestCase
-    func wave15InitChecksCatchLambdaMemberAssignAndDelegatingCtorPreInit(): Unit {
+    func initChecksCatchLambdaMemberAssignAndDelegatingCtorPreInit(): Unit {
         // FIND-INIT-2: lambda assigning `this.x = 1` before `this.x = 2` inside concrete class init().
         let (_, rLambda, _) = checkSource("""
 class C {

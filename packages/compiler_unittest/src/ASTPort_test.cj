@@ -435,7 +435,7 @@ class ToStringTest {
 
     // C++ anchor: cangjie_compiler/unittests/AST/ToStringTest.cpp:744 TEST(ToStringTest, PR6FileHeaderRestore)
     @TestCase
-    func PR6FileHeaderRestore(): Unit {
+    func FileHeaderRestore(): Unit {
         let importFile = ParseFileFromSrc("package my_pkg\nimport std.collection.*\n")
         @Assert(!importFile.imports.isEmpty())
         let _ = importFile.imports[0].ToString()

@@ -52,7 +52,7 @@ public func reduce(p: CPointer<UInt32>, n: Int64, factor: UInt32): UInt32 {
 
     def test_sample_counts_and_relocations(self):
         cpu = "x86-64-v3" if platform.machine() == "x86_64" else "neoverse-n1"
-        features = "-avx512f" if platform.machine() == "x86_64" else "+neon"
+        features = "-avx512f" if platform.machine() == "x86_64" else "+crc"
         for mode, flag in [("base", "--bolt-relocs"), ("thin", "-q"), ("full", "--emit-relocs")]:
             with self.subTest(mode=mode):
                 out = self.root / mode

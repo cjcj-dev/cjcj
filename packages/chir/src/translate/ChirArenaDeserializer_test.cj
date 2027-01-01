@@ -81,7 +81,7 @@ class CommonChirArenaTest {
         let first = make("shared", None)
         let initFn = if (extra) { make("second", Some(first)) } else { first }
         types.SetPackageInitFuncIds(initFn, first)
-        ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(f.pkg), path)
+        ChirArenaSerializer.Serialize(ArenaExportWirePackage(f.pkg), path)
     }
 
     private func GenericExtend(f: ArenaASTFixture, name: String, binder: String): AstExtendDecl {
@@ -141,13 +141,13 @@ class CommonChirArenaTest {
             let opts = GlobalOptions()
             opts.commonPartChirs.add(root + "/common.chir")
             opts.commonPartChirs.add(root + "/other.chir")
-            ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(source), opts.commonPartChirs[0])
-            ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(other), opts.commonPartChirs[1])
+            ChirArenaSerializer.Serialize(ArenaExportWirePackage(source), opts.commonPartChirs[0])
+            ChirArenaSerializer.Serialize(ArenaExportWirePackage(other), opts.commonPartChirs[1])
             let lowerer = ArenaAST2CHIR(specific.sources, opts: opts)
             let result = lowerer.BuildArenaPackage(specific.ast)
             // The unused common extend has been removed. Its surviving members must
             // still have encodable owners in the live CR01 directory.
-            try (bytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(result))) {
+            try (bytes = ChirArenaSerializer.Serialize(ArenaExportWirePackage(result))) {
                 let back = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
                 let backTypes = back.typeArena
                 let method = backTypes.ReadFunction(lowerer.deserializedFuncs["@oldMethod"])
@@ -261,7 +261,7 @@ class CommonChirArenaTest {
             @Expect(types.TypeArgument(literal.typeId, 0), specific)
             @Expect(types.ReadConstant(literal.meta).typeId, literal.typeId)
             // IDs and both bodies must survive another independent serialization.
-            let wire = ArenaPhase5BWirePackage(pkg)
+            let wire = ArenaExportWirePackage(pkg)
             try (bytes = ChirArenaSerializer.Serialize(wire)) {
                 let back = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
                 @Expect(back.FunctionCount(), 2u32)
@@ -345,7 +345,7 @@ class CommonChirArenaTest {
         try {
             let opts = GlobalOptions()
             opts.commonPartChirs.add(root + "/common.chir")
-            ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(source), opts.commonPartChirs[0])
+            ChirArenaSerializer.Serialize(ArenaExportWirePackage(source), opts.commonPartChirs[0])
             let lowerer = ArenaAST2CHIR(specific.sources, opts: opts)
             let result = lowerer.BuildArenaPackage(specific.ast)
             let types = result.typeArena

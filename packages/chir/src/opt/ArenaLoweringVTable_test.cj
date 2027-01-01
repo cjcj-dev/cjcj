@@ -10,10 +10,10 @@ import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 
 @Test
-class ArenaPhase5BVTableTest {
+class ArenaLoweringVTableTest {
     @TestCase
     public func vtableUpdateResolvesVirtualOffset(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let cls = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Dispatch")
         let ty = f.c.GetClassTy(cls, [])
         f.b.SetNominalType(cls, ty)
@@ -32,14 +32,14 @@ class ArenaPhase5BVTableTest {
         let pass = ArenaVTable(arena)
         pass.CreateDeclarationTables(arena.definitions, 8)
         pass.UpdateFuncCall()
-        let body = Phase5BBody(arena, host).Freeze(verify: true)
-        let expr = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        let body = LoweringBody(arena, host).Freeze(verify: true)
+        let expr = body.ReadBlock(LoweringEntry(body)).firstExpr
         let payload = ArenaExprWords(body, expr)
         @Expect(payload[3], 1u64)
         @Expect(payload[4], 0u64)
     }
 
-    private func GenericVTableInterface(f: Phase5BFixture, name: String): (ChirTypeId, ChirTypeId) {
+    private func GenericVTableInterface(f: LoweringFixture, name: String): (ChirTypeId, ChirTypeId) {
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, name, source: name, isClass: false)
         let param = f.c.InternGenericType(name + "_T", "T")
         f.Generic(def, param)
@@ -51,7 +51,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     func vtableAncestorCacheReusesInstantiationsWithinTheirTypeScope(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let types = f.c
         let (parent, _) = GenericVTableInterface(f, "CacheParent")
         let (child, param) = GenericVTableInterface(f, "CacheChild")
@@ -95,7 +95,7 @@ class ArenaPhase5BVTableTest {
         }, { _, _ => () })
     }
 
-    private func VTableTestMethod(f: Phase5BFixture, owner: ChirTypeId, name: String, symbol: String, param: ChirTypeId,
+    private func VTableTestMethod(f: LoweringFixture, owner: ChirTypeId, name: String, symbol: String, param: ChirTypeId,
         modal!: ModalInfo = ModalInfo(), abstractMethod!: Bool = false): OptFn {
         let receiver = f.c.GetRefTy(f.c.WithModal(owner, UInt8(modal.HashIndex())))
         let sig = f.c.GetFuncTy([receiver, param], f.c.GetBoolTy())
@@ -137,7 +137,7 @@ class ArenaPhase5BVTableTest {
         @Expect(VTableAbiMatch(types, types.GetRefTy(left), types.GetRefTy(right), false))
     }
 
-    private func SiblingExtension(f: Phase5BFixture, owner: DefId, name: String, bounds: Array<ChirTypeId>,
+    private func SiblingExtension(f: LoweringFixture, owner: DefId, name: String, bounds: Array<ChirTypeId>,
         parent: ChirTypeId): DefId {
         let param = f.c.InternGenericType(name + "_T", "T")
         if (!bounds.isEmpty()) { f.c.SetGenericBounds(param, bounds) }
@@ -149,7 +149,7 @@ class ArenaPhase5BVTableTest {
         ext
     }
 
-    private func SiblingMethod(f: Phase5BFixture, owner: DefId, name: String, symbol: String,
+    private func SiblingMethod(f: LoweringFixture, owner: DefId, name: String, symbol: String,
         abstractMethod!: Bool = false): FuncId {
         let receiver = f.c.GetRefTy(f.c.ReadDefinition(owner).typeId)
         let method = f.b.Declare(f.c.GetFuncTy([receiver], f.c.GetInt64Ty()), symbol, srcCodeIdentifier: name)
@@ -159,7 +159,7 @@ class ArenaPhase5BVTableTest {
         method.id
     }
 
-    private func GenericBox(f: Phase5BFixture, name: String): DefId {
+    private func GenericBox(f: LoweringFixture, name: String): DefId {
         let owner = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, name)
         let param = f.c.InternGenericType(name + "_T", "T")
         f.DefAttr(owner, Attribute.GENERIC)
@@ -170,7 +170,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func multiBoundExtensionInheritsSiblingImplementationFromEitherBound(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let a = InterfaceType(f, "A", f.pkg.name)
         let b = InterfaceType(f, "B", f.pkg.name)
         let foo = InterfaceType(f, "HasFoo", f.pkg.name)
@@ -193,7 +193,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func unboundedExtensionKeepsDefaultInsteadOfConstrainedSiblingOverride(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let special = InterfaceType(f, "Special", f.pkg.name)
         let base = InterfaceType(f, "Base", f.pkg.name)
         let sub = InterfaceType(f, "Sub", f.pkg.name)
@@ -210,7 +210,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func modalGenericOperatorsReuseEqualAndNotEqualSlots(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (equal, equalT) = GenericVTableInterface(f, "Equal")
         let (notEqual, notEqualT) = GenericVTableInterface(f, "NotEqual")
         let (equatable, equatableT) = GenericVTableInterface(f, "Equatable")
@@ -260,7 +260,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func nestedModalGenericOverridesKeepDistinctOverloads(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (base, baseT) = GenericVTableInterface(f, "NestedBase")
         let (child, childT) = GenericVTableInterface(f, "NestedChild")
         let inherited = f.c.GetClassTy(f.c.ReadType(base).defId, [childT])
@@ -305,7 +305,7 @@ class ArenaPhase5BVTableTest {
     @TestCase
     public func genericOverrideThroughInterfaceExtendKeepsOffsetAndSourceAbi(): Unit {
         let compile = { jobs: Int64 =>
-            let f = Phase5BFixture()
+            let f = LoweringFixture()
             let api = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN3ApiE", source: "Api", isClass: false)
             let t = f.c.InternGenericType("Api_T", "T")
             f.Generic(api, t)
@@ -381,7 +381,7 @@ class ArenaPhase5BVTableTest {
             @Expect((types.ReadFunction(slot.implementation).attrBits & ArenaAttr(Attribute.FINAL)) != 0)
             pass.CreateWrapperBodiesForDefs(pkg.definitions, jobs: jobs)
             let wire = ArenaTestWireBytes(pkg)
-            let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+            let decoded = LoweringRoundTrip(ArenaExportWirePackage(pkg))
             let decodedChild = decoded.definitions.filter({ id =>
                 decoded.types.ReadString(decoded.types.ReadDefinition(id).name) == types.ReadString(types.ReadDefinition(childId).name)
             })
@@ -395,17 +395,17 @@ class ArenaPhase5BVTableTest {
             @Expect(wrapper.genericParams.len, 1u32)
             @Expect(pkg.WrappedRawMethod(wrappedSlot.implementation), Some(impl.id))
             let restored = ChirArenaPackage.BuildFromWirePackage(decoded)
-            let restoredId = Phase5BFunctionNamed(decoded, "_CVN3mapH$N5ChildE$CN3ApiEl").FunctionId()
+            let restoredId = LoweringFunctionNamed(decoded, "_CVN3mapH$N5ChildE$CN3ApiEl").FunctionId()
             let rawId = restored.WrappedRawMethod(restoredId).getOrThrow()
             @Expect(restored.typeArena.ReadString(restored.typeArena.ReadFunction(rawId).name), "@_CN3mapH")
-            let sourceId = Phase5BFunctionNamed(decoded, "_CN3Api3mapH").FunctionId()
+            let sourceId = LoweringFunctionNamed(decoded, "_CN3Api3mapH").FunctionId()
             @Expect(restored.typeArena.ReadFunction(restoredId).sourceSignature, restored.typeArena.ReadFunction(sourceId).signature)
             wire
         }
         @Expect(compile(1) == compile(8))
     }
 
-    private func InterfaceType(f: Phase5BFixture, name: String, packageName: String): ChirTypeId {
+    private func InterfaceType(f: LoweringFixture, name: String, packageName: String): ChirTypeId {
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, packageName, name, source: name, isClass: false)
         let ty = f.c.GetClassTy(def, [])
         f.b.SetNominalType(def, ty)
@@ -414,7 +414,7 @@ class ArenaPhase5BVTableTest {
 
     // extend<T> Carrier<T> <: Enabled where T <: bound. Observe the Enabled slot on
     // a separate class implementing each Carrier<argument>, through the production pass.
-    private func ConditionalExtensionTables(f: Phase5BFixture, bound: ChirTypeId, arguments: Array<ChirTypeId>): Array<Bool> {
+    private func ConditionalExtensionTables(f: LoweringFixture, bound: ChirTypeId, arguments: Array<ChirTypeId>): Array<Bool> {
         let enabled = InterfaceType(f, "Enabled", f.pkg.name)
         let sig = f.c.GetFuncTy([f.c.GetRefTy(enabled)], f.c.GetUnitTy())
         let method = f.b.Declare(sig, "enabled", srcCodeIdentifier: "enabled")
@@ -440,7 +440,7 @@ class ArenaPhase5BVTableTest {
             f.Parent(child, f.c.GetClassTy(carrier, [arguments[i]]))
             child
         })
-        let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(f.Finish())))
+        let pkg = ChirArenaPackage.BuildFromWirePackage(LoweringRoundTrip(ArenaExportWirePackage(f.Finish())))
         let types = pkg.typeArena
         ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
         let defs = HashMap<String, DefSlot>()
@@ -460,7 +460,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func conditionalExtensionChecksReferenceInterfaceBoundOnClassesAndValues(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let iface = InterfaceType(f, "I", f.pkg.name)
         let cls = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "MyClass")
         let clsTy = f.c.GetClassTy(cls, [])
@@ -480,7 +480,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func conditionalExtensionChecksReferenceAnyBound(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let any = InterfaceType(f, "Any", "std.core")
         f.c.SetAnyDef(f.c.ReadType(any).defId)
         @Expect(ConditionalExtensionTables(f, f.c.GetRefTy(any), [f.c.GetInt64Ty(), f.c.GetRefTy(any), any]),
@@ -489,7 +489,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func conditionalExtensionChecksReferenceCTypeBound(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let ctype = InterfaceType(f, "CType", "std.core")
         let int = f.c.GetInt64Ty()
         let ref = f.c.GetRefTy(int)
@@ -498,7 +498,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func conditionalExtensionForwardsThroughClassSlot(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let iface = InterfaceType(f, "I", f.pkg.name)
         let int = f.c.GetInt64Ty()
         VTableTestMethod(f, iface, "f", "_CN1I1fHl", int, abstractMethod: true)
@@ -544,7 +544,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func conditionalExtensionRejectsUnrelatedGenericBound(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let parent = InterfaceType(f, "Parent", f.pkg.name)
         let child = InterfaceType(f, "ChildInterface", f.pkg.name)
         f.Parent(f.c.ReadType(child).defId, parent)
@@ -554,7 +554,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func conditionalExtensionUsesFunctionVarianceInTuplesAndClosureEnvironments(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let parent = InterfaceType(f, "Parent", f.pkg.name)
         let child = InterfaceType(f, "ChildInterface", f.pkg.name)
         f.Parent(f.c.ReadType(child).defId, parent)
@@ -587,7 +587,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func pointerExtensionFindsSiblingRegisteredOnGenericPointer(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let iface = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN4ReadE", isClass: false)
         let interfaceType = f.c.GetClassTy(iface, [])
         f.b.SetNominalType(iface, interfaceType)
@@ -625,8 +625,8 @@ class ArenaPhase5BVTableTest {
         @Expect(slot.parent, intPtr)
     }
 
-    private func VirtualWrapperFixture(extraImplementations!: Int64 = 0): (Phase5BFixture, DefId, DefId) {
-        let f = Phase5BFixture()
+    private func VirtualWrapperFixture(extraImplementations!: Int64 = 0): (LoweringFixture, DefId, DefId) {
+        let f = LoweringFixture()
         let any = f.b.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Any", source: "Any", isClass: false)
         let anyType = f.c.GetClassTy(any, [])
         f.b.SetNominalType(any, anyType)
@@ -667,7 +667,7 @@ class ArenaPhase5BVTableTest {
     }
 
     @TestCase
-    public func wave5dWrapperBodiesAndMetadataMatchAcrossJobs(): Unit {
+    public func wrapperBodiesAndMetadataMatchAcrossJobs(): Unit {
         let compile = { jobs: Int64 =>
             let (f, _, _) = VirtualWrapperFixture(extraImplementations: 7)
             let pkg = f.Finish()
@@ -679,7 +679,7 @@ class ArenaPhase5BVTableTest {
             let wire = ArenaTestWireBytes(pkg)
             for (id in first..pkg.typeArena.FunctionCount()) {
                 let wrapper = pkg.GetBody(id).getOrThrow().Freeze(verify: true)
-                @Expect(Phase5BKinds(wrapper, Phase5BEntry(wrapper)).contains(ExprKindIndex(ExprKind.APPLY)))
+                @Expect(LoweringKinds(wrapper, LoweringEntry(wrapper)).contains(ExprKindIndex(ExprKind.APPLY)))
                 let extra = pkg.wireMetadata.funcs[id]
                 @Expect(pkg.typeArena.ReadString(extra.factory), "none")
                 @Expect(extra.instances.len, 0u32)
@@ -708,7 +708,7 @@ class ArenaPhase5BVTableTest {
         @Expect(types.ReadFunction(method.implementation).defined)
         @Expect(row.methods.len, 2u32)
         let body = arena.GetBody(method.implementation).getOrThrow().Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)).contains(ExprKindIndex(ExprKind.APPLY)))
+        @Expect(LoweringKinds(body, LoweringEntry(body)).contains(ExprKindIndex(ExprKind.APPLY)))
     }
 
     @TestCase
@@ -721,7 +721,7 @@ class ArenaPhase5BVTableTest {
         @Assert(count, before + 1)
         let wrapper = pkg.GetBody(before).getOrThrow()
         let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(before).name)
-        @Assert(Phase5BFunctionNamed(pkg.ToWirePackage(), ArenaSymbolName(pkg.typeArena,
+        @Assert(LoweringFunctionNamed(pkg.ToWirePackage(), ArenaSymbolName(pkg.typeArena,
             pkg.typeArena.ReadFunction(before).name)).FunctionId(), before)
         @Expect(pkg.wireMetadata.funcs[before].factory != ARENA_INVALID_ID)
         ArenaCFFIFuncWrapper().RunOnPackage(pkg)
@@ -740,7 +740,7 @@ class ArenaPhase5BVTableTest {
         ArenaVTable(pkg).CreateWrapperBodiesForDefs(pkg.definitions)
         let wrapper = pkg.GetBody(id).getOrThrow()
         let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(id).name)
-        @Assert(Phase5BFunctionNamed(pkg.ToWirePackage(), ArenaSymbolName(pkg.typeArena,
+        @Assert(LoweringFunctionNamed(pkg.ToWirePackage(), ArenaSymbolName(pkg.typeArena,
             pkg.typeArena.ReadFunction(id).name)).FunctionId(), id)
         let extra = pkg.wireMetadata.funcs[id]
         let annotation = pkg.wireMetadata.annotations[extra.annotations.start]
@@ -758,7 +758,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func mutWrapperDispatchesInstantiatedApplyAndTryApplyAndWritesBackFields(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let any = f.b.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Any", source: "Any", isClass: false)
         let anyType = f.c.GetClassTy(any, [])
         f.b.SetNominalType(any, anyType)
@@ -820,8 +820,8 @@ class ArenaPhase5BVTableTest {
         @Expect(types.ReadString(slot.name), "update")
         @Expect(types.ReadString(types.ReadFunction(slot.implementation).name), "@_CVN6updateHv$N5ShapeE$CN7MutableE")
         pass.UpdateFuncCall(jobs: 8)
-        let body = Phase5BBody(pkg, host).Freeze(verify: true)
-        let first = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        let body = LoweringBody(pkg, host).Freeze(verify: true)
+        let first = body.ReadBlock(LoweringEntry(body)).firstExpr
         let second = body.ReadLink(first).next
         let wrapper = body.ReadValue(body.Operand(first, 0)).meta
         @Expect(types.ReadString(types.ReadFunction(wrapper).name), "@_CMN6updateHv$N5ShapeE$CN7MutableE")
@@ -845,7 +845,7 @@ class ArenaPhase5BVTableTest {
 
     @TestCase
     public func overflowOperatorWrappersKeepInternalLinkageAcrossCR01(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let iface = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN7NumericE", source: "Numeric", isClass: false)
         let ifaceType = f.c.GetClassTy(iface, [])
         f.b.SetNominalType(iface, ifaceType)
@@ -881,7 +881,7 @@ class ArenaPhase5BVTableTest {
             @Expect(types.ReadString(types.ReadFunction(method.implementation).name), "@_CO" + prefixes[i] + "plHll")
             @Assert(method.parent, int)
         }
-        let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        let decoded = LoweringRoundTrip(ArenaExportWirePackage(pkg))
         let strategies = HashSet<UInt64>()
         for (body in decoded.functions) {
             let row = decoded.types.ReadFunction(body.FunctionId())
@@ -889,7 +889,7 @@ class ArenaPhase5BVTableTest {
             @Expect(row.linkage, UInt8(LinkageToInt(Linkage.LINKONCE_ODR)))
             @Expect((row.attrBits & ArenaAttr(Attribute.INTERNAL)) != 0, true)
             @Expect(row.sourceSignature, ARENA_INVALID_ID)
-            let op = body.ReadLink(body.ReadBlock(Phase5BEntry(body)).firstExpr).next
+            let op = body.ReadLink(body.ReadBlock(LoweringEntry(body)).firstExpr).next
             @Expect(ArenaExprKind(body.ReadExpr(op).kind), ExprKind.ADD)
             strategies.add(body.WordAt(body.Payload(op), 0))
         }

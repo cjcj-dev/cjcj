@@ -7,7 +7,7 @@ import std.unittest.testmacro.*
 
 @Test
 class SearchTest {
-    // PORT-DEFERRED: all compiler-instance, sema, collector, and source parsing SearchTest cases need parser/harness wave.
+    // PORT-DEFERRED: all compiler-instance, sema, collector, and source parsing SearchTest cases need the parser test harness.
 
     @TestCase
     func bodyContextsKeepSearchMembershipAndIdsIndependent(): Unit {

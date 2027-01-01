@@ -617,7 +617,7 @@ const MF_IMPORT_SPEC_VT_ISCOMPILERINJECTED: UInt16 = 24u16
 const MF_IMPORT_SPEC_VT_HIDESFROMNAMELOOKUP: UInt16 = 26u16
 const MF_IMPORT_SPEC_VT_IMPLICITDEPENDENCY: UInt16 = 28u16
 
-// The native verifier may use the pre-C12 schema and skip this appended field.
+// The native verifier may use the legacy schema and skip this appended field.
 // Validate its presence separately from its value: an absent slot is valid,
 // but a present offset outside the table/buffer must not silently become false.
 public func VerifyImportSpecImplicitAdd(data: Array<UInt8>, table: Int64): Bool {

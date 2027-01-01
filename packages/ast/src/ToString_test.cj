@@ -299,7 +299,7 @@ class ToStringTest {
     }
 
     @TestCase
-    func pr6InvalidNodeRestore(): Unit {
+    func invalidNodeRestore(): Unit {
         @Expect(InvalidType(Position(0, 1, 1)).ToString(), "<invalid>")
         @Expect(InvalidExpr().ToString(), "<invalid>")
         @Expect(InvalidDecl(Position(0, 1, 1)).ToString(), "<invalid>")
@@ -307,7 +307,7 @@ class ToStringTest {
     }
 
     @TestCase
-    func pr6FileHeaderRestore(): Unit {
+    func fileHeaderRestore(): Unit {
         let file = File()
         let packageSpec = PackageSpec()
         packageSpec.packageName = Identifier("my_pkg", INVALID_POSITION, INVALID_POSITION)

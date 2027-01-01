@@ -80,7 +80,7 @@ protected class OptPackageFixture {
     protected let int: ChirTypeId
     protected let bool: ChirTypeId
 
-    protected init(pkgName!: String = "phase5d") {
+    protected init(pkgName!: String = "arenaopt") {
         let arena = ChirTypeArena()
         types = arena
         pkg = ChirArenaPackage(arena, name: pkgName)
@@ -93,7 +93,7 @@ protected class OptPackageFixture {
         OptFixtureType(types, kind, args: args, def: def)
     }
 
-    protected func Decl(name: String, params: Array<ChirTypeId>, ret: ChirTypeId, pkgName!: String = "phase5d",
+    protected func Decl(name: String, params: Array<ChirTypeId>, ret: ChirTypeId, pkgName!: String = "arenaopt",
         owner!: DefId = ARENA_INVALID_ID, attrs!: UInt64 = 0, kind!: FuncKind = FuncKind.DEFAULT,
         defined!: Bool = false, generics!: Array<ChirTypeId> = []): FuncId {
         var fn = FuncSlot()
@@ -111,14 +111,14 @@ protected class OptPackageFixture {
     }
 
     protected func Fn(name: String, params!: Array<ChirTypeId> = [], ret!: ChirTypeId = ARENA_INVALID_ID,
-        pkgName!: String = "phase5d", owner!: DefId = ARENA_INVALID_ID, attrs!: UInt64 = 0,
+        pkgName!: String = "arenaopt", owner!: DefId = ARENA_INVALID_ID, attrs!: UInt64 = 0,
         kind!: FuncKind = FuncKind.DEFAULT, generics!: Array<ChirTypeId> = []): OptBodyFixture {
         let finalRet = if (ret == ARENA_INVALID_ID) { unit } else { ret }
         OptBodyFixture(pkg, Decl(name, params, finalRet, pkgName: pkgName, owner: owner, attrs: attrs, kind: kind,
             defined: true, generics: generics), params)
     }
 
-    protected func Nominal(name: String, pkgName!: String = "phase5d", kind!: TypeKind = TypeKind.TYPE_CLASS,
+    protected func Nominal(name: String, pkgName!: String = "arenaopt", kind!: TypeKind = TypeKind.TYPE_CLASS,
         interfaceDef!: Bool = false, attrs!: UInt64 = 0, parents!: Array<ChirTypeId> = []): ChirTypeId {
         var def = DefSlot()
         def.name = types.strings.Intern(name)

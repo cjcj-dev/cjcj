@@ -73,7 +73,7 @@ private func ArenaUpdateAnnotations(metadata: WireMetadata, previous: ArenaSpan,
 
 // Keep stable arena IDs while projecting the live declarations, including
 // additions made after opening a CR01 directory.
-public func ArenaPhase5BWirePackage(pkg: ChirArenaPackage, phase!: Option<UInt8> = None): ChirArenaWirePackage {
+public func ArenaExportWirePackage(pkg: ChirArenaPackage, phase!: Option<UInt8> = None): ChirArenaWirePackage {
     return ArenaProjectLiveWirePackage(pkg, phase, includeFunctionDeclarations: true)
 }
 

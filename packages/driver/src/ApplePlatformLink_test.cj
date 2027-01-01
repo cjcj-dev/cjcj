@@ -74,7 +74,7 @@ private func AppleCountSuffix(args: Array<String>, suffix: String): Int64 {
 }
 
 @Test
-class BackportAppleLink1129 {
+class ApplePlatformLink {
     @TestCase
     func IosStaticAstUsesMachOLibraries(): Unit {
         for (args in [AppleLinkArgs(OSType.IOS, OutputMode.EXECUTABLE, None),

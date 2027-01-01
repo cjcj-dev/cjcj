@@ -244,7 +244,7 @@ public class IRBuilder2 <: Resource {
 
     public func GetPayloadOffset(): UInt64 {
         let target = GetCGContext().GetCompileOptions().target
-        // W4 traces fields after an eight-byte object header. Its array length
+        // The Wasm runtime traces fields after an eight-byte object header. Its array length
         // is at +8 and its first element at +16 even on wasm32.
         return if (target.IsWasm()) {
             RuntimeLayout.ObjectHeaderSize

@@ -10,18 +10,18 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class ArenaRuntimeChecksPr2Test {
-    private let pkgName = "pr2_codegen_test"
+class ArenaRuntimeCheckEmissionTest {
+    private let pkgName = "abi_codegen_test"
 
     private func Loc(line: UInt32): DebugLocation {
-        return DebugLocation("/fixture/pr2_codegen.cj", 1u32, Position(line, 3u32), Position(line, 20u32),
+        return DebugLocation("/fixture/abi_codegen.cj", 1u32, Position(line, 3u32), Position(line, 20u32),
             scopeInfo: ArrayList<Int64>([0, 1]))
     }
 
     private func SetupPkgInit(b: ArenaCGDeclarations): Unit {
         let pkg = b.pkg
         let initFn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy()),
-            "_CGP16pr2_codegen_testiiHv", srcCodeIdentifier: "_CGP16pr2_codegen_testiiHv", packageName: pkgName)
+            "_CGP16abi_codegen_testiiHv", srcCodeIdentifier: "_CGP16abi_codegen_testiiHv", packageName: pkgName)
         initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         initFn.SetDebugLocation(Loc(1))
         let group = CGGroup(initFn)

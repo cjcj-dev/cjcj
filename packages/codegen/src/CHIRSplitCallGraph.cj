@@ -414,7 +414,7 @@ class SplitCallGraph {
 
     private func Coalesce(cap: Int64): Unit {
         let boundedCap = SplitMin(CGU_COALESCE_MAX_WOPS, cap)
-        // Phase 1: Dominant-caller helper co-location (Blood-inspired 75% threshold).
+        // Dominant-caller helper co-location (Blood-inspired 75% threshold).
         // Anchor small helpers to their dominant direct caller so they share one CGU
         // and inline directly without cross-CGU available_externally duplication.
         let totalIn = Array<Int64>(items.size, repeat: 0)
@@ -469,7 +469,7 @@ class SplitCallGraph {
             sizes[root] += sizes[SplitMax(a, b)]
         }
 
-        // Phase 2: General call-affinity coalescing under the bounded weighted-op ceiling.
+        // General call-affinity coalescing under the bounded weighted-op ceiling.
         let edges = ArrayList<SplitEdge>()
         for (u in 0..items.size) {
             for ((v, weight) in items[u].affinity where u < v && items[u].coldOrGlue == items[v].coldOrGlue) {

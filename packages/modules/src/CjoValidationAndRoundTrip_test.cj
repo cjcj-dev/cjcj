@@ -11,7 +11,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class CjoWave2FixesTest {
+class CjoValidationAndRoundTripTest {
     private func makePkg(name: String, filePath!: String = "probe.cj"): (Package, File) {
         let pkg = Package(name)
         let file = File()
@@ -159,7 +159,7 @@ class CjoWave2FixesTest {
     func readCjoWithPrintErrFalseReturnsNoneOnMissingFile(): Unit {
         let services = CjoRoundTripServices()
         let imports = ImportManager(services, services, GlobalOptions())
-        let res = imports.ReadCjo("missing.pkg", "/nonexistent/wave2_missing_file.cjo", printErr: false)
+        let res = imports.ReadCjo("missing.pkg", "/nonexistent/missing_module.cjo", printErr: false)
         @Expect(res.isNone(), true)
         @Expect(services.GetErrorCount(), 0u64)
     }

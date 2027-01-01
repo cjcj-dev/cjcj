@@ -12,10 +12,10 @@ import cjcj::option.GlobalOptions
 import cjcj::utils.CFFI_FUNC_SUFFIX
 
 @Test
-class ArenaPhase5BImportsAndChecksTest {
+class ArenaLoweringImportsAndChecksTest {
     @TestCase
     public func importedBodiesDetachAndGlobalUsesAreRebuilt(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (fn, body) = f.Define("importedBody")
         fn.EnableAttr(Attribute.IMPORTED)
         let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), "importedStorage")
@@ -25,7 +25,7 @@ class ArenaPhase5BImportsAndChecksTest {
         entry.Apply(f.c.GetUnitTy(), fn)
         f.Exit(entry)
         let arena = f.Finish()
-        let old = Phase5BBody(arena, fn)
+        let old = LoweringBody(arena, fn)
         let count = old.ExprCount()
         ArenaReplaceSrcCodeImportedVal().Run(arena)
         let id = fn.id
@@ -34,13 +34,13 @@ class ArenaPhase5BImportsAndChecksTest {
         @Expect(old.Freeze(verify: true).ExprCount(), count)
         @Expect(arena.funcUses[id].size, 1)
         @Expect(arena.globalUses.contains(global), false)
-        let verified = Phase5BBody(arena, user).Freeze(verify: true)
-        @Expect(Phase5BKinds(verified, Phase5BEntry(verified)), [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
+        let verified = LoweringBody(arena, user).Freeze(verify: true)
+        @Expect(LoweringKinds(verified, LoweringEntry(verified)), [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
     }
 
     @TestCase
     public func importedCleanupExportsRetainedDeclarationsAndDropsDeadRows(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (keep, keepEntry) = f.Define("retainImportedDeclaration")
         keep.EnableAttr(Attribute.IMPORTED)
         f.Exit(keepEntry)
@@ -63,25 +63,25 @@ class ArenaPhase5BImportsAndChecksTest {
         }
         f.Exit(userEntry)
         let original = f.Finish()
-        for (pkg in [original, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(original.ToWirePackage()))]) {
+        for (pkg in [original, ChirArenaPackage.BuildFromWirePackage(LoweringRoundTrip(original.ToWirePackage()))]) {
             let wire = pkg.ToWirePackage()
-            let deadId = Phase5BFunctionNamed(wire, "deadLambda").FunctionId()
+            let deadId = LoweringFunctionNamed(wire, "deadLambda").FunctionId()
             ArenaReplaceSrcCodeImportedVal().Run(pkg, uselessClasses: wire.definitions, uselessLambda: [deadId])
-            let out = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
-            let keepRow = Phase5BFunctionNamed(out, "retainImportedDeclaration")
+            let out = LoweringRoundTrip(ArenaExportWirePackage(pkg))
+            let keepRow = LoweringFunctionNamed(out, "retainImportedDeclaration")
             @Expect(keepRow.RootGroup(), ARENA_INVALID_ID)
             @Expect(out.functions.size, 2)
             @Expect(out.definitions.isEmpty())
             @Expect(out.types.ReadGlobal(out.globals[0]).initializerKind, 0u8)
-            let surviving = Phase5BFunctionNamed(out, "keepUser")
-            @Expect(Phase5BKinds(surviving, Phase5BEntry(surviving)),
+            let surviving = LoweringFunctionNamed(out, "keepUser")
+            @Expect(LoweringKinds(surviving, LoweringEntry(surviving)),
                 [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
             @Expect(pkg.funcUses.contains(deadId), false)
         }
     }
 
     private func ImportedDefaultHostFixture(bodyless!: Bool = false): (ChirArenaPackage, FuncId) {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let int = f.c.GetInt64Ty()
         let signature = f.c.GetFuncTy([int, int], f.c.GetUnitTy())
         let host = f.b.Declare(signature, "importedDefaultHost", packageName: f.pkg.name)
@@ -100,7 +100,7 @@ class ArenaPhase5BImportsAndChecksTest {
         row.defaultHelpers = f.c.StoreDeclarationIds(helpers)
         f.c.SetFunction(host.id, row)
         let pkg = f.Finish()
-        let decl = Phase5BFunctionNamed(ArenaPhase5BWirePackage(pkg), "importedDefaultHost")
+        let decl = LoweringFunctionNamed(ArenaExportWirePackage(pkg), "importedDefaultHost")
         let params = ArrayList<ValId>()
         for (i in 0..decl.ValueCount()) {
             let value = decl.ValueIdAt(i)
@@ -117,18 +117,18 @@ class ArenaPhase5BImportsAndChecksTest {
     }
 
     private func ExpectDetachedDefaultHostLinks(pkg: ChirArenaPackage): Unit {
-        let original = Phase5BFunctionNamed(ArenaPhase5BWirePackage(pkg), "importedDefaultHost")
+        let original = LoweringFunctionNamed(ArenaExportWirePackage(pkg), "importedDefaultHost")
         @Assert(original.RootGroup() != ARENA_INVALID_ID)
         ArenaReplaceSrcCodeImportedVal().Run(pkg)
         @Expect(pkg.HasBody(original.FunctionId()), false)
-        ExpectDefaultHostLinks(Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg)))
+        ExpectDefaultHostLinks(LoweringRoundTrip(ArenaExportWirePackage(pkg)))
     }
 
     private func ExpectDefaultHostLinks(out: ChirArenaWirePackage): Unit {
-        let decl = Phase5BFunctionNamed(out, "importedDefaultHost")
+        let decl = LoweringFunctionNamed(out, "importedDefaultHost")
         @Assert(decl.RootGroup(), ARENA_INVALID_ID)
         for (i in 0..2) {
-            let helper = Phase5BFunctionNamed(out, "defaultHelper${i}").FunctionId()
+            let helper = LoweringFunctionNamed(out, "defaultHelper${i}").FunctionId()
             let extra = out.metadata.funcs[helper]
             let param = extra.hostParam
             @Expect(extra.hostFunc, decl.FunctionId())
@@ -144,7 +144,7 @@ class ArenaPhase5BImportsAndChecksTest {
     @TestCase
     public func cleanupImportedFunctionWithDefaultHelperRemapsHostParamAcrossCR01(): Unit {
         let (pkg, _) = ImportedDefaultHostFixture()
-        let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        let decoded = LoweringRoundTrip(ArenaExportWirePackage(pkg))
         ExpectDetachedDefaultHostLinks(ChirArenaPackage.BuildFromWirePackage(decoded))
     }
 
@@ -158,20 +158,20 @@ class ArenaPhase5BImportsAndChecksTest {
     public func bodylessDeclaredImportedHostPreservesPhysicalParamAnnotationsAcrossCR01(): Unit {
         let (pkg, id) = ImportedDefaultHostFixture(bodyless: true)
         @Assert(!pkg.HasBody(id))
-        let wire = ArenaPhase5BWirePackage(pkg)
-        let decl = Phase5BFunctionNamed(wire, "importedDefaultHost")
+        let wire = ArenaExportWirePackage(pkg)
+        let decl = LoweringFunctionNamed(wire, "importedDefaultHost")
         for (i in 0..2) {
-            let helper = Phase5BFunctionNamed(wire, "defaultHelper${i}").FunctionId()
+            let helper = LoweringFunctionNamed(wire, "defaultHelper${i}").FunctionId()
             let param = wire.metadata.funcs[helper].hostParam
             @Expect(ArenaValueIndex(param), UInt32(2 * i))
             @Expect(decl.ParameterDefault(param), helper)
         }
-        ExpectDefaultHostLinks(Phase5BRoundTrip(wire))
+        ExpectDefaultHostLinks(LoweringRoundTrip(wire))
     }
 
     @TestCase
     public func eraseDebugMatchesLegacyAndKeepsRuntimeParameter(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (fn, entry) = f.Define("debugValues", parameters: [f.c.GetInt64Ty()])
         let constant = f.Number(entry, 23)
         let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), "globalDebug")
@@ -181,8 +181,8 @@ class ArenaPhase5BImportsAndChecksTest {
         f.Exit(entry)
         let arena = f.Finish()
         ArenaEraseDebugExpr().RunOnPackage(arena)
-        let body = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [ExprKindIndex(ExprKind.CONSTANT),
+        let body = LoweringBody(arena, fn).Freeze(verify: true)
+        @Expect(LoweringKinds(body, LoweringEntry(body)), [ExprKindIndex(ExprKind.CONSTANT),
             ExprKindIndex(ExprKind.DEBUGEXPR), ExprKindIndex(ExprKind.EXIT)])
         let param = body.IdAt(ArenaSpan(start: body.ReadGroup(body.RootGroup()).paramStart, len: 1), 0)
         @Expect(body.GetDebugExpr(param) != ARENA_INVALID_ID, true)
@@ -190,7 +190,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func cffiWrapsAddressUsesAndRetainsDirectCallee(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (raw, ret) = f.Define("cExport", cfunc: true)
         raw.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         f.Exit(ret)
@@ -200,9 +200,9 @@ class ArenaPhase5BImportsAndChecksTest {
         f.Exit(entry)
         let arena = f.Finish()
         ArenaCFFIFuncWrapper().RunOnPackage(arena)
-        let body = Phase5BBody(arena, user).Freeze(verify: true)
+        let body = LoweringBody(arena, user).Freeze(verify: true)
         let rawId = raw.id
-        let apply = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        let apply = body.ReadBlock(LoweringEntry(body)).firstExpr
         @Expect(body.ReadValue(body.Operand(apply, 0)).meta, rawId)
         let debug = body.ReadLink(apply).next
         let wrapper = body.ReadValue(body.Operand(debug, 0)).meta
@@ -210,7 +210,7 @@ class ArenaPhase5BImportsAndChecksTest {
         @Expect(arena.typeArena.ReadFunction(wrapper).isCFFIWrapper, true)
         @Expect(arena.typeArena.ReadFunction(rawId).attrBits & ArenaAttr(Attribute.NO_INLINE), ArenaAttr(Attribute.NO_INLINE))
         let wrapped = arena.GetBody(wrapper).getOrThrow().Freeze(verify: true)
-        @Expect(Phase5BKinds(wrapped, Phase5BEntry(wrapped)),
+        @Expect(LoweringKinds(wrapped, LoweringEntry(wrapped)),
             [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.ALLOCATE),
                 ExprKindIndex(ExprKind.STORE), ExprKindIndex(ExprKind.EXIT)])
         @Expect(arena.funcUses[rawId].size, 2)
@@ -218,7 +218,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func cffiDefaultEntryKeepsInternalDirectCalleeUnwrapped(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (raw, rawEntry) = f.Define("internalC", cfunc: true)
         raw.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         f.Exit(rawEntry)
@@ -238,7 +238,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func cffiLambdaRetainsOriginalSignatureAndInternalLinkageAcrossCR01(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let captured = f.c.GetInt64Ty()
         let (raw, rawEntry) = f.Define("liftedC" + CFFI_FUNC_SUFFIX, parameters: [captured], cfunc: true)
         raw.SetFuncKind(FuncKind.LAMBDA)
@@ -249,10 +249,10 @@ class ArenaPhase5BImportsAndChecksTest {
         entry.Debug(f.c.GetUnitTy(), entry.group.fn.Ref(raw), "address")
         f.Exit(entry)
         let imported = f.Finish()
-        let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(imported))
+        let decoded = LoweringRoundTrip(ArenaExportWirePackage(imported))
         let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
         ArenaCFFIFuncWrapper().RunOnPackage(pkg)
-        let result = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        let result = LoweringRoundTrip(ArenaExportWirePackage(pkg))
         let wrappers = ArrayList<FuncId>()
         for (fn in result.functions) {
             if (result.types.ReadFunction(fn.FunctionId()).isCFFIWrapper) { wrappers.add(fn.FunctionId()) }
@@ -269,7 +269,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func rawCLambdaPreservesOriginalLambdaInfoAcross5BRoundTrip(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let name = "liftedRaw" + CFFI_FUNC_SUFFIX
         let (raw, block) = f.Define(name, parameters: [f.c.GetInt64Ty()], cfunc: true)
         raw.SetFuncKind(FuncKind.LAMBDA)
@@ -280,9 +280,9 @@ class ArenaPhase5BImportsAndChecksTest {
         let signature = f.c.GetFuncTy([original], f.c.GetUnitTy(), isCFunc: true)
         f.OriginalLambda(raw, signature, generics: [original])
         f.Exit(block)
-        let before = ArenaPhase5BWirePackage(f.Finish())
-        for (wire in [before, Phase5BRoundTrip(before)]) {
-            let id = Phase5BFunctionNamed(wire, name).FunctionId()
+        let before = ArenaExportWirePackage(f.Finish())
+        for (wire in [before, LoweringRoundTrip(before)]) {
+            let id = LoweringFunctionNamed(wire, name).FunctionId()
             let extra = wire.metadata.funcs[id]
             @Expect(wire.types.ReadString(extra.originalName), "sourceLambda")
             @Assert(extra.originalGenerics.len, 1u32)
@@ -302,7 +302,7 @@ class ArenaPhase5BImportsAndChecksTest {
     }
 
     private func CheckAnnotationTargetPresence(specified: Bool): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let annotation = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Allowed", source: "Allowed")
         f.b.SetNominalType(annotation, f.c.GetClassTy(annotation, []))
         f.Targets(annotation, if (specified) { Some(Array<GlobalId>()) } else { None })
@@ -314,17 +314,17 @@ class ArenaPhase5BImportsAndChecksTest {
         f.pkg.wireMetadata.funcs[fn.id] = f.Instance("Allowed", loc: loc)
         f.Exit(entry)
         let pkg = f.Finish()
-        let decoded = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg)))
+        let decoded = ChirArenaPackage.BuildFromWirePackage(LoweringRoundTrip(ArenaExportWirePackage(pkg)))
         for (current in [pkg, decoded]) {
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(sources)
             @Expect(ArenaAnnotationChecker(current, diag).Run(), !specified)
         }
-        Phase5BBody(pkg, fn).Freeze(verify: true)
+        LoweringBody(pkg, fn).Freeze(verify: true)
     }
 
-    private func ParameterOnlyAnnotationFixture(): Phase5BFixture {
-        let f = Phase5BFixture()
+    private func ParameterOnlyAnnotationFixture(): LoweringFixture {
+        let f = LoweringFixture()
         let kinds = f.b.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "AnnotationKind", source: "AnnotationKind")
         f.DefAttr(kinds, Attribute.IMPORTED)
         let kind = f.c.GetEnumTy(kinds, [])
@@ -348,7 +348,7 @@ class ArenaPhase5BImportsAndChecksTest {
         let f = ParameterOnlyAnnotationFixture()
         let (fn, block) = f.Define("badAnnotationTarget", parameters: [f.c.GetInt64Ty()])
         let sources = BasicSourceManager()
-        let path = "phase5b_annotation.cj"
+        let path = "lowering_annotation.cj"
         let file = UInt32(sources.AddSource(path, "@ParameterOnly func annotated() {}"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 15))
         let instance = f.Instance("ParameterOnly", loc: loc)
@@ -356,7 +356,7 @@ class ArenaPhase5BImportsAndChecksTest {
         f.pkg.wireMetadata.params[(UInt64(fn.id) << 32) | UInt64(fn.Param(0).id)] = instance
         f.Exit(block)
         let imported = f.Finish()
-        let decoded = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
+        let decoded = ChirArenaPackage.BuildFromWirePackage(LoweringRoundTrip(ArenaExportWirePackage(imported)))
         for (pkg in [imported, decoded]) {
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(sources)
@@ -375,13 +375,13 @@ class ArenaPhase5BImportsAndChecksTest {
         let enumType = f.c.GetEnumTy(recursive, [])
         f.b.SetNominalType(recursive, enumType)
         let sources = BasicSourceManager()
-        let path = "phase5b_recursive_enum.cj"
+        let path = "lowering_recursive_enum.cj"
         let file = UInt32(sources.AddSource(path, "@ParameterOnly Next(Recursive)"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 15))
         let annotation = f.Instance("ParameterOnly", loc: loc, args: ["argument"])
         f.Constructor(recursive, "Next", [enumType], annotation: annotation)
         let imported = f.Finish()
-        let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
+        let pkg = ChirArenaPackage.BuildFromWirePackage(LoweringRoundTrip(ArenaExportWirePackage(imported)))
         let constructor = { current: ChirArenaPackage =>
             let types = current.typeArena
             for (id in current.definitions) {
@@ -400,7 +400,7 @@ class ArenaPhase5BImportsAndChecksTest {
         let boxed = constructor(pkg)
         ArenaBoxRecursionValueType().RunOnPackage(pkg)
         @Expect(constructor(pkg), boxed)
-        for (current in [pkg, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg)))]) {
+        for (current in [pkg, ChirArenaPackage.BuildFromWirePackage(LoweringRoundTrip(ArenaExportWirePackage(pkg)))]) {
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(sources)
             @Expect(ArenaAnnotationChecker(current, diag).Run(), false)
@@ -416,7 +416,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func sanitizerStringEqualityTracesOnlyCommonBytes(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "String", source: "String")
         let stringTy = f.c.GetStructTy(def, [])
         f.b.SetNominalType(def, stringTy)
@@ -443,7 +443,7 @@ class ArenaPhase5BImportsAndChecksTest {
         let options = GlobalOptions()
         options.sancovOption.traceMemCmp = true
         @Assert(ArenaSanitizerCoverage(options).RunOnPackage(pkg, BasicDiagnosticEngine()))
-        let body = Phase5BBody(pkg, fn)
+        let body = LoweringBody(pkg, fn)
         body.Freeze(verify: true)
         let facts = ArenaConstAnalysis(body)
         for (i in 0..cases.size) {
@@ -460,7 +460,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func sanitizerStackDepthInstrumentsFunctionEntry(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (fn, entry) = f.Define("stackProbe")
         f.Exit(entry)
         f.c.SetPackageInitFuncIds(fn.id, f.pkg.literalInit)
@@ -468,16 +468,16 @@ class ArenaPhase5BImportsAndChecksTest {
         let options = GlobalOptions()
         options.sancovOption.stackDepth = true
         @Expect(ArenaSanitizerCoverage(options).RunOnPackage(pkg, BasicDiagnosticEngine()), true)
-        let body = Phase5BBody(pkg, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
-        let call = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        let body = LoweringBody(pkg, fn).Freeze(verify: true)
+        @Expect(LoweringKinds(body, LoweringEntry(body)), [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
+        let call = body.ReadBlock(LoweringEntry(body)).firstExpr
         let callee = body.ReadValue(body.Operand(call, 0)).meta
         @Expect(ArenaSymbolName(pkg.typeArena, pkg.typeArena.ReadFunction(callee).name), "__cj_sancov_update_stack_depth")
     }
 
     @TestCase
     public func sanitizerCountersHaveInitializerBodies(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (fn, entry) = f.Define("instrumented")
         f.Exit(entry)
         let (packageInit, block) = f.Define("packageInit")
@@ -494,22 +494,22 @@ class ArenaPhase5BImportsAndChecksTest {
         options.sancovOption.inlineBoolFlag = true
         options.sancovOption.tracePCGuard = true
         @Expect(ArenaSanitizerCoverage(options).RunOnPackage(arena, BasicDiagnosticEngine()), true)
-        let actual = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(actual.ReadBlock(Phase5BEntry(actual)).exprCount > 1)
-        let initialize = Phase5BBody(arena, packageInit).Freeze(verify: true)
-        @Expect(initialize.ReadBlock(Phase5BEntry(initialize)).exprCount > 3)
+        let actual = LoweringBody(arena, fn).Freeze(verify: true)
+        @Expect(actual.ReadBlock(LoweringEntry(actual)).exprCount > 1)
+        let initialize = LoweringBody(arena, packageInit).Freeze(verify: true)
+        @Expect(initialize.ReadBlock(LoweringEntry(initialize)).exprCount > 3)
         @Expect(arena.globals.size, 4)
         for (id in arena.globals) {
             let row = arena.typeArena.ReadGlobal(id)
             if (id == flag) { continue }
             let body = arena.GetBody(row.initializer).getOrThrow().Freeze(verify: true)
-            @Expect(Phase5BKinds(body, Phase5BEntry(body)).contains(ExprKindIndex(ExprKind.APPLY)))
+            @Expect(LoweringKinds(body, LoweringEntry(body)).contains(ExprKindIndex(ExprKind.APPLY)))
         }
     }
 
     @TestCase
     public func sanitizerExportsCounterAddedToCR01Package(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (_, entry) = f.Define("wireInstrumented")
         f.Exit(entry)
         let (initializer, block) = f.Define("packageInit")
@@ -519,14 +519,14 @@ class ArenaPhase5BImportsAndChecksTest {
         block.Store(yes, flag)
         f.Exit(block)
         f.c.SetPackageInitFuncIds(initializer.id, f.pkg.literalInit)
-        let decoded = Phase5BRoundTrip(f.Finish().ToWirePackage())
+        let decoded = LoweringRoundTrip(f.Finish().ToWirePackage())
         let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
         let options = GlobalOptions()
         options.sancovOption.tracePCGuard = true
         @Assert(ArenaSanitizerCoverage(options).RunOnPackage(pkg, BasicDiagnosticEngine()))
-        let out = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        let out = LoweringRoundTrip(ArenaExportWirePackage(pkg))
         @Expect(out.globals.size, decoded.globals.size + 1)
-        let body = Phase5BFunctionNamed(out, "wireInstrumented").Freeze(verify: true)
+        let body = LoweringFunctionNamed(out, "wireInstrumented").Freeze(verify: true)
         let counter = out.globals[1]
         let row = out.types.ReadGlobal(counter)
         @Expect(ArenaSymbolName(out.types, row.name), "sancov$_pc_guard")
@@ -538,7 +538,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func runtimeCheckersFollowDirectCallsAndDeduplicateReports(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (root, block) = f.Define("constrained")
         let (callee, entry) = f.Define("callee")
         root.EnableAttr(Attribute.NO_HEAP_ALLOC)
@@ -563,10 +563,10 @@ class ArenaPhase5BImportsAndChecksTest {
         f.Exit(block)
         f.Exit(entry)
         let arena = f.Finish()
-        let body = Phase5BBody(arena, callee).Freeze(verify: true)
+        let body = LoweringBody(arena, callee).Freeze(verify: true)
         let id = callee.id
         let outside = unrelated.id
-        let expr = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        let expr = body.ReadBlock(LoweringEntry(body)).firstExpr
         let arenaDiag = BasicDiagnosticEngine()
         arenaDiag.SetSourceManager(sources)
         let arenaHeap = ArenaNoHeapAllocChecker(arenaDiag)
@@ -587,7 +587,7 @@ class ArenaPhase5BImportsAndChecksTest {
 
     @TestCase
     public func runtimeCheckersSkipDeclarationOnlyCalleesAndSortDeferredSitesByLocation(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (root, entry) = f.Define("runtimeRoot")
         root.EnableAttr(Attribute.NO_HEAP_ALLOC)
         root.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
@@ -596,7 +596,7 @@ class ArenaPhase5BImportsAndChecksTest {
         declaration.EnableAttr(Attribute.FAST_NATIVE)
         let (leaf, block) = f.Define("runtimeLeaf")
         let sources = BasicSourceManager()
-        let path = "phase5b_runtime.cj"
+        let path = "lowering_runtime.cj"
         let file = UInt32(sources.AddSource(path, "one\ntwo\nthree\nfour\nfive\n"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 2))
         for (fn in [root, leaf, declaration]) {
@@ -619,18 +619,18 @@ class ArenaPhase5BImportsAndChecksTest {
         f.Exit(entry)
         f.Exit(block)
         let imported = f.Finish()
-        let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(imported))
-        let rootId = Phase5BFunctionNamed(decoded, "runtimeRoot").FunctionId()
+        let decoded = LoweringRoundTrip(ArenaExportWirePackage(imported))
+        let rootId = LoweringFunctionNamed(decoded, "runtimeRoot").FunctionId()
         var decodedRoot = decoded.types.ReadFunction(rootId)
         // CR01 serializes only FAST_NATIVE from the high function attributes.
         decodedRoot.attrHigh |= ArenaAttr(Attribute.NO_HEAP_ALLOC) | ArenaAttr(Attribute.NO_WRITE_BARRIER_REC)
         decoded.types.SetFunction(rootId, decodedRoot)
         for (pkg in [imported, ChirArenaPackage.BuildFromWirePackage(decoded)]) {
             let wire = pkg.ToWirePackage()
-            let body = Phase5BFunctionNamed(wire, "runtimeLeaf")
+            let body = LoweringFunctionNamed(wire, "runtimeLeaf")
             let id = body.FunctionId()
-            let declId = Phase5BFunctionNamed(wire, "declarationOnly").FunctionId()
-            let first = body.ReadBlock(Phase5BEntry(body)).firstExpr
+            let declId = LoweringFunctionNamed(wire, "declarationOnly").FunctionId()
+            let first = body.ReadBlock(LoweringEntry(body)).firstExpr
             let second = body.ReadLink(first).next
             let heapDiag = BasicDiagnosticEngine()
             heapDiag.SetSourceManager(sources)

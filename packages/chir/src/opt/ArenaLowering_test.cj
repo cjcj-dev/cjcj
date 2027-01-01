@@ -8,12 +8,12 @@ import std.unittest.testmacro.*
 import cjcj::flatbuffers.DetachedBuffer
 import cjcj::utils.HAS_INITED_IDENT
 
-class Phase5BFixture {
+class LoweringFixture {
     let b: OptIR
     let c: ChirTypeArena
     let pkg: ChirArenaPackage
 
-    init(packageName!: String = "phase5b") {
+    init(packageName!: String = "lowering") {
         b = OptIR(packageName)
         c = b.types
         pkg = b.pkg
@@ -155,15 +155,15 @@ class Phase5BFixture {
     func Finish(): ChirArenaPackage { b.Finish() }
 }
 
-func Phase5BBody(pkg: ChirArenaPackage, fn: OptFn): ChirFuncArena {
+func LoweringBody(pkg: ChirArenaPackage, fn: OptFn): ChirFuncArena {
     return pkg.GetBody(fn.id).getOrThrow()
 }
 
-func Phase5BEntry(body: ChirBodyReader): BlockId {
+func LoweringEntry(body: ChirBodyReader): BlockId {
     return body.ReadGroup(body.RootGroup()).entry
 }
 
-func Phase5BKinds(body: ChirBodyReader, block: BlockId): Array<Int64> {
+func LoweringKinds(body: ChirBodyReader, block: BlockId): Array<Int64> {
     let result = ArrayList<Int64>()
     var expr = body.ReadBlock(block).firstExpr
     while (expr != ARENA_INVALID_ID) {
@@ -173,11 +173,11 @@ func Phase5BKinds(body: ChirBodyReader, block: BlockId): Array<Int64> {
     return result.toArray()
 }
 
-func Phase5BRoundTrip(wire: ChirArenaWirePackage): ChirArenaWirePackage {
-    return Phase5BDecode(ChirArenaSerializer.Serialize(wire))
+func LoweringRoundTrip(wire: ChirArenaWirePackage): ChirArenaWirePackage {
+    return LoweringDecode(ChirArenaSerializer.Serialize(wire))
 }
 
-private func Phase5BDecode(data: DetachedBuffer): ChirArenaWirePackage {
+private func LoweringDecode(data: DetachedBuffer): ChirArenaWirePackage {
     try {
         return ChirArenaDeserializer.Deserialize(Array<UInt8>(data.size, { i =>
             unsafe { data.GetBufferPointer().read(i) }
@@ -187,22 +187,22 @@ private func Phase5BDecode(data: DetachedBuffer): ChirArenaWirePackage {
     }
 }
 
-func Phase5BFunctionNamed(wire: ChirArenaWirePackage, name: String): ChirFuncArena {
+func LoweringFunctionNamed(wire: ChirArenaWirePackage, name: String): ChirFuncArena {
     for (body in wire.functions) {
         if (ArenaSymbolName(wire.types, wire.types.ReadFunction(body.FunctionId()).name) == name) { return body }
     }
     throw IllegalArgumentException("missing CHIR function " + name)
 }
 
-private func Phase5BSuccessor(body: ChirBodyReader, block: BlockId, index: UInt32): BlockId {
+private func LoweringSuccessor(body: ChirBodyReader, block: BlockId, index: UInt32): BlockId {
     let term = body.ReadBlock(block).lastExpr
     return body.ReadValue(body.Operand(term, body.FirstSuccessor(term) + index)).meta
 }
 
 @Test
-public class ArenaPhase5BTest {
-    private func MemberPathFixture(): (Phase5BFixture, ArrayList<OptFn>) {
-        let f = Phase5BFixture()
+public class ArenaLoweringTest {
+    private func MemberPathFixture(): (LoweringFixture, ArrayList<OptFn>) {
+        let f = LoweringFixture()
         let base = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Parent")
         let baseType = f.c.GetClassTy(base, [])
         f.b.SetNominalType(base, baseType)
@@ -242,12 +242,12 @@ public class ArenaPhase5BTest {
         ArenaUpdateMemberVarPath().RunOnPackage(one)
         ArenaUpdateMemberVarPath().RunOnPackage(eight, jobs: 8)
         for (fn in funcs) {
-            let a = Phase5BBody(one, fn).Freeze(verify: true)
-            let b = Phase5BBody(eight, fn).Freeze(verify: true)
-            @Assert(Phase5BKinds(a, Phase5BEntry(a)), [ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF), ExprKindIndex(ExprKind.EXIT)])
-            @Assert(Phase5BKinds(b, Phase5BEntry(b)), [ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF), ExprKindIndex(ExprKind.EXIT)])
-            var left = a.ReadBlock(Phase5BEntry(a)).firstExpr
-            var right = b.ReadBlock(Phase5BEntry(b)).firstExpr
+            let a = LoweringBody(one, fn).Freeze(verify: true)
+            let b = LoweringBody(eight, fn).Freeze(verify: true)
+            @Assert(LoweringKinds(a, LoweringEntry(a)), [ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF), ExprKindIndex(ExprKind.EXIT)])
+            @Assert(LoweringKinds(b, LoweringEntry(b)), [ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF), ExprKindIndex(ExprKind.EXIT)])
+            var left = a.ReadBlock(LoweringEntry(a)).firstExpr
+            var right = b.ReadBlock(LoweringEntry(b)).firstExpr
             for (_ in 0..3) {
                 @Expect(ArenaExprWords(a, left), [0u64, 1u64])
                 @Expect(ArenaExprWords(a, left), ArenaExprWords(b, right))
@@ -264,22 +264,22 @@ public class ArenaPhase5BTest {
         let (f, funcs) = MemberPathFixture()
         let original = f.Finish()
         let wire = original.ToWirePackage()
-        let decodedOne = Phase5BRoundTrip(wire)
-        let decodedEight = Phase5BRoundTrip(wire)
+        let decodedOne = LoweringRoundTrip(wire)
+        let decodedEight = LoweringRoundTrip(wire)
         let one = ChirArenaPackage.BuildFromWirePackage(decodedOne)
         let eight = ChirArenaPackage.BuildFromWirePackage(decodedEight)
         ArenaUpdateMemberVarPath().RunOnPackage(original)
         ArenaUpdateMemberVarPath().RunOnPackage(one)
         ArenaUpdateMemberVarPath().RunOnPackage(eight, jobs: 8)
         for (fn in funcs) {
-            let expected = Phase5BBody(original, fn).Freeze(verify: true)
+            let expected = LoweringBody(original, fn).Freeze(verify: true)
             let name = ArenaSymbolName(f.c, f.c.ReadFunction(fn.id).name)
-            let left = Phase5BFunctionNamed(decodedOne, name).Freeze(verify: true)
-            let right = Phase5BFunctionNamed(decodedEight, name).Freeze(verify: true)
-            @Expect(Phase5BKinds(left, Phase5BEntry(left)), Phase5BKinds(expected, Phase5BEntry(expected)))
-            @Expect(Phase5BKinds(right, Phase5BEntry(right)), Phase5BKinds(expected, Phase5BEntry(expected)))
-            var a = left.ReadBlock(Phase5BEntry(left)).firstExpr
-            var b = right.ReadBlock(Phase5BEntry(right)).firstExpr
+            let left = LoweringFunctionNamed(decodedOne, name).Freeze(verify: true)
+            let right = LoweringFunctionNamed(decodedEight, name).Freeze(verify: true)
+            @Expect(LoweringKinds(left, LoweringEntry(left)), LoweringKinds(expected, LoweringEntry(expected)))
+            @Expect(LoweringKinds(right, LoweringEntry(right)), LoweringKinds(expected, LoweringEntry(expected)))
+            var a = left.ReadBlock(LoweringEntry(left)).firstExpr
+            var b = right.ReadBlock(LoweringEntry(right)).firstExpr
             for (_ in 0..3) {
                 @Expect(ArenaExprWords(left, a), [0u64, 1u64])
                 @Expect(ArenaExprWords(right, b), ArenaExprWords(left, a))
@@ -293,7 +293,7 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func flattenRangesAndIteratorsPreserveLoopControlFlow(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let funcs = ArrayList<OptFn>()
         for (kind in [ExprKind.FORIN_RANGE, ExprKind.FORIN_ITER, ExprKind.FORIN_CLOSED_RANGE]) {
             let (fn, block) = f.Define(ExprKindName(kind), parameters: [
@@ -322,27 +322,27 @@ public class ArenaPhase5BTest {
         let arena = f.Finish()
         let parts = ArrayList<Array<BlockId>>()
         for (fn in funcs) {
-            let body = Phase5BBody(arena, fn)
-            let loop = body.ReadBlock(Phase5BEntry(body)).firstExpr
+            let body = LoweringBody(arena, fn)
+            let loop = body.ReadBlock(LoweringEntry(body)).firstExpr
             let groups = body.OwnedGroups(loop)
             parts.add(Array<BlockId>(3, { i => body.ReadGroup(body.IdAt(groups, UInt32(i))).entry }))
         }
         ArenaFlatForIn().RunOnPackage(arena, jobs: 3)
         for (i in 0..funcs.size) {
-            let reader = Phase5BBody(arena, funcs[i]).Freeze(verify: true)
+            let reader = LoweringBody(arena, funcs[i]).Freeze(verify: true)
             let body = parts[i][0]
             let latch = parts[i][1]
             let cond = parts[i][2]
-            let entry = Phase5BEntry(reader)
+            let entry = LoweringEntry(reader)
             let first = [cond, latch, body][i]
-            @Expect(Phase5BSuccessor(reader, entry, 0), first)
-            let test = Phase5BSuccessor(reader, cond, 0)
-            @Expect(Phase5BKinds(reader, test), [ExprKindIndex(ExprKind.LOAD), ExprKindIndex(ExprKind.BRANCH)])
-            @Expect(Phase5BSuccessor(reader, test, 0), if (i == 2) { latch } else { body })
-            let done = Phase5BSuccessor(reader, test, 1)
-            @Expect(Phase5BKinds(reader, done), [ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.EXIT)])
-            @Expect(Phase5BSuccessor(reader, latch, 0), if (i == 2) { body } else { cond })
-            @Expect(Phase5BSuccessor(reader, body, 0), if (i == 2) { cond } else { latch })
+            @Expect(LoweringSuccessor(reader, entry, 0), first)
+            let test = LoweringSuccessor(reader, cond, 0)
+            @Expect(LoweringKinds(reader, test), [ExprKindIndex(ExprKind.LOAD), ExprKindIndex(ExprKind.BRANCH)])
+            @Expect(LoweringSuccessor(reader, test, 0), if (i == 2) { latch } else { body })
+            let done = LoweringSuccessor(reader, test, 1)
+            @Expect(LoweringKinds(reader, done), [ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.EXIT)])
+            @Expect(LoweringSuccessor(reader, latch, 0), if (i == 2) { body } else { cond })
+            @Expect(LoweringSuccessor(reader, body, 0), if (i == 2) { cond } else { latch })
             if (i == 1) {
                 // Drive the flattened graph with a finite iterator, bounding a broken back edge.
                 for (count in [0, 1, 3]) {
@@ -353,7 +353,7 @@ public class ArenaPhase5BTest {
                         if (pc == latch) { fetches++ }
                         if (pc == body) { visits.add(fetches) }
                         let edge = if (pc == test && fetches > count) { 1u32 } else { 0u32 }
-                        pc = Phase5BSuccessor(reader, pc, edge)
+                        pc = LoweringSuccessor(reader, pc, edge)
                     }
                     @Expect(pc, done)
                     @Expect(fetches, count + 1)
@@ -365,7 +365,7 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func constructorExclaveExitMarksInitialized(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Resource")
         let ty = f.c.GetClassTy(def, [])
         f.b.SetNominalType(def, ty)
@@ -386,13 +386,13 @@ public class ArenaPhase5BTest {
         f.Exit(cleanup)
         let arena = f.Finish()
         ArenaMarkClassHasInited().RunOnPackage(arena)
-        let constructed = Phase5BBody(arena, ctor).Freeze(verify: true)
-        @Expect(Phase5BKinds(constructed, nested.id).contains(ExprKindIndex(ExprKind.STORE_ELEMENT_BY_NAME)))
+        let constructed = LoweringBody(arena, ctor).Freeze(verify: true)
+        @Expect(LoweringKinds(constructed, nested.id).contains(ExprKindIndex(ExprKind.STORE_ELEMENT_BY_NAME)))
     }
 
     @TestCase
     public func hasInitedGuardsConstructorsAndFinalizers(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Resource")
         let ty = f.c.GetClassTy(def, [])
         f.b.SetNominalType(def, ty)
@@ -422,16 +422,16 @@ public class ArenaPhase5BTest {
         @Assert(row.members.len, 1u32)
         let member = arena.typeArena.ReadMember(arena.typeArena.DeclarationIdAt(row.members, 0))
         @Expect(arena.typeArena.ReadString(member.name), HAS_INITED_IDENT)
-        let constructed = Phase5BBody(arena, ctor).Freeze(verify: true)
-        let finalized = Phase5BBody(arena, finalizer).Freeze(verify: true)
-        let kinds = Phase5BKinds(constructed, Phase5BEntry(constructed))
+        let constructed = LoweringBody(arena, ctor).Freeze(verify: true)
+        let finalized = LoweringBody(arena, finalizer).Freeze(verify: true)
+        let kinds = LoweringKinds(constructed, LoweringEntry(constructed))
         @Expect(kinds.filter({ k => k == ExprKindIndex(ExprKind.STORE_ELEMENT_BY_NAME) }).size, 3)
-        @Expect(Phase5BKinds(finalized, Phase5BEntry(finalized)).contains(ExprKindIndex(ExprKind.GET_ELEMENT_BY_NAME)))
+        @Expect(LoweringKinds(finalized, LoweringEntry(finalized)).contains(ExprKindIndex(ExprKind.GET_ELEMENT_BY_NAME)))
     }
 
     @TestCase
     public func hasInitedSkipsBodylessConstructorsAndFinalizers(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "BodylessResource")
         let ty = f.c.GetClassTy(def, [])
         f.b.SetNominalType(def, ty)
@@ -451,18 +451,18 @@ public class ArenaPhase5BTest {
         @Assert(arena.GetBody(emptyId).getOrThrow().RootGroup(), ARENA_INVALID_ID)
         ArenaMarkClassHasInited().RunOnPackage(arena, jobs: 2)
         @Expect(arena.GetBody(emptyId).getOrThrow().RootGroup(), ARENA_INVALID_ID)
-        let finalized = Phase5BBody(arena, finalizer).Freeze(verify: true)
-        @Expect(Phase5BKinds(finalized, Phase5BEntry(finalized)).contains(ExprKindIndex(ExprKind.GET_ELEMENT_BY_NAME)))
+        let finalized = LoweringBody(arena, finalizer).Freeze(verify: true)
+        @Expect(LoweringKinds(finalized, LoweringEntry(finalized)).contains(ExprKindIndex(ExprKind.GET_ELEMENT_BY_NAME)))
     }
 
     @TestCase
     public func noSideEffectWhitelistUsesImportedDeclarations(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let float = f.c.GetFloat64Ty()
         let signature = f.c.GetFuncTy([float], float)
         let pure = f.b.Declare(signature, "round", srcCodeIdentifier: "round", packageName: "std.math")
         pure.EnableAttr(Attribute.IMPORTED)
-        let impure = f.b.Declare(signature, "roundOther", srcCodeIdentifier: "round", packageName: "phase5b")
+        let impure = f.b.Declare(signature, "roundOther", srcCodeIdentifier: "round", packageName: "lowering")
         impure.EnableAttr(Attribute.IMPORTED)
         let arena = f.Finish()
         @Expect(ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: 2), 1)
@@ -474,17 +474,17 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func ordinaryBodyStaysFrozenThroughBoxingAndRegionPasses(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let box = f.c.GetRefTy(f.c.GetBoxTy(f.c.GetInt64Ty()))
         let (fn, entry) = f.Define("ordinary", parameters: [box])
         f.Exit(entry)
         let arena = f.Finish()
         @Assert(ArenaTypeIs(arena.typeArena, ArenaStripRefs(arena.typeArena,
             box), TypeKind.TYPE_BOXTYPE))
-        let body = Phase5BBody(arena, fn)
+        let body = LoweringBody(arena, fn)
         body.Freeze(verify: true)
         let types = arena.typeArena.TypeCount()
-        let exit = body.ReadBlock(Phase5BEntry(body)).lastExpr
+        let exit = body.ReadBlock(LoweringEntry(body)).lastExpr
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 2)
         @Expect(ArenaThrows<IllegalStateException>({ => let _ = body.SetExprLocation(exit, 0) }))
         ArenaSetMemRegion().RunOnPackage(arena, jobs: 2)
@@ -495,15 +495,15 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func regionPassFlattensAnExclaveWithoutModalTypes(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (fn, entry) = f.Define("ordinaryExclave")
         let group = fn.Group()
         entry.emit.CreateExclave(group.id, entry.id)
         let nested = group.Block()
         f.Exit(nested)
         let arena = f.Finish()
-        let body = Phase5BBody(arena, fn)
-        let first = Phase5BEntry(body)
+        let body = LoweringBody(arena, fn)
+        let first = LoweringEntry(body)
         @Assert(ArenaKind(body, body.ReadBlock(first).lastExpr), ExprKind.EXCLAVE)
         ArenaSetMemRegion().RunOnPackage(arena, jobs: 2)
         @Expect(ArenaKind(body, body.ReadBlock(first).lastExpr), ExprKind.GOTO)
@@ -512,7 +512,7 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func recursiveStructFieldBoxesAndUnboxes(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "Recursive")
         let ty = f.c.GetStructTy(def, [])
         f.b.SetNominalType(def, ty)
@@ -525,8 +525,8 @@ public class ArenaPhase5BTest {
         f.Exit(entry)
         let arena = f.Finish()
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 2)
-        let body = Phase5BBody(arena, fn).Freeze(verify: true)
-        let rewritten = Phase5BKinds(body, Phase5BEntry(body))
+        let body = LoweringBody(arena, fn).Freeze(verify: true)
+        let rewritten = LoweringKinds(body, LoweringEntry(body))
         @Expect(rewritten.contains(ExprKindIndex(ExprKind.BOX)))
         @Expect(rewritten.contains(ExprKindIndex(ExprKind.UNBOX_TO_VALUE)))
         let defInfo = arena.typeArena.ReadDefinition(def)
@@ -535,8 +535,8 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func wave5dRecursiveEnumTupleBoxesPayload(): Unit {
-        let f = Phase5BFixture()
+    public func recursiveEnumTupleBoxesPayload(): Unit {
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_ENUM, f.pkg.name, "RecursiveTuple")
         let ty = f.c.GetEnumTy(def, [])
         f.b.SetNominalType(def, ty)
@@ -548,8 +548,8 @@ public class ArenaPhase5BTest {
         f.Exit(block)
         let arena = f.Finish()
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 8)
-        let body = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [
+        let body = LoweringBody(arena, fn).Freeze(verify: true)
+        @Expect(LoweringKinds(body, LoweringEntry(body)), [
             ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.BOX),
             ExprKindIndex(ExprKind.TUPLE), ExprKindIndex(ExprKind.EXIT)
         ])
@@ -557,7 +557,7 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func boxRecursionValueTypeHandlesRawArrayElementAccessWithoutCrashing(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let int = f.c.GetInt64Ty()
         let raw = f.c.GetRawArrayTy(int, 1)
         let va = f.c.GetVArrayTy(int, 2)
@@ -577,8 +577,8 @@ public class ArenaPhase5BTest {
         f.Exit(entry)
         let arena = f.Finish()
         ArenaBoxRecursionValueType().RunOnPackage(arena)
-        let body = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [
+        let body = LoweringBody(arena, fn).Freeze(verify: true)
+        @Expect(LoweringKinds(body, LoweringEntry(body)), [
             ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF),
             ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.BOX), ExprKindIndex(ExprKind.STORE_ELEMENT_REF),
             ExprKindIndex(ExprKind.EXIT)
@@ -588,7 +588,7 @@ public class ArenaPhase5BTest {
     @TestCase
     public func boxRecursionValueTypeMayHaveBoxHandlesNonBoxedAndGenericBoxedStructs(): Unit {
         let make = { =>
-            let f = Phase5BFixture()
+            let f = LoweringFixture()
             let int = f.c.GetInt64Ty()
 
             // Recursive enum populates boxedDefs so RunOnPackage visits function bodies.
@@ -642,16 +642,16 @@ public class ArenaPhase5BTest {
             ExprKindIndex(ExprKind.EXIT)
         ]
         for (fn in funcs) {
-            let a = Phase5BBody(one, fn).Freeze(verify: true)
-            let b = Phase5BBody(eight, fn).Freeze(verify: true)
-            @Expect(Phase5BKinds(a, Phase5BEntry(a)), expected)
-            @Expect(Phase5BKinds(b, Phase5BEntry(b)), expected)
+            let a = LoweringBody(one, fn).Freeze(verify: true)
+            let b = LoweringBody(eight, fn).Freeze(verify: true)
+            @Expect(LoweringKinds(a, LoweringEntry(a)), expected)
+            @Expect(LoweringKinds(b, LoweringEntry(b)), expected)
         }
     }
 
     @TestCase
     public func modalCallsOpenAndCloseRegions(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let cls = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "RegionClass")
         let ty = f.c.GetClassTy(cls, [])
         f.b.SetNominalType(cls, ty)
@@ -663,8 +663,8 @@ public class ArenaPhase5BTest {
         f.Exit(block)
         let arena = f.Finish()
         ArenaSetMemRegion().RunOnPackage(arena)
-        let a = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(a, Phase5BEntry(a)), [ExprKindIndex(ExprKind.START_REGION), ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.END_REGION), ExprKindIndex(ExprKind.EXIT)])
-        @Expect(ArenaExprKind(a.ReadExpr(a.ReadBlock(Phase5BEntry(a)).firstExpr).kind), ExprKind.START_REGION)
+        let a = LoweringBody(arena, fn).Freeze(verify: true)
+        @Expect(LoweringKinds(a, LoweringEntry(a)), [ExprKindIndex(ExprKind.START_REGION), ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.END_REGION), ExprKindIndex(ExprKind.EXIT)])
+        @Expect(ArenaExprKind(a.ReadExpr(a.ReadBlock(LoweringEntry(a)).firstExpr).kind), ExprKind.START_REGION)
     }
 }

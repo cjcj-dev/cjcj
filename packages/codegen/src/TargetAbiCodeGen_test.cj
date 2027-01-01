@@ -8,8 +8,8 @@ import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
-private class Wave2CodeGenFixture {
-    let c = CGFixture("wave2_cg")
+private class TargetAbiCodeGenFixture {
+    let c = CGFixture("target_abi")
     prop pkg: ChirArenaPackage { get() { c.pkg } }
 
     func Module(arch: ArchType, os: OSType): CGModule {
@@ -48,7 +48,7 @@ private func EmitAndVerify(module: CGModule): String {
 }
 
 @Test
-class Wave2CodeGenTest {
+class TargetAbiCodeGenTest {
     @TestCase
     func nonSysVTargetsClassifyAndCoerceVariadicCStructArgs(): Unit {
         let targets: Array<(ArchType, OSType, String)> = [
@@ -58,7 +58,7 @@ class Wave2CodeGenTest {
             (ArchType.WASM32, OSType.WASI, "byval(")
         ]
         for ((arch, os, expectedToken) in targets) {
-            let f = Wave2CodeGenFixture()
+            let f = TargetAbiCodeGenFixture()
             let c = f.c
             let pairTy = f.CStruct("Pair", [c.GetInt32Ty(), c.GetInt32Ty()])
             let varSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty()]), c.GetInt32Ty(),
@@ -94,7 +94,7 @@ class Wave2CodeGenTest {
             (ArchType.X86_64, OSType.LINUX, false),
             (ArchType.WASM32, OSType.WASI, true)
         ]) {
-            let f = Wave2CodeGenFixture()
+            let f = TargetAbiCodeGenFixture()
             let c = f.c
             let i8Ptr = c.GetCPointerTy(c.GetInt8Ty())
             let wrapPtrTy = f.CStruct("WrapPtr", [i8Ptr])
@@ -126,18 +126,18 @@ class Wave2CodeGenTest {
                 let ir = EmitAndVerify(module)
                 @Expect(ir.contains("call i32 (i32, ...) @c_vararg_ptrs("), true)
                 // WrapPtr is DIRECT(ptr) on both SysV and Wasm: must never get byval.
-                @Expect(ir.contains("byval(%\"record.wave2_cg:_WrapPtr\")"), false)
+                @Expect(ir.contains("byval(%\"record.target_abi:_WrapPtr\")"), false)
                 // TwoPtrs is EXPAND(ptr, ptr) on SysV (no byval), INDIRECT on Wasm (byval).
-                @Expect(ir.contains("byval(%\"record.wave2_cg:_TwoPtrs\")"), twoPtrsByVal)
+                @Expect(ir.contains("byval(%\"record.target_abi:_TwoPtrs\")"), twoPtrsByVal)
                 // BigStruct (24B) is INDIRECT on both SysV and Wasm: must get byval.
-                @Expect(ir.contains("byval(%\"record.wave2_cg:_BigStruct\")"), true)
+                @Expect(ir.contains("byval(%\"record.target_abi:_BigStruct\")"), true)
             } finally { module.GetCGContext().GetCGPkgContext().Clear() }
         }
     }
 
     @TestCase
     func indirectVariadicCFuncWrapperForwardsVariadicArgs(): Unit {
-        let f = Wave2CodeGenFixture()
+        let f = TargetAbiCodeGenFixture()
         let c = f.c
         let varSig = c.GetFuncTy(ArrayList<ArenaTypeRef>([c.GetInt32Ty()]), c.GetInt32Ty(),
             hasVarLenParam: true, isCFunc: true)
@@ -168,7 +168,7 @@ class Wave2CodeGenTest {
     @TestCase
     func byValWithoutExplicitAlignmentMakesNoEightBytePromise(): Unit {
         for ((arch, os) in [(ArchType.WASM32, OSType.WASI), (ArchType.ARM32, OSType.LINUX)]) {
-            let f = Wave2CodeGenFixture()
+            let f = TargetAbiCodeGenFixture()
             let record = f.CStruct("Words", [f.c.GetIntNativeTy(), f.c.GetUIntNativeTy()])
             let module = f.Module(arch, os)
             try (ir = IRBuilder2(module)) {
@@ -186,7 +186,7 @@ class Wave2CodeGenTest {
 
     @TestCase
     func wrappingFloatCastsReduceBeforeNarrowing(): Unit {
-        let f = Wave2CodeGenFixture()
+        let f = TargetAbiCodeGenFixture()
         let source = f.c.GetFloat64Ty()
         let target = f.c.GetInt8Ty()
         let module = f.Module(ArchType.X86_64, OSType.LINUX)
@@ -208,7 +208,7 @@ class Wave2CodeGenTest {
     func checkedNativeFloatCastsUseTargetIntegerBounds(): Unit {
         for ((arch, os, width) in [(ArchType.WASM32, OSType.WASI, "32"), (ArchType.ARM32, OSType.LINUX, "32"),
             (ArchType.ARM64, OSType.DARWIN, "64"), (ArchType.X86_64, OSType.LINUX, "64")]) {
-            let f = Wave2CodeGenFixture()
+            let f = TargetAbiCodeGenFixture()
             let source = f.c.GetFloat64Ty()
             let signed = f.c.GetIntNativeTy()
             let unsigned = f.c.GetUIntNativeTy()
@@ -236,7 +236,7 @@ class Wave2CodeGenTest {
     func globalStorageAlignmentIncludesTheValueABI(): Unit {
         for ((arch, os) in [(ArchType.WASM32, OSType.WASI), (ArchType.ARM32, OSType.LINUX),
             (ArchType.X86_64, OSType.LINUX)]) {
-            let f = Wave2CodeGenFixture()
+            let f = TargetAbiCodeGenFixture()
             let globals = ArrayList<ArenaGlobal>()
             for (ty in [f.c.GetIntNativeTy(), f.c.GetUIntNativeTy(), f.c.GetInt64Ty()]) {
                 let gv = f.c.CreateGlobalVar(f.c.GetRefTy(ty), "g_" + ty.ToString(), packageName: f.pkg.name)
@@ -265,7 +265,7 @@ class Wave2CodeGenTest {
 
     @TestCase
     func readonlyGlobalDoesNotEmitOptForFuzzingAttribute(): Unit {
-        let f = Wave2CodeGenFixture()
+        let f = TargetAbiCodeGenFixture()
         let c = f.c
         let gv = c.CreateGlobalVar(c.GetRefTy(c.GetInt64Ty()), "g_const", packageName: f.pkg.name)
         gv.EnableAttr(Attribute.READONLY)
@@ -289,7 +289,7 @@ class Wave2CodeGenTest {
 
     @TestCase
     func sysvNarrowScalarsAarch64WindowsAndZeroLenVArrayHfa(): Unit {
-        let f = Wave2CodeGenFixture()
+        let f = TargetAbiCodeGenFixture()
         let c = f.c
         let i8Ty = c.GetInt8Ty()
         let u8Ty = c.GetUInt8Ty()
@@ -341,7 +341,7 @@ class Wave2CodeGenTest {
 
     @TestCase
     func sysvFloat16AggregatesAndVarargsMatchClangAndAvoidStackOverwrite(): Unit {
-        let f = Wave2CodeGenFixture()
+        let f = TargetAbiCodeGenFixture()
         let c = f.c
         let f16 = c.TypeAt(f.pkg.typeArena.GetFloat16Ty())
         let f32 = c.GetFloat32Ty()
@@ -409,7 +409,7 @@ class Wave2CodeGenTest {
 
     @TestCase
     func fastNativeForeignFuncStoreDoesNotAttachCj2c(): Unit {
-        let f = Wave2CodeGenFixture()
+        let f = TargetAbiCodeGenFixture()
         let c = f.c
         let sig = c.GetFuncTy(ArrayList<ArenaTypeRef>(), c.GetInt32Ty(), isCFunc: true)
         let fastFn = c.CreateFunction(sig, "fast_c_fn", srcCodeIdentifier: "fast_c_fn", packageName: f.pkg.name)
@@ -455,7 +455,7 @@ class Wave2CodeGenTest {
 
         // 3) Over-aligned @C[align: 16] 4-float HFA struct still classifies as [4 x float] with alignstack(8) on AArch64 Linux,
         // and a nested wrapper around it (which carries synthetic [0 x <16 x i8>] alignment marker) remains an HFA too.
-        let f = Wave2CodeGenFixture()
+        let f = TargetAbiCodeGenFixture()
         let c = f.c
         let f32 = c.GetFloat32Ty()
         let hfaDef = c.CreateStructDef(f.pkg.name, "AlignedHfa4")

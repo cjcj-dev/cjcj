@@ -115,7 +115,7 @@ public class CHIRSplitPolicyTest {
 
     @TestCase
     public func adaptiveSplitAssignmentIsIndependentOfPreviousPackageWidth(): Unit {
-        let context = CGFixture("perf_wave1_cg")
+        let context = CGFixture("optimized_cg")
         let pkg = MakeSyntheticPackage(99, 80, context: context)
         let opts = GlobalOptions()
         opts.adaptiveOptimizedAPC = true

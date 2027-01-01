@@ -103,7 +103,7 @@ class WPDTypeMetadataTest {
     }
 
     // A subclass's `.ft` for its superclass carries the superclass's type id (not
-    // the subclass's); a class's `.ft` for an interface carries none (phase 3).
+    // the subclass's); a class's `.ft` for an interface carries none.
     @TestCase
     func subclassTableUsesInheritedClassIdAndInterfaceTableHasNone(): Unit {
         let owner = "wpd_sub"

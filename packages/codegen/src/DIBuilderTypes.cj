@@ -129,7 +129,7 @@ extend DIBuilder {
         return typeDefType
     }
 
-    // The W4 object header is padded to eight bytes. Its TypeInfo field and
+    // The Wasm object header is padded to eight bytes. Its TypeInfo field and
     // other pointers still occupy one target word.
     prop pointerBits: UInt64 { get() { UInt64(cgMod.GetPointerSize()) * 8u64 } }
 

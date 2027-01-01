@@ -14,7 +14,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class RuntimePr2EndToEndTest {
+class RuntimeAnnotationsEndToEndTest {
     private func NewInstance(root: String, fileName: String, pkgName: String, source: String,
         level!: OptimizationLevel = OptimizationLevel.O0,
         importPaths!: Array<String> = []): CompilerInstance {
@@ -38,12 +38,12 @@ class RuntimePr2EndToEndTest {
     }
 
     private func RunChild(name: String): Bool {
-        let childKey = "CJCJ_TEST_RT_PR2_E2E_CHILD"
+        let childKey = "CJCJ_TEST_RT_ANNOTATIONS_E2E_CHILD"
         if (getVariable(childKey) == Some(name)) { return true }
         let env = HashMap<String, String>(getVariables())
         env[childKey] = name
         let (rc, out, err) = executeWithOutput(getCommand(),
-            ["--filter=RuntimePr2EndToEndTest." + name, "--no-color", "--no-progress", "--show-all-output"],
+            ["--filter=RuntimeAnnotationsEndToEndTest." + name, "--no-color", "--no-progress", "--show-all-output"],
             environment: env)
         if (rc != 0) { println(String.fromUtf8(out) + String.fromUtf8(err)) }
         @Assert(rc, 0)

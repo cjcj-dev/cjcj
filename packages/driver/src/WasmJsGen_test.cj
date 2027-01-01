@@ -376,7 +376,7 @@ if (process.env.WASM_JS_CJPM_RUNNER) {
   const cjpm=spawnSync(process.execPath,['--no-warnings','--no-turbo-fast-api-calls',
     process.env.WASM_JS_CJPM_RUNNER,here('app.mjs').pathname,'a','b']);
   assert.equal(cjpm.status,3,cjpm.stderr.toString());
-  console.log('W7 runner passed the adapter path and two arguments; exit 3');
+  console.log('Wasm runner passed the adapter path and two arguments; exit 3');
 }
 const parallel=await (await import('./thread.mjs')).load();
 assert.equal(parallel.parallel(37),37); assert.equal(parallel.parallel(23),23);

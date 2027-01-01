@@ -177,7 +177,7 @@ class ArenaDeclarationMetaTest {
     }
 
     private func RoundTrip(pkg: ChirArenaPackage): ChirArenaPackage {
-        let bytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(pkg))
+        let bytes = ChirArenaSerializer.Serialize(ArenaExportWirePackage(pkg))
         try {
             return ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
         } finally {

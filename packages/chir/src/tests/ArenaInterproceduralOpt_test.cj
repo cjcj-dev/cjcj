@@ -20,7 +20,7 @@ private let optAbsent = UInt64(ARENA_INVALID_ID)
 func OptTestAttr(attr: Attribute): UInt64 { 1u64 << AttributeIndex(attr) }
 
 @Test
-class ArenaPhase5DOptTest {
+class ArenaInterproceduralOptTest {
     @TestCase
     func callGraphOrdersDisconnectedAndRecursiveComponentsBottomUp(): Unit {
         let f = OptPackageFixture()

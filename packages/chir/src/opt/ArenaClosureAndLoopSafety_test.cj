@@ -6,15 +6,15 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
-private func W2Type(types: ChirTypeArena, kind: TypeKind, args: Array<ChirTypeId>, flags!: UInt16 = 0u16): ChirTypeId {
+private func ClosureTestType(types: ChirTypeArena, kind: TypeKind, args: Array<ChirTypeId>, flags!: UInt16 = 0u16): ChirTypeId {
     var row = TypeSlot()
     row.kind = UInt8(TypeKindIndex(kind))
     row.flags = flags
     return types.InternType(row, args)
 }
 
-private func W2Class(types: ChirTypeArena, pkg: ChirArenaPackage, name: String,
-    pkgName!: String = "w2.test", superTy!: ChirTypeId = ARENA_INVALID_ID): (DefId, ChirTypeId) {
+private func ClosureTestClass(types: ChirTypeArena, pkg: ChirArenaPackage, name: String,
+    pkgName!: String = "closuretest.test", superTy!: ChirTypeId = ARENA_INVALID_ID): (DefId, ChirTypeId) {
     var def = DefSlot()
     def.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_CLASS))
     def.name = types.strings.Intern("@" + name)
@@ -34,14 +34,14 @@ private func W2Class(types: ChirTypeArena, pkg: ChirArenaPackage, name: String,
     return (id, def.typeId)
 }
 
-private func W2Func(types: ChirTypeArena, pkg: ChirArenaPackage, name: String,
+private func ClosureTestFunc(types: ChirTypeArena, pkg: ChirArenaPackage, name: String,
     params: Array<ChirTypeId>, ret: ChirTypeId): (ChirFuncArena, BlockId, Array<ValId>) {
     var row = FuncSlot()
     row.name = types.strings.Intern("@" + name)
     row.sourceName = types.strings.Intern(name)
     row.linkageName = row.sourceName
     row.packageName = types.strings.Intern(pkg.name)
-    row.signature = W2Type(types, TypeKind.TYPE_FUNC, params.concat([ret]))
+    row.signature = ClosureTestType(types, TypeKind.TYPE_FUNC, params.concat([ret]))
     row.defined = true
     let id = types.AddFunction(row)
     let body = ChirFuncArena(types, functionId: id)
@@ -56,18 +56,18 @@ private func W2Func(types: ChirTypeArena, pkg: ChirArenaPackage, name: String,
 }
 
 @Test
-class ArenaWave2SoundnessTest {
+class ArenaClosureAndLoopSafetyTest {
     @TestCase
     func closureConversionDoesNotInlineInnerTryIntoOuterTryApply(): Unit {
         let types = ChirTypeArena()
-        let pkg = ChirArenaPackage(types, name: "w2.cc.try")
-        let intTy = W2Type(types, TypeKind.TYPE_INT64, [])
-        let fnZeroToInt = W2Type(types, TypeKind.TYPE_FUNC, [intTy])
-        let (_, _) = W2Class(types, pkg, "Object", pkgName: "std.core")
-        let (_, exATy) = W2Class(types, pkg, "ExA")
-        let (_, exBTy) = W2Class(types, pkg, "ExB")
+        let pkg = ChirArenaPackage(types, name: "closuretest.cc.try")
+        let intTy = ClosureTestType(types, TypeKind.TYPE_INT64, [])
+        let fnZeroToInt = ClosureTestType(types, TypeKind.TYPE_FUNC, [intTy])
+        let (_, _) = ClosureTestClass(types, pkg, "Object", pkgName: "std.core")
+        let (_, exATy) = ClosureTestClass(types, pkg, "ExA")
+        let (_, exBTy) = ClosureTestClass(types, pkg, "ExB")
 
-        let (callee, calleeEntry, _) = W2Func(types, pkg, "throwB", [], intTy)
+        let (callee, calleeEntry, _) = ClosureTestFunc(types, pkg, "throwB", [], intTy)
         let calleeRet = callee.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
         callee.AppendExpr(calleeEntry, ExprKind.ALLOCATE, [], result: calleeRet, payload: [UInt64(intTy)])
         callee.SetGroupParameters(callee.RootGroup(), [], returnValue: calleeRet)
@@ -76,7 +76,7 @@ class ArenaWave2SoundnessTest {
         callee.AppendExpr(calleeEntry, ExprKind.STORE, [one, calleeRet])
         callee.AppendExpr(calleeEntry, ExprKind.EXIT, [])
 
-        let (body, entry, _) = W2Func(types, pkg, "repro", [], intTy)
+        let (body, entry, _) = ClosureTestFunc(types, pkg, "repro", [], intTy)
         let retSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
         body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: retSlot, payload: [UInt64(intTy)])
         body.SetGroupParameters(body.RootGroup(), [], returnValue: retSlot)
@@ -152,13 +152,13 @@ class ArenaWave2SoundnessTest {
     @TestCase
     func closureConversionDoesNotInlineRegionOwningLambdaIntoTryApply(): Unit {
         let types = ChirTypeArena()
-        let pkg = ChirArenaPackage(types, name: "w2.cc.region")
-        let intTy = W2Type(types, TypeKind.TYPE_INT64, [])
-        let fnZeroToInt = W2Type(types, TypeKind.TYPE_FUNC, [intTy])
-        let (_, _) = W2Class(types, pkg, "Object", pkgName: "std.core")
-        let (_, exBTy) = W2Class(types, pkg, "ExB")
+        let pkg = ChirArenaPackage(types, name: "closuretest.cc.region")
+        let intTy = ClosureTestType(types, TypeKind.TYPE_INT64, [])
+        let fnZeroToInt = ClosureTestType(types, TypeKind.TYPE_FUNC, [intTy])
+        let (_, _) = ClosureTestClass(types, pkg, "Object", pkgName: "std.core")
+        let (_, exBTy) = ClosureTestClass(types, pkg, "ExB")
 
-        let (callee, calleeEntry, _) = W2Func(types, pkg, "mayThrow", [], intTy)
+        let (callee, calleeEntry, _) = ClosureTestFunc(types, pkg, "mayThrow", [], intTy)
         let calleeRet = callee.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
         callee.AppendExpr(calleeEntry, ExprKind.ALLOCATE, [], result: calleeRet, payload: [UInt64(intTy)])
         callee.SetGroupParameters(callee.RootGroup(), [], returnValue: calleeRet)
@@ -167,7 +167,7 @@ class ArenaWave2SoundnessTest {
         callee.AppendExpr(calleeEntry, ExprKind.STORE, [one, calleeRet])
         callee.AppendExpr(calleeEntry, ExprKind.EXIT, [])
 
-        let (body, entry, _) = W2Func(types, pkg, "reproRegion", [], intTy)
+        let (body, entry, _) = ClosureTestFunc(types, pkg, "reproRegion", [], intTy)
         let retSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, intTy))
         body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: retSlot, payload: [UInt64(intTy)])
         body.SetGroupParameters(body.RootGroup(), [], returnValue: retSlot)
@@ -229,10 +229,10 @@ class ArenaWave2SoundnessTest {
     @TestCase
     func closureConversionSubstitutesGenericEnumPayloadTypesInTuple(): Unit {
         let types = ChirTypeArena()
-        let pkg = ChirArenaPackage(types, name: "w2.cc.enum")
-        let intTy = W2Type(types, TypeKind.TYPE_INT64, [])
-        let u32Ty = W2Type(types, TypeKind.TYPE_UINT32, [])
-        let (_, _) = W2Class(types, pkg, "Object", pkgName: "std.core")
+        let pkg = ChirArenaPackage(types, name: "closuretest.cc.enum")
+        let intTy = ClosureTestType(types, TypeKind.TYPE_INT64, [])
+        let u32Ty = ClosureTestType(types, TypeKind.TYPE_UINT32, [])
+        let (_, _) = ClosureTestClass(types, pkg, "Object", pkgName: "std.core")
 
         // Generic parameter T for enum FnHolder<T> { | Hold(T, (T) -> T) }
         var genRow = TypeSlot()
@@ -240,8 +240,8 @@ class ArenaWave2SoundnessTest {
         genRow.nameId = types.strings.Intern("T")
         genRow.auxBits = UInt64(types.strings.Intern("T"))
         let tTy = types.InternType(genRow, [])
-        let fnTT = W2Type(types, TypeKind.TYPE_FUNC, [tTy, tTy])
-        let fnIntInt = W2Type(types, TypeKind.TYPE_FUNC, [intTy, intTy])
+        let fnTT = ClosureTestType(types, TypeKind.TYPE_FUNC, [tTy, tTy])
+        let fnIntInt = ClosureTestType(types, TypeKind.TYPE_FUNC, [intTy, intTy])
 
         var enumDef = DefSlot()
         enumDef.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))
@@ -260,7 +260,7 @@ class ArenaWave2SoundnessTest {
         var ctor = ArenaEnumConstructorSlot()
         ctor.name = types.strings.Intern("Hold")
         ctor.mangledName = types.strings.Intern("Hold")
-        ctor.signature = W2Type(types, TypeKind.TYPE_FUNC, [tTy, fnTT, enumGenTy])
+        ctor.signature = ClosureTestType(types, TypeKind.TYPE_FUNC, [tTy, fnTT, enumGenTy])
         ctor.payloadTypes = types.StoreDeclarationIds([tTy, fnTT])
         let ctorId = types.AddEnumConstructor(ctor)
 
@@ -270,7 +270,7 @@ class ArenaWave2SoundnessTest {
         types.SetDefinition(enumDefId, enumDef)
         pkg.AddDefinition(enumDefId)
 
-        let (body, entry, _) = W2Func(types, pkg, "mk", [], enumIntTy)
+        let (body, entry, _) = ClosureTestFunc(types, pkg, "mk", [], enumIntTy)
         let retSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, enumIntTy))
         body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: retSlot, payload: [UInt64(enumIntTy)])
         body.SetGroupParameters(body.RootGroup(), [], returnValue: retSlot)
@@ -317,12 +317,12 @@ class ArenaWave2SoundnessTest {
     private func BuildFormDLoop(earlyExit!: Bool = false, skipLatchContinue!: Bool = false,
         start!: Int64 = 0, directLiteral!: Bool = false): Array<ChirTypeId> {
         let types = ChirTypeArena()
-        let pkg = ChirArenaPackage(types, name: "w2.formd")
-        let intTy = W2Type(types, TypeKind.TYPE_INT64, [])
-        let boolTy = W2Type(types, TypeKind.TYPE_BOOLEAN, [])
-        let unitTy = W2Type(types, TypeKind.TYPE_UNIT, [])
-        let (_, baseTy) = W2Class(types, pkg, "Base")
-        let (_, subTy) = W2Class(types, pkg, "Sub", superTy: baseTy)
+        let pkg = ChirArenaPackage(types, name: "closuretest.formd")
+        let intTy = ClosureTestType(types, TypeKind.TYPE_INT64, [])
+        let boolTy = ClosureTestType(types, TypeKind.TYPE_BOOLEAN, [])
+        let unitTy = ClosureTestType(types, TypeKind.TYPE_UNIT, [])
+        let (_, baseTy) = ClosureTestClass(types, pkg, "Base")
+        let (_, subTy) = ClosureTestClass(types, pkg, "Sub", superTy: baseTy)
         let baseRef = ArenaOptRef(types, baseTy)
         let subRef = ArenaOptRef(types, subTy)
 
@@ -331,7 +331,7 @@ class ArenaWave2SoundnessTest {
         rawRow.auxBits = 1u64
         let rawTy = ArenaOptRef(types, types.InternType(rawRow, [baseRef]))
 
-        let (body, allocBlock, params) = W2Func(types, pkg, "fill", [intTy, boolTy], baseRef)
+        let (body, allocBlock, params) = ClosureTestFunc(types, pkg, "fill", [intTy, boolTy], baseRef)
         let lenVal = params[0]
         let flagVal = params[1]
         let retSlot = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, baseRef))

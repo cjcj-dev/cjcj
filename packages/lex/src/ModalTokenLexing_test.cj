@@ -5,7 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class BackportModalLexer1129Test {
+class ModalTokenLexingTest {
     @TestCase
     func skipNLLookaheadAlsoSkipsCachedComments(): Unit {
         let diagnostics = DiagnosticEngine()

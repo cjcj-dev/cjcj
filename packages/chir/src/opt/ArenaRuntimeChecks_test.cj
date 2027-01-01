@@ -11,7 +11,7 @@ import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 class ArenaRuntimeChecksHardeningTest {
     private func MakeSourcesAndLoc(): (BasicSourceManager, DebugLocation) {
         let sources = BasicSourceManager()
-        let path = "arena_pr2_checks.cj"
+        let path = "arena_runtime_checks.cj"
         let file = UInt32(sources.AddSource(path, "constrained()\n"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 14))
         return (sources, loc)
@@ -65,16 +65,16 @@ class ArenaRuntimeChecksHardeningTest {
     @TestCase
     public func rejectsInterfaceAndVirtualInvokeUnderNoHeapAllocAndNoWriteBarrierRec(): Unit {
         let (sources, loc) = MakeSourcesAndLoc()
-        let b = OptIR("pr2_invoke")
+        let b = OptIR("runtime_invoke")
         let types = b.types
         let unit = types.GetUnitTy()
-        let ifaceDef = b.Nominal(CustomDefKind.TYPE_CLASS, "pr2_invoke", "Doer", source: "Doer", isClass: false)
+        let ifaceDef = b.Nominal(CustomDefKind.TYPE_CLASS, "runtime_invoke", "Doer", source: "Doer", isClass: false)
         let ifaceTy = types.GetClassTy(ifaceDef, [])
         b.SetNominalType(ifaceDef, ifaceTy)
         let refIfaceTy = types.GetRefTy(ifaceTy)
 
         let methodSig = types.GetFuncTy([refIfaceTy], unit)
-        let method = b.Declare(methodSig, "run", srcCodeIdentifier: "run", packageName: "pr2_invoke")
+        let method = b.Declare(methodSig, "run", srcCodeIdentifier: "run", packageName: "runtime_invoke")
         method.SetOwner(ifaceDef)
         method.EnableAttr(Attribute.ABSTRACT)
         method.EnableAttr(Attribute.VIRTUAL)
@@ -107,7 +107,7 @@ class ArenaRuntimeChecksHardeningTest {
     public func rejectsIndirectManagedClosureApplyButAllowsIndirectCFuncApply(): Unit {
         for (isCFunc in [false, true]) {
             let (sources, loc) = MakeSourcesAndLoc()
-            let b = OptIR("pr2_indirect")
+            let b = OptIR("runtime_indirect")
             let types = b.types
             let i64 = types.GetInt64Ty()
             let fnTy = types.GetFuncTy([i64], i64, isCFunc: isCFunc)
@@ -144,7 +144,7 @@ class ArenaRuntimeChecksHardeningTest {
     @TestCase
     public func enforcesAnnotationsOnExternalManagedCalleesAndAllowsForeignAndStdCoreLeaves(): Unit {
         let (sources, loc) = MakeSourcesAndLoc()
-        let b = OptIR("pr2_ext")
+        let b = OptIR("runtime_ext")
         let types = b.types
         let unit = types.GetUnitTy()
         let sig = types.GetFuncTy([], unit)
@@ -153,7 +153,7 @@ class ArenaRuntimeChecksHardeningTest {
         let goodAnnotated = b.Declare(sig, "annotatedLeaf", srcCodeIdentifier: "annotatedLeaf", packageName: "other.pkg")
         goodAnnotated.EnableAttr(Attribute.NO_HEAP_ALLOC)
         goodAnnotated.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
-        let goodForeign = b.Declare(sig, "c_leaf", srcCodeIdentifier: "c_leaf", packageName: "pr2_ext")
+        let goodForeign = b.Declare(sig, "c_leaf", srcCodeIdentifier: "c_leaf", packageName: "runtime_ext")
         goodForeign.EnableAttr(Attribute.FOREIGN)
         let goodSizeOf = b.Declare(types.GetFuncTy([], types.GetUInt64Ty()), "_CNat6sizeOfIG_Hv",
             srcCodeIdentifier: "sizeOf", packageName: "std.core")
@@ -190,7 +190,7 @@ class ArenaRuntimeChecksHardeningTest {
     @TestCase
     public func nonRecursiveNoWriteBarrierDoesNotRejectExternalCallee(): Unit {
         let (sources, loc) = MakeSourcesAndLoc()
-        let b = OptIR("pr2_local_wb")
+        let b = OptIR("runtime_local_wb")
         let types = b.types
         let unit = types.GetUnitTy()
         let sig = types.GetFuncTy([], unit)

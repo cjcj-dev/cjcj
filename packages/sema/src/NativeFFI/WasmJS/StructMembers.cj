@@ -6,7 +6,7 @@ import std.collection.*
 
 func structBox(name: String): String { return "__cj_wasm_value_" + name }
 
-// Plain records use W6's structural constructor. A struct with observable
+// Plain records use the structural constructor. A struct with observable
 // behaviour needs a persistent box so mutations survive successive JS calls.
 func needsStructReceiver(d: Decl): Bool {
     if (!(d is StructDecl)) { return false }
@@ -36,7 +36,7 @@ private func argumentCall(name: String, value: Expr): CallExpr {
     return CreateCallExpr(CreateRefExpr(name), ArrayList<FuncArg>([CreateFuncArg(value)]))
 }
 
-// A structural JS value has no persistent identity. A temporary W4 root owns
+// A structural JS value has no persistent identity. A temporary Wasm root owns
 // the boxed Cangjie value while fields are being copied across the boundary.
 class JsStructBridges {
     let entries = HashMap<Decl, ArrayList<JsClassEntry>>()

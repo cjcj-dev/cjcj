@@ -1,7 +1,7 @@
 package cjcj::frontend
 
 import cjcj::ast.{AddCurFile, Package}
-import cjcj::chir.{ArenaPhase5BWirePackage, ARENA_INVALID_ID, ChirArenaPackage, ChirArenaVerifier}
+import cjcj::chir.{ArenaExportWirePackage, ARENA_INVALID_ID, ChirArenaPackage, ChirArenaVerifier}
 import cjcj::chir.opt.RebindArenaPipelineMetadata
 import cjcj::incremental_compilation.PluginFingerprint
 import cjcj::macro_pkg.{GetMethodPointer, GetTaskRuntimeMethodPointer, RuntimeHandle}
@@ -30,7 +30,7 @@ private class LegacyPlugin <: CompilerPlugin {
         // Only the old protocol owns a global output buffer.
         synchronized(lock) {
             try (plugin = ExecutePlugin()) {
-                if (!plugin.SerializePackage(ArenaPhase5BWirePackage(ctx.arena)) || !plugin.Execute(path)) {
+                if (!plugin.SerializePackage(ArenaExportWirePackage(ctx.arena)) || !plugin.Execute(path)) {
                     throw IllegalStateException("executeCHIRPlugins failed")
                 }
                 let result = plugin.DeserializePluginResult()

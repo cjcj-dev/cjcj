@@ -10,10 +10,10 @@ import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::utils.OverflowStrategy
 
 @Test
-class ArenaPhase5BConstEvalTest {
+class ArenaLoweringConstEvalTest {
     @TestCase
     public func constEvalRewritesScalarGlobalAndDetachesInitializer(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (fn, block) = f.Define("answerInit")
         fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         fn.EnableAttr(Attribute.CONST)
@@ -35,13 +35,13 @@ class ArenaPhase5BConstEvalTest {
         @Expect(row.initializerKind, 1u8)
         @Expect(arena.typeArena.ReadConstant(row.initializer).bits, BCHIRUInt64FromCell(-67i64))
         @Expect(arena.HasBody(id), false)
-        let body = Phase5BBody(arena, packageInit).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [ExprKindIndex(ExprKind.EXIT)])
+        let body = LoweringBody(arena, packageInit).Freeze(verify: true)
+        @Expect(LoweringKinds(body, LoweringEntry(body)), [ExprKindIndex(ExprKind.EXIT)])
     }
 
     @TestCase
     public func constEvalScalarTryApplyRewritesToGotoNormalSuccessor(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (fn, block, global) = ScalarConstInitializer(f, "answer")
         block.Store(f.Number(block, 67), global)
         f.Exit(block)
@@ -56,8 +56,8 @@ class ArenaPhase5BConstEvalTest {
         f.Exit(exception)
 
         let pkg = f.Finish()
-        let body = Phase5BBody(pkg, packageInit)
-        let entryId = Phase5BEntry(body)
+        let body = LoweringBody(pkg, packageInit)
+        let entryId = LoweringEntry(body)
         let before = body.ReadBlock(entryId).lastExpr
         @Assert(ArenaExprKind(body.ReadExpr(before).kind), ExprKind.TRY_APPLY)
         let first = body.FirstSuccessor(before)
@@ -82,22 +82,22 @@ class ArenaPhase5BConstEvalTest {
     }
 
     @TestCase
-    public func wave5dScalarRewritePreservesSpawnPayload(): Unit {
+    public func scalarRewritePreservesSpawnPayload(): Unit {
         CheckScalarRewrite(ExprKind.SPAWN)
     }
 
     @TestCase
-    public func wave5dScalarRewritePreservesTrySpawnPayload(): Unit {
+    public func scalarRewritePreservesTrySpawnPayload(): Unit {
         CheckScalarRewrite(ExprKind.TRY_SPAWN)
     }
 
     @TestCase
-    public func wave5dScalarRewritePreservesWrappedRawMethod(): Unit {
+    public func scalarRewritePreservesWrappedRawMethod(): Unit {
         CheckScalarRewrite(ExprKind.APPLY)
     }
 
     private func CheckScalarRewrite(kind: ExprKind): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (referenced, entry, global) = ScalarConstInitializer(f, "referenced")
         entry.Store(f.Number(entry, 41), global)
         f.Exit(entry)
@@ -139,13 +139,13 @@ class ArenaPhase5BConstEvalTest {
         @Expect(types.ReadGlobal(deadGlobal).initializerKind, 1u8)
         @Expect(!pkg.HasBody(unreferenced))
         @Assert(pkg.HasBody(target))
-        let body = Phase5BBody(pkg, host).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body))[0], ExprKindIndex(ExprKind.APPLY))
+        let body = LoweringBody(pkg, host).Freeze(verify: true)
+        @Expect(LoweringKinds(body, LoweringEntry(body))[0], ExprKindIndex(ExprKind.APPLY))
         @Expect(!pkg.funcUses.contains(unreferenced))
         @Expect(pkg.funcUses[target].size, if (kind == ExprKind.APPLY) { 3 } else { 2 })
     }
 
-    private func ScalarConstInitializer(f: Phase5BFixture, name: String): (OptFn, OptBlock, GlobalId) {
+    private func ScalarConstInitializer(f: LoweringFixture, name: String): (OptFn, OptBlock, GlobalId) {
         let (fn, entry) = f.Define(name + "Init")
         fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         fn.EnableAttr(Attribute.CONST)
@@ -156,7 +156,7 @@ class ArenaPhase5BConstEvalTest {
 
     @TestCase
     public func constEvalWireRoundTripPreservesNonNullConstValueAndSkipsUnrunInitializer(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_ConstCell")
         let cell = f.c.GetClassTy(def, [])
         let ref = f.c.GetRefTy(cell)
@@ -179,17 +179,17 @@ class ArenaPhase5BConstEvalTest {
         diag.SetSourceManager(BasicSourceManager())
         let pass = ArenaConstEval(diag)
         for (explicitOrder in [false, true]) {
-            let decoded = Phase5BRoundTrip(wire)
+            let decoded = LoweringRoundTrip(wire)
             let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
-            let run = Phase5BFunctionNamed(decoded, "runInit")
-            let unrun = Phase5BFunctionNamed(decoded, "unrunInit")
+            let run = LoweringFunctionNamed(decoded, "runInit")
+            let unrun = LoweringFunctionNamed(decoded, "unrunInit")
             @Assert(pkg.initFuncsForConstVar.isEmpty())
             if (explicitOrder) { pkg.initFuncsForConstVar.add(run.FunctionId()) }
             pass.RunOnPackage(pkg, ArrayList<BCHIR>())
             let rewritten = pkg.GetBody(run.FunctionId()).getOrThrow()
             @Expect(!refEq(rewritten, run))
             let body = rewritten.Freeze(verify: true)
-            let allocate = body.ReadBlock(Phase5BEntry(body)).firstExpr
+            let allocate = body.ReadBlock(LoweringEntry(body)).firstExpr
             let number = body.ReadLink(allocate).next
             let fieldStore = body.ReadLink(number).next
             let globalStore = body.ReadLink(fieldStore).next
@@ -201,8 +201,8 @@ class ArenaPhase5BConstEvalTest {
     }
 
     private func ConstEvalDependencyFixture(call!: String = "", producerDispatch!: Bool = false):
-        (Phase5BFixture, OptFn, OptFn) {
-        let f = Phase5BFixture()
+        (LoweringFixture, OptFn, OptFn) {
+        let f = LoweringFixture()
         let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_ConstDependency")
         let cell = f.c.GetClassTy(def, [])
         let ref = f.c.GetRefTy(cell)
@@ -285,7 +285,7 @@ class ArenaPhase5BConstEvalTest {
 
     private func ExpectConstDependency(pkg: ChirArenaPackage, id: FuncId): Unit {
         let body = pkg.GetBody(id).getOrThrow().Freeze(verify: true)
-        let alloc = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        let alloc = body.ReadBlock(LoweringEntry(body)).firstExpr
         @Assert(ArenaExprKind(body.ReadExpr(alloc).kind), ExprKind.ALLOCATE)
         let number = body.ReadLink(alloc).next
         let fieldStore = body.ReadLink(number).next
@@ -312,7 +312,7 @@ class ArenaPhase5BConstEvalTest {
         let initless = ChirArenaWirePackage(wire.name, wire.types, wire.functions, globals: wire.globals,
             definitions: wire.definitions, initFunc: ARENA_INVALID_ID)
         for (input in [wire, initless]) {
-            let decoded = Phase5BRoundTrip(input)
+            let decoded = LoweringRoundTrip(input)
             let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
             let types = pkg.typeArena
             @Assert(pkg.initFuncsForConstVar.isEmpty())
@@ -320,7 +320,7 @@ class ArenaPhase5BConstEvalTest {
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(BasicSourceManager())
             ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>())
-            ExpectConstDependency(pkg, Phase5BFunctionNamed(decoded, "initA").FunctionId())
+            ExpectConstDependency(pkg, LoweringFunctionNamed(decoded, "initA").FunctionId())
         }
     }
 
@@ -342,11 +342,11 @@ class ArenaPhase5BConstEvalTest {
                 callB.Jump(callA)
                 callA.Apply(f.c.GetUnitTy(), initA)
                 f.Exit(callA)
-                let wire = Phase5BRoundTrip(ArenaPhase5BWirePackage(f.Finish()))
+                let wire = LoweringRoundTrip(ArenaExportWirePackage(f.Finish()))
                 let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
                 @Assert(pkg.initFuncsForConstVar.isEmpty())
                 pass.RunOnPackage(pkg, ArrayList<BCHIR>())
-                ExpectConstDependency(pkg, Phase5BFunctionNamed(wire, "initA").FunctionId())
+                ExpectConstDependency(pkg, LoweringFunctionNamed(wire, "initA").FunctionId())
             } else {
                 for (fn in [initB, initA]) {
                     entry.Apply(f.c.GetUnitTy(), fn)
@@ -365,16 +365,16 @@ class ArenaPhase5BConstEvalTest {
             let pkg = f.Finish()
             let idA = initA.id
             let idB = initB.id
-            let original = Phase5BBody(pkg, initA)
-            let originalB = Phase5BBody(pkg, initB)
+            let original = LoweringBody(pkg, initA)
+            let originalB = LoweringBody(pkg, initB)
             @Assert(pkg.initFunc, ARENA_INVALID_ID)
             @Assert(pkg.initFuncsForConstVar.toArray(), [idA, idB])
             pass.RunOnPackage(pkg, ArrayList<BCHIR>())
             if (call == "helper") {
                 ExpectConstDependency(pkg, idA)
             } else {
-                @Expect(refEq(Phase5BBody(pkg, initA), original))
-                @Expect(!refEq(Phase5BBody(pkg, initB), originalB))
+                @Expect(refEq(LoweringBody(pkg, initA), original))
+                @Expect(!refEq(LoweringBody(pkg, initB), originalB))
             }
         }
     }
@@ -438,14 +438,14 @@ class ArenaPhase5BConstEvalTest {
                     f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
                 }
                 let pkg = f.Finish()
-                let originalA = Phase5BBody(pkg, initA)
-                let originalB = Phase5BBody(pkg, initB)
+                let originalA = LoweringBody(pkg, initA)
+                let originalB = LoweringBody(pkg, initB)
                 let idB = originalB.FunctionId()
                 let dependencies = ArrayList<BCHIR>()
                 let explicit: Option<Array<FuncId>> = if (mode == "explicit") { Some([idB]) } else { None }
                 pass.RunOnPackage(pkg, dependencies, initFuncs: explicit)
-                @Expect(refEq(Phase5BBody(pkg, initA), originalA))
-                @Expect(!refEq(Phase5BBody(pkg, initB), originalB))
+                @Expect(refEq(LoweringBody(pkg, initA), originalA))
+                @Expect(!refEq(LoweringBody(pkg, initB), originalB))
                 @Expect(dependencies[0].initFuncsForConsts.toArray(), ["initB"])
                 @Expect(!dependencies[0].GetFunctions().any({ entry => entry.name == "initA" || entry.name == "dispatchB" }))
                 ExpectConstDependency(pkg, idB)
@@ -459,7 +459,7 @@ class ArenaPhase5BConstEvalTest {
         diag.SetSourceManager(BasicSourceManager())
         let pass = ArenaConstEval(diag)
         for (shape in ["true", "runtimeBranch", "runtimeSwitch", "conditionalOnly"]) {
-            let f = Phase5BFixture()
+            let f = LoweringFixture()
             let (initA, entryA, a) = ScalarConstInitializer(f, "a")
             let (initB, entryB, b) = ScalarConstInitializer(f, "b")
             entryA.Store(f.Number(entryA, 67), a)
@@ -491,7 +491,7 @@ class ArenaPhase5BConstEvalTest {
             f.Exit(join)
 
             let pkg = f.Finish()
-            let originalB = Phase5BBody(pkg, initB)
+            let originalB = LoweringBody(pkg, initB)
             let dependencies = ArrayList<BCHIR>()
             pass.RunOnPackage(pkg, dependencies)
             let expectA = shape != "conditionalOnly"
@@ -499,7 +499,7 @@ class ArenaPhase5BConstEvalTest {
             @Expect(pkg.typeArena.ReadGlobal(a).initializerKind,
                 if (expectA) { 1u8 } else { 2u8 })
             @Expect(pkg.typeArena.ReadGlobal(b).initializerKind, 2u8)
-            @Expect(refEq(Phase5BBody(pkg, initB), originalB))
+            @Expect(refEq(LoweringBody(pkg, initB), originalB))
         }
     }
 
@@ -537,8 +537,8 @@ class ArenaPhase5BConstEvalTest {
             }
 
             let pkg = f.Finish()
-            let originalA = Phase5BBody(pkg, initA)
-            let originalB = Phase5BBody(pkg, initB)
+            let originalA = LoweringBody(pkg, initA)
+            let originalB = LoweringBody(pkg, initB)
             let idA = originalA.FunctionId()
             let idB = originalB.FunctionId()
             let idC = initC.id
@@ -554,11 +554,11 @@ class ArenaPhase5BConstEvalTest {
             let bchir = dependencies[0]
             @Expect(bchir.initFuncsForConsts.toArray(), if (evaluatesB) { ["initB", "cInit"] } else { ["cInit"] })
             @Expect(!bchir.GetFunctions().any({ fn => fn.name == "initA" }))
-            @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+            @Expect(refEq(LoweringBody(pkg, initA), originalA))
             if (evaluatesB) {
                 ExpectConstDependency(pkg, idB)
             } else {
-                @Expect(refEq(Phase5BBody(pkg, initB), originalB))
+                @Expect(refEq(LoweringBody(pkg, initB), originalB))
             }
             if (blockedProducer) {
                 @Expect(!bchir.GetFunctions().any({ fn => fn.name == "initB" || fn.name == "dispatchB" ||
@@ -569,7 +569,7 @@ class ArenaPhase5BConstEvalTest {
             @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 23u64)
         }
 
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let int = f.c.GetInt64Ty()
         let (initializer, entry, global) = ScalarConstInitializer(f, "imported")
         let imported = f.b.Declare(f.c.GetFuncTy([], int), "readDependency")
@@ -612,17 +612,17 @@ class ArenaPhase5BConstEvalTest {
         f.Exit(exception)
 
         let pkg = f.Finish()
-        let body = Phase5BBody(pkg, packageInit)
-        let originalC = Phase5BBody(pkg, initC)
+        let body = LoweringBody(pkg, packageInit)
+        let originalC = LoweringBody(pkg, initC)
         let dependencies = ArrayList<BCHIR>()
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         ArenaConstEval(diag).RunOnPackage(pkg, dependencies)
         @Expect(dependencies[0].initFuncsForConsts.isEmpty())
         @Assert(pkg.HasBody(originalC.FunctionId()))
-        @Expect(refEq(Phase5BBody(pkg, initC), originalC))
+        @Expect(refEq(LoweringBody(pkg, initC), originalC))
         @Expect(pkg.typeArena.ReadGlobal(c).initializerKind, 2u8)
-        let term = body.ReadBlock(Phase5BEntry(body)).lastExpr
+        let term = body.ReadBlock(LoweringEntry(body)).lastExpr
         @Assert(ArenaExprKind(body.ReadExpr(term).kind), ExprKind.TRY_APPLY)
         let exc = body.ReadValue(body.Operand(term, body.FirstSuccessor(term) + 1)).meta
         @Expect(body.ReadBlock(exc).predLen, 1u32)
@@ -635,7 +635,7 @@ class ArenaPhase5BConstEvalTest {
         diag.SetSourceManager(BasicSourceManager())
         let pass = ArenaConstEval(diag)
         let dependencies = ArrayList<BCHIR>()
-        let p = Phase5BFixture(packageName: "producer")
+        let p = LoweringFixture(packageName: "producer")
         let int = p.c.GetInt64Ty()
         let ref = p.c.GetRefTy(int)
         let b = p.b.Global(p.c.GetRefTy(ref), "B", packageName: p.pkg.name)
@@ -658,7 +658,7 @@ class ArenaPhase5BConstEvalTest {
             entry.definition.Get(0) == OpCodeIndex(OpCode.NULLPTR) &&
             entry.definition.GetMangledNameAnnotation(0) == "initB" }))
 
-        let q = Phase5BFixture(packageName: "consumer")
+        let q = LoweringFixture(packageName: "consumer")
         let qInt = q.c.GetInt64Ty()
         let qRef = q.c.GetRefTy(qInt)
         let (initA, entryA) = q.Define("initA")
@@ -677,10 +677,10 @@ class ArenaPhase5BConstEvalTest {
             q.Exit(entry)
         }
         let pkg = q.Finish()
-        let originalA = Phase5BBody(pkg, initA)
+        let originalA = LoweringBody(pkg, initA)
         pass.RunOnPackage(pkg, dependencies)
         @Expect(dependencies[1].initFuncsForConsts.toArray(), ["cInit"])
-        @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+        @Expect(refEq(LoweringBody(pkg, initA), originalA))
         @Expect(pkg.typeArena.ReadGlobal(a).initializerKind, 2u8)
         @Expect(!pkg.HasBody(initC.id))
         let row = pkg.typeArena.ReadGlobal(c)
@@ -694,7 +694,7 @@ class ArenaPhase5BConstEvalTest {
         diag.SetSourceManager(BasicSourceManager())
         let pass = ArenaConstEval(diag)
         let dependencies = ArrayList<BCHIR>()
-        let p = Phase5BFixture(packageName: "producer")
+        let p = LoweringFixture(packageName: "producer")
         let int = p.c.GetInt64Ty()
         let def = p.b.Nominal(CustomDefKind.TYPE_CLASS, p.pkg.name, "_CrossPackageCell")
         let cell = p.c.GetClassTy(def, [])
@@ -734,12 +734,12 @@ class ArenaPhase5BConstEvalTest {
             p.Exit(entry)
         }
         let producer = p.Finish()
-        let originalB = Phase5BBody(producer, initB)
+        let originalB = LoweringBody(producer, initB)
         pass.RunOnPackage(producer, dependencies)
-        @Expect(!refEq(Phase5BBody(producer, initB), originalB))
+        @Expect(!refEq(LoweringBody(producer, initB), originalB))
         ExpectConstDependency(producer, initB.id)
 
-        let q = Phase5BFixture(packageName: "consumer")
+        let q = LoweringFixture(packageName: "consumer")
         let qInt = q.c.GetInt64Ty()
         let qDef = q.b.Nominal(CustomDefKind.TYPE_CLASS, p.pkg.name, "_CrossPackageCell")
         q.DefAttr(qDef, Attribute.IMPORTED)
@@ -778,11 +778,11 @@ class ArenaPhase5BConstEvalTest {
         entryCallS.Store(call, callS)
         q.Exit(entryCallS)
         let consumer = q.Finish()
-        let originalA = Phase5BBody(consumer, initA)
-        let originalIndirect = Phase5BBody(consumer, initIndirect)
+        let originalA = LoweringBody(consumer, initA)
+        let originalIndirect = LoweringBody(consumer, initIndirect)
         pass.RunOnPackage(consumer, dependencies)
-        @Expect(refEq(Phase5BBody(consumer, initA), originalA))
-        @Expect(refEq(Phase5BBody(consumer, initIndirect), originalIndirect))
+        @Expect(refEq(LoweringBody(consumer, initA), originalA))
+        @Expect(refEq(LoweringBody(consumer, initIndirect), originalIndirect))
         for (target in [a, indirect]) {
             @Expect(consumer.typeArena.ReadGlobal(target).initializerKind, 2u8)
         }
@@ -837,7 +837,7 @@ class ArenaPhase5BConstEvalTest {
             if (op == OpCode.INVOKE_EXC) { dispatch.PushOp(OpCode.ABORT) }
             dependency.AddFunction("dispatch", dispatch)
 
-            let q = Phase5BFixture(packageName: "consumer")
+            let q = LoweringFixture(packageName: "consumer")
             let def = q.b.Nominal(CustomDefKind.TYPE_CLASS, dependency.packageName, className)
             q.DefAttr(def, Attribute.IMPORTED)
             let cell = q.c.GetClassTy(def, [])
@@ -860,11 +860,11 @@ class ArenaPhase5BConstEvalTest {
                 q.Exit(entry)
             }
             let consumer = q.Finish()
-            let originalA = Phase5BBody(consumer, initA)
+            let originalA = LoweringBody(consumer, initA)
             let dependencies = ArrayList<BCHIR>([dependency])
             pass.RunOnPackage(consumer, dependencies)
             @Expect(dependencies[1].initFuncsForConsts.toArray(), ["resultSInit"])
-            @Expect(refEq(Phase5BBody(consumer, initA), originalA))
+            @Expect(refEq(LoweringBody(consumer, initA), originalA))
             @Expect(consumer.typeArena.ReadGlobal(a).initializerKind, 2u8)
             @Expect(!consumer.HasBody(initS.id))
             let row = consumer.typeArena.ReadGlobal(s)
@@ -895,7 +895,7 @@ class ArenaPhase5BConstEvalTest {
         for (producerFirst in [false, true]) {
             let (f, initA, initB) = ConstEvalDependencyFixture(call: "callback")
             let pkg = f.Finish()
-            let originalA = Phase5BBody(pkg, initA)
+            let originalA = LoweringBody(pkg, initA)
             let idA = originalA.FunctionId()
             let idB = initB.id
             let dependencies = ArrayList<BCHIR>([dependency])
@@ -906,14 +906,14 @@ class ArenaPhase5BConstEvalTest {
                 ExpectConstDependency(pkg, idA)
             } else {
                 @Expect(dependencies[1].initFuncsForConsts.toArray(), ["initB"])
-                @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+                @Expect(refEq(LoweringBody(pkg, initA), originalA))
             }
         }
     }
 
     @TestCase
     public func constEvalNonConstLocalHelperExcludedWithoutAbortingIndependentInit(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (helper, helperEntry) = f.Define("ordinaryHelper")
         f.Exit(helperEntry)
         let (special, specialEntry) = f.Define("_CNat6String7toArrayHv")
@@ -926,13 +926,13 @@ class ArenaPhase5BConstEvalTest {
             f.Exit(entry)
         }
         let pkg = f.Finish()
-        let originalA = Phase5BBody(pkg, initA)
+        let originalA = LoweringBody(pkg, initA)
         let dependencies = ArrayList<BCHIR>()
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         ArenaConstEval(diag).RunOnPackage(pkg, dependencies)
         @Expect(dependencies[0].initFuncsForConsts.toArray(), ["cInit"])
-        @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+        @Expect(refEq(LoweringBody(pkg, initA), originalA))
         let row = pkg.typeArena.ReadGlobal(c)
         @Assert(row.initializerKind, 1u8)
         @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 23u64)
@@ -940,7 +940,7 @@ class ArenaPhase5BConstEvalTest {
 
     @TestCase
     public func constEvalDoesNotPublishPartialResultsAfterAnInitializerAborts(): Unit {
-        let f = Phase5BFixture()
+        let f = LoweringFixture()
         let (external, externalEntry) = f.Define("unsupportedConstCall", cfunc: true)
         external.EnableAttr(Attribute.CONST)
         f.Exit(externalEntry)
@@ -954,7 +954,7 @@ class ArenaPhase5BConstEvalTest {
             if (aborts) { entry.Apply(f.c.GetUnitTy(), external) }
             f.Exit(entry)
         }
-        let wire = Phase5BRoundTrip(f.Finish().ToWirePackage())
+        let wire = LoweringRoundTrip(f.Finish().ToWirePackage())
         let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
@@ -963,7 +963,7 @@ class ArenaPhase5BConstEvalTest {
             let row = pkg.typeArena.ReadGlobal(id)
             @Expect(row.initializerKind, 2u8)
             let fn = pkg.typeArena.ReadFunction(row.initializer)
-            let body = Phase5BFunctionNamed(wire, ArenaSymbolName(pkg.typeArena, fn.name))
+            let body = LoweringFunctionNamed(wire, ArenaSymbolName(pkg.typeArena, fn.name))
             @Expect(refEq(pkg.GetBody(row.initializer).getOrThrow(), body))
         }
     }
@@ -977,7 +977,7 @@ class ArenaPhase5BConstEvalTest {
             ("wrapDivZero", OverflowStrategy.WRAPPING, 1, 0, None)
         ]
         for ((name, strategy, lhsVal, rhsVal, expected) in cases) {
-            let f = Phase5BFixture(packageName: "trydiv_" + name)
+            let f = LoweringFixture(packageName: "trydiv_" + name)
             let (fn, entry) = f.Define(name + "Init")
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)

@@ -2,7 +2,7 @@ package cjcj::frontend
 
 import std.collection.*
 import cjcj::chir.translate.ArenaAST2CHIR
-import cjcj::chir.{ArenaPhase5BWirePackage, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
+import cjcj::chir.{ArenaExportWirePackage, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
     ChirArenaWirePackage, ARENA_INVALID_ID, AttributeIndex, DefId, FuncKindIndex}
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
     ArenaLocalOptRunner, ArenaOptEffectMap, ArenaPruneUnusedStdInits, ArenaRangePropagation, ArenaSmallOpts,
@@ -211,7 +211,7 @@ class ToCHIR {
             result
         } else { lowered }
         if (options.outputMode == OutputMode.CHIR) {
-            EmitCHIR(outputPath, ArenaPhase5BWirePackage(arena), options.NeedDumpCHIR())
+            EmitCHIR(outputPath, ArenaExportWirePackage(arena), options.NeedDumpCHIR())
             return Some(arena)
         }
 
@@ -219,7 +219,7 @@ class ToCHIR {
         let passes = ChirPassManager(arena, options, diag, jobs, dump)
         passes.Canonicalize(instance.kind, instance.cachedInfo, curVirtFuncWrapDep, delVirtFuncWrapForIncr)
         if (options.emitCHIRPhase == CandidateEmitCHIRPhase.RAW) {
-            EmitCHIR(outputPath, ArenaPhase5BWirePackage(arena), options.NeedDumpCHIR())
+            EmitCHIR(outputPath, ArenaExportWirePackage(arena), options.NeedDumpCHIR())
             return Some(arena)
         }
 
@@ -232,7 +232,7 @@ class ToCHIR {
         }
         let optimized = instance.plugins.chir(instance, arena, PLUGIN_STAGE_CHIR_POST_OPT) ?? return None
         if (options.NeedDumpCHIRToScreen() || options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT || options.saveTemps) {
-            let wire = ArenaPhase5BWirePackage(optimized, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
+            let wire = ArenaExportWirePackage(optimized, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
             if (options.NeedDumpCHIRToScreen()) { println(ChirArenaPrinter.PrintPackage(wire)) }
             if (options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT) {
                 EmitCHIR(outputPath, wire, options.NeedDumpCHIR())
@@ -344,7 +344,7 @@ class ToCHIR {
         }
         let path = FileUtil.JoinPath(directory, debugFileIndex.toString() + "_" + suffix + CHIR_READABLE_FILE_EXTENSION)
         debugFileIndex++
-        WriteArenaCHIRDump(path, ArenaPhase5BWirePackage(arena))
+        WriteArenaCHIRDump(path, ArenaExportWirePackage(arena))
     }
 
     // C++: CHIR/CHIR.cpp:1376-1391 ToCHIR::ClearASTResources.

@@ -8,7 +8,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class BackportCHIR1129Test {
+class RangeAndRegionAnalysisTest {
     @TestCase
     func joinDropsARelationMissingFromOnePredecessor(): Unit {
         CheckOneSidedRelation(true)

@@ -2,7 +2,7 @@ package cjcj::frontend
 
 import cjcj::ast.{ASTKindName, CallExpr, Decl, FuncDecl, MainDecl, MemberAccess, Node, Package, RefExpr,
     VisitAction, Walker}
-import cjcj::chir.{ArenaPhase5BWirePackage, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.{ArenaExportWirePackage, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::macro_pkg.FreeCrtBytes
 import cjcj::meta_transformation.*
@@ -767,8 +767,8 @@ class ProtocolPlugin <: CompilerPlugin {
 
     private func transform(ctx: ChirPluginContext, post: Bool): Unit {
         let wire = if (post) {
-            ArenaPhase5BWirePackage(ctx.arena, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
-        } else { ArenaPhase5BWirePackage(ctx.arena) }
+            ArenaExportWirePackage(ctx.arena, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
+        } else { ArenaExportWirePackage(ctx.arena) }
         try (data = ChirArenaSerializer.Serialize(wire)) {
             let stage = if (post) { "on-chir-post-opt" } else { "on-chir-pre-opt" }
             let (result, bytes) = invoke(stage, context: context(ctx), binary: data.GetBufferArray())

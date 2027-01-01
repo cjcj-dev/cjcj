@@ -7,7 +7,7 @@ import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::chir.{ARENA_INVALID_ID, ArenaEnumConstructorSlot, ArenaIsProvisionalId, ArenaMemberSlot,
-    ArenaPhase5BWirePackage, ArenaVTableSlot, ArenaVirtualMethodSlot, Attribute, AttributeIndex, ChirArenaPackage,
+    ArenaExportWirePackage, ArenaVTableSlot, ArenaVirtualMethodSlot, Attribute, AttributeIndex, ChirArenaPackage,
     ChirTypeArena, ChirTypeId, CustomDefKind, CustomDefKindIndex, DefId, DefSlot, FuncId, FuncSlot, GlobalSlot,
     Linkage, LinkageToInt, TypeKind, TypeKindIndex, TypeSlot}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
@@ -1236,7 +1236,7 @@ class ArenaCGDeclarationsTest {
     }
 
     private func RoundTrip(pkg: ChirArenaPackage): ChirArenaPackage {
-        let buf = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(pkg))
+        let buf = ChirArenaSerializer.Serialize(ArenaExportWirePackage(pkg))
         try { return ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(buf.GetBufferPointer(), buf.size)) }
         finally { buf.close() }
     }

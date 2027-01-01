@@ -56,7 +56,7 @@ public class LinkageRoundTripTest {
         body.AppendExpr(entry, ExprKind.EXIT, [])
         pkg.AddFunctionBody(internalFnId, body)
 
-        try (bytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(pkg))) {
+        try (bytes = ChirArenaSerializer.Serialize(ArenaExportWirePackage(pkg))) {
             let decoded = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
             let dt = decoded.typeArena
             var sawInternalGlobal = false

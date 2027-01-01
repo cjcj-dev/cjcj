@@ -13,7 +13,7 @@ private func ImportSpecFixture(implicitAdd: Bool, legacy!: Bool = false): Array<
     let position = PackPosition(1u32, 0u32, 2, 1, false)
     var root: FlatBufferOffset = 0u32
     if (legacy) {
-        // Exact pre-C12 layout: no tenth field or new attribute.
+        // Exact legacy layout: no tenth field or new attribute.
         builder.StartTable(9)
         builder.AddOffset(4, alias)
         builder.AddOffset(3, identifier)

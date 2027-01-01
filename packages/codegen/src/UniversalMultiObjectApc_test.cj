@@ -523,7 +523,7 @@ public class UniversalMultiObjectApcTest {
             @Expect(HasAttributeAtIndex(exHelper, UInt32.Max, "cj.exception.factory"), true)
             @Expect(HasAttributeAtIndex(exHelper, 1u32, "readonly"), true)
 
-            // W2: direct LLVMSetValueName2 names parameters without dlsym lookup.
+            // Direct LLVMSetValueName2 names parameters without dlsym lookup.
             SetLLVMValueName(testFn, 0u32, "direct_named_owner")
             let namedParam = LLVMCStringToString(unsafe { LLVMGetValueName(owner) }) ?? ""
             @Expect(namedParam, "direct_named_owner")

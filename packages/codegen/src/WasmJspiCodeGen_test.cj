@@ -264,7 +264,7 @@ class WasmJspiCodeGenTest {
     }
 
     // Runs the lowered guest (plus a separately compiled second package archive)
-    // on the real W2 runtime in Node 23.
+    // on the Wasm runtime in Node 23.
     @TestCase
     func overlappingCallsIndirectCrossPackageReentryAndStackBounds(): Unit {
         let (bin, runtime, libc) = match ((getVariable("WASM_JS_LLVM_BIN"), getVariable("WASM_JSPI_RUNTIME"),

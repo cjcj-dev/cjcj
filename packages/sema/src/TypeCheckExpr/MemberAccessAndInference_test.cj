@@ -15,7 +15,7 @@ import cjcj::sema.*
 import cjcj::sema.Desugar.DesugarBeforeTypeCheck
 import cjcj::utils.CORE_PACKAGE_NAME
 
-private class StreamDEDiagRecorder <: DiagnosticHandler {
+private class MemberCheckDiagRecorder <: DiagnosticHandler {
     public let records = ArrayList<(DiagKindRefactor, String)>()
 
     public init(diag: DiagnosticEngine) {
@@ -28,7 +28,7 @@ private class StreamDEDiagRecorder <: DiagnosticHandler {
     }
 }
 
-private class StreamDECjoDiagnostics <: CjoDiagnostics {
+private class MemberCheckCjoDiagnostics <: CjoDiagnostics {
     private let diag: DiagnosticEngine
     private let sm: SourceManager
 
@@ -47,14 +47,14 @@ private class StreamDECjoDiagnostics <: CjoDiagnostics {
     }
 }
 
-private class StreamDECjoTypeManager <: CjoTypeManager {
+private class MemberCheckCjoTypeManager <: CjoTypeManager {
     private let impl: TypeManager
 
     public init(impl: TypeManager) {
         this.impl = impl
     }
 
-    public func NewWriterTypes(): CjoTypeManager { return StreamDECjoTypeManager(TypeManager()) }
+    public func NewWriterTypes(): CjoTypeManager { return MemberCheckCjoTypeManager(TypeManager()) }
     public func AddArkTSImports(_: ArrayList<Package>, _: OptionGlobalOptions, _: DiagnosticEngine,
         _: Option<SourceManager>, _: (String) -> Bool): Unit {}
     public func GetInvalidTy(): InvalidTy { return TypeManager.GetInvalidTy() }
@@ -92,8 +92,8 @@ private class StreamDECjoTypeManager <: CjoTypeManager {
     public func ClearMapCache(): Unit { impl.ClearMapCache() }
 }
 
-private func RunStreamDESemaFiles(files: Array<(String, String)>,
-    pkgName!: String = "stream_de"): (Package, StreamDEDiagRecorder, UInt64) {
+private func RunMemberCheckSemaFiles(files: Array<(String, String)>,
+    pkgName!: String = "stream_de"): (Package, MemberCheckDiagRecorder, UInt64) {
     let opts = OptionGlobalOptions()
     opts.outputMode = OutputMode.STATIC_LIB
     opts.freestanding = true
@@ -104,7 +104,7 @@ private func RunStreamDESemaFiles(files: Array<(String, String)>,
     let sm = SourceManager()
     let diag = DiagnosticEngine()
     diag.SetSourceManager(sm)
-    let recorder = StreamDEDiagRecorder(diag)
+    let recorder = MemberCheckDiagRecorder(diag)
     diag.RegisterHandler(recorder)
 
     let pkg = Package(pkgName)
@@ -124,8 +124,8 @@ private func RunStreamDESemaFiles(files: Array<(String, String)>,
     DesugarBeforeTypeCheck(pkg)
 
     let tm = TypeManager()
-    let cjoDiag = StreamDECjoDiagnostics(diag, sm)
-    let cjoTm = StreamDECjoTypeManager(tm)
+    let cjoDiag = MemberCheckCjoDiagnostics(diag, sm)
+    let cjoTm = MemberCheckCjoTypeManager(tm)
     let im = ImportManager(cjoDiag, cjoTm, opts)
     let srcPkgs = ArrayList<Package>([pkg])
     let _ = im.BuildIndex("/nonexistent-stream-de-sdk-modules", opts, srcPkgs)
@@ -160,11 +160,11 @@ private func RunStreamDESemaFiles(files: Array<(String, String)>,
     return (pkg, recorder, diag.GetErrorCount())
 }
 
-private func RunStreamDESema(source: String): (Package, StreamDEDiagRecorder, UInt64) {
-    return RunStreamDESemaFiles([("test.cj", "package stream_de\n" + source)])
+private func RunMemberCheckSema(source: String): (Package, MemberCheckDiagRecorder, UInt64) {
+    return RunMemberCheckSemaFiles([("test.cj", "package stream_de\n" + source)])
 }
 
-private func StreamDEHasDiag(recorder: StreamDEDiagRecorder, target: DiagKindRefactor): Bool {
+private func MemberCheckHasDiag(recorder: MemberCheckDiagRecorder, target: DiagKindRefactor): Bool {
     for ((kind, _) in recorder.records) {
         if (kind == target) {
             return true
@@ -173,7 +173,7 @@ private func StreamDEHasDiag(recorder: StreamDEDiagRecorder, target: DiagKindRef
     return false
 }
 
-private func FormatStreamDEDiags(recorder: StreamDEDiagRecorder): String {
+private func FormatMemberCheckDiags(recorder: MemberCheckDiagRecorder): String {
     var out = ""
     for ((_, msg) in recorder.records) {
         if (!out.isEmpty()) { out += " | " }
@@ -183,11 +183,11 @@ private func FormatStreamDEDiags(recorder: StreamDEDiagRecorder): String {
 }
 
 @Test
-class Wave19StreamDETest {
+class MemberAccessAndInferenceTest {
     // CH06-05: private 0-arg ctor must not mask a public all-default-arg ctor for implicit super().
     @TestCase
-    func ch06_05_privateZeroArgCtorDoesNotMaskDefaultArgCtor(): Unit {
-        let (_, _, okPrivateFirst) = RunStreamDESema("""
+    func privateZeroArgCtorDoesNotMaskDefaultArgCtor(): Unit {
+        let (_, _, okPrivateFirst) = RunMemberCheckSema("""
 open class Base1 {
     private init() {}
     public init(x!: Int64 = 0) { let _ = x }
@@ -198,7 +198,7 @@ class Sub1 <: Base1 {
 """)
         @Expect(okPrivateFirst, 0u64)
 
-        let (_, _, okPublicFirst) = RunStreamDESema("""
+        let (_, _, okPublicFirst) = RunMemberCheckSema("""
 open class Base2 {
     public init(x!: Int64 = 0) { let _ = x }
     private init() {}
@@ -209,7 +209,7 @@ class Sub2 <: Base2 {
 """)
         @Expect(okPublicFirst, 0u64)
 
-        let (_, _, badOnlyPrivate) = RunStreamDESema("""
+        let (_, _, badOnlyPrivate) = RunMemberCheckSema("""
 open class BaseOnlyPrivate {
     private init() {}
 }
@@ -222,8 +222,8 @@ class SubBad <: BaseOnlyPrivate {
 
     // CH06-07: single-accessor override of interface-default mut prop allowed; abstract mut prop still requires both.
     @TestCase
-    func ch06_07_interfaceDefaultMutPropPartialOverride(): Unit {
-        let (_, okRec, okClassAndStruct) = RunStreamDESema("""
+    func interfaceDefaultMutPropPartialOverride(): Unit {
+        let (_, okRec, okClassAndStruct) = RunMemberCheckSema("""
 interface DefI {
     mut prop p: Int64 {
         get() { 10 }
@@ -286,10 +286,10 @@ func useAll(c: ClassGet, d: ClassSet, e: ClassFromSubI, s: StructGet): Int64 {
     return c.p + d.p + e.p + ms.p
 }
 """)
-        @Expect(FormatStreamDEDiags(okRec), "")
+        @Expect(FormatMemberCheckDiags(okRec), "")
         @Expect(okClassAndStruct, 0u64)
 
-        let (_, absGetRec, absGetErr) = RunStreamDESema("""
+        let (_, absGetRec, absGetErr) = RunMemberCheckSema("""
 interface AbsI {
     mut prop p: Int64
 }
@@ -300,9 +300,9 @@ class BadGet <: AbsI {
 }
 """)
         @Expect(absGetErr > 0u64)
-        @Expect(StreamDEHasDiag(absGetRec, DiagKindRefactor.sema_property_must_implement_both))
+        @Expect(MemberCheckHasDiag(absGetRec, DiagKindRefactor.sema_property_must_implement_both))
 
-        let (_, absSetRec, absSetErr) = RunStreamDESema("""
+        let (_, absSetRec, absSetErr) = RunMemberCheckSema("""
 interface AbsI {
     mut prop p: Int64
 }
@@ -313,9 +313,9 @@ class BadSet <: AbsI {
 }
 """)
         @Expect(absSetErr > 0u64)
-        @Expect(StreamDEHasDiag(absSetRec, DiagKindRefactor.sema_property_must_implement_both))
+        @Expect(MemberCheckHasDiag(absSetRec, DiagKindRefactor.sema_property_must_implement_both))
 
-        let (_, unrelatedRec, unrelatedErr) = RunStreamDESema("""
+        let (_, unrelatedRec, unrelatedErr) = RunMemberCheckSema("""
 class Unrelated {
     public mut prop p: Int64 {
         get() { 1 }
@@ -323,12 +323,12 @@ class Unrelated {
 }
 """)
         @Expect(unrelatedErr > 0u64)
-        @Expect(StreamDEHasDiag(unrelatedRec, DiagKindRefactor.sema_property_must_have_accessors))
+        @Expect(MemberCheckHasDiag(unrelatedRec, DiagKindRefactor.sema_property_must_have_accessors))
     }
 
     // CH03-01: invisible private enum constructor in another file must not hijack bare VarOrEnumPattern.
     @TestCase
-    func ch03_01_invisiblePrivateEnumConstructorNotMatchedAcrossFiles(): Unit {
+    func invisiblePrivateEnumConstructorNotMatchedAcrossFiles(): Unit {
         let fileA = """
 package stream_de
 private enum Secret {
@@ -359,8 +359,8 @@ public func ifLetHidden(x: Int64): Int64 {
     return 0
 }
 """
-        let (_, okRec, okErrors) = RunStreamDESemaFiles([("a.cj", fileA), ("b.cj", fileBOk)])
-        @Expect(FormatStreamDEDiags(okRec), "")
+        let (_, okRec, okErrors) = RunMemberCheckSemaFiles([("a.cj", fileA), ("b.cj", fileBOk)])
+        @Expect(FormatMemberCheckDiags(okRec), "")
         @Expect(okErrors, 0u64)
 
         let fileBVisibleMismatch = """
@@ -372,14 +372,14 @@ public func matchVisibleOnInt(x: Int64): Int64 {
     }
 }
 """
-        let (_, _, visibleErr) = RunStreamDESemaFiles([("a.cj", fileA), ("b.cj", fileBVisibleMismatch)])
+        let (_, _, visibleErr) = RunMemberCheckSemaFiles([("a.cj", fileA), ("b.cj", fileBVisibleMismatch)])
         @Expect(visibleErr > 0u64)
     }
 
     // CH03-02: class-bounded generic with interface bound allows field write through immutable binding.
     @TestCase
-    func ch03_02_genericClassAndInterfaceBoundAllowsFieldWrite(): Unit {
-        let (_, okRec, okClassAndIface) = RunStreamDESema("""
+    func genericClassAndInterfaceBoundAllowsFieldWrite(): Unit {
+        let (_, okRec, okClassAndIface) = RunMemberCheckSema("""
 open class Base {
     public var x: Int64 = 0
     public init() {}
@@ -395,10 +395,10 @@ func writeSubclassBound<T>(a: T): Unit where T <: Tag & SubBase {
     a.x = 99
 }
 """)
-        @Expect(FormatStreamDEDiags(okRec), "")
+        @Expect(FormatMemberCheckDiags(okRec), "")
         @Expect(okClassAndIface, 0u64)
 
-        let (_, _, badIfaceOnly) = RunStreamDESema("""
+        let (_, _, badIfaceOnly) = RunMemberCheckSema("""
 interface HasMutProp {
     mut prop p: Int64
 }
@@ -408,7 +408,7 @@ func writeIfaceOnly<T>(a: T): Unit where T <: HasMutProp {
 """)
         @Expect(badIfaceOnly > 0u64)
 
-        let (_, _, badStruct) = RunStreamDESema("""
+        let (_, _, badStruct) = RunMemberCheckSema("""
 struct Pair {
     public var x: Int64 = 0
 }
@@ -421,8 +421,8 @@ func writeStruct(a: Pair): Unit {
 
     // CH03-03: immutable-receiver walk stops at class-bounded generic T.
     @TestCase
-    func ch03_03_classBoundedGenericStopsImmutableReceiverWalk(): Unit {
-        let (_, okRec, okClassBound) = RunStreamDESema("""
+    func classBoundedGenericStopsImmutableReceiverWalk(): Unit {
+        let (_, okRec, okClassBound) = RunMemberCheckSema("""
 struct Counter {
     public var n: Int64 = 0
     public mut func inc(): Unit { n += 1 }
@@ -448,10 +448,10 @@ func callClassAndIface<T>(x: T): Unit where T <: Holder & Bumpable {
     x.bump()
 }
 """)
-        @Expect(FormatStreamDEDiags(okRec), "")
+        @Expect(FormatMemberCheckDiags(okRec), "")
         @Expect(okClassBound, 0u64)
 
-        let (_, _, badLetStruct) = RunStreamDESema("""
+        let (_, _, badLetStruct) = RunMemberCheckSema("""
 struct Counter {
     public var n: Int64 = 0
     public mut func inc(): Unit { n += 1 }
@@ -462,7 +462,7 @@ func bad(c: Counter): Unit {
 """)
         @Expect(badLetStruct > 0u64)
 
-        let (_, _, badIfaceOnly) = RunStreamDESema("""
+        let (_, _, badIfaceOnly) = RunMemberCheckSema("""
 interface Bumpable {
     mut func bump(): Unit
 }
@@ -475,8 +475,8 @@ func badI<T>(x: T): Unit where T <: Bumpable {
 
     // CH05-03: trailing lambda g { } sets isBaseFunc just like g() { }, while let h = g is still rejected.
     @TestCase
-    func ch05_03_trailingLambdaSetsIsBaseFunc(): Unit {
-        let (_, _, okTrailing) = RunStreamDESema("""
+    func trailingLambdaSetsIsBaseFunc(): Unit {
+        let (_, _, okTrailing) = RunMemberCheckSema("""
 func useTrailing(): Int64 {
     var x: Int64 = 1
     func g(cb: () -> Int64): Int64 {
@@ -490,7 +490,7 @@ func useTrailing(): Int64 {
 """)
         @Expect(okTrailing, 0u64)
 
-        let (_, _, badEscape) = RunStreamDESema("""
+        let (_, _, badEscape) = RunMemberCheckSema("""
 func useEscape(): Unit {
     var x: Int64 = 1
     func g(cb: () -> Int64): Int64 {

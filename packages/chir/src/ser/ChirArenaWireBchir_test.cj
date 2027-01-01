@@ -107,13 +107,13 @@ private class WireFixture {
 
     func Native(): ChirArenaWirePackage {
         run.Finish()
-        return ArenaPhase5BWirePackage(pkg)
+        return ArenaExportWirePackage(pkg)
     }
 
     func Differential(decoded: ChirArenaWirePackage): ChirArenaWirePackage {
         let actual = WireBytes(ChirArenaSerializer.Serialize(decoded))
         let restored = ChirArenaDeserializer.BuildPackage(Decode())
-        let expected = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(restored)))
+        let expected = WireBytes(ChirArenaSerializer.Serialize(ArenaExportWirePackage(restored)))
         @Expect(actual == expected, true)
         return ChirArenaDeserializer.Deserialize(actual)
     }
@@ -156,7 +156,7 @@ class ChirArenaWireBchirTest {
         f.b.CreateExit(None, f.entry)
         let native = f.Native()
         let decoded = f.Decode()
-        let rebuilt = ArenaPhase5BWirePackage(ChirArenaDeserializer.BuildPackage(decoded))
+        let rebuilt = ArenaExportWirePackage(ChirArenaDeserializer.BuildPackage(decoded))
         for (pkg in [native, decoded, rebuilt]) {
             let types = pkg.types
             @Assert(pkg.definitions.size, 3)
@@ -883,7 +883,7 @@ class ChirArenaWireBchirTest {
 
 
     @TestCase
-    func wave5dConstBchirRetainsClassLayoutFinalizersAndVTable(): Unit {
+    func constBchirRetainsClassLayoutFinalizersAndVTable(): Unit {
         let f = WireFixture()
         let types = f.types
         let child = f.DerivedClass()

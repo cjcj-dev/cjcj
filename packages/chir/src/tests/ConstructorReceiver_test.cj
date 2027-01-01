@@ -42,7 +42,7 @@ class ConstructorReceiverTest {
         let f = OptPackageFixture()
         let ctor = MakeConstructor(f)
         f.types.SetPackageInitFuncIds(ARENA_INVALID_ID, ctor.id)
-        try (bytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(f.pkg))) {
+        try (bytes = ChirArenaSerializer.Serialize(ArenaExportWirePackage(f.pkg))) {
             let decoded = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
             let types = decoded.typeArena
             let fn = types.ReadFunction(decoded.literalInit)

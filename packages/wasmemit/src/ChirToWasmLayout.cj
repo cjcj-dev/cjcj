@@ -16,8 +16,8 @@ struct StructLayout {
 
 extend ChirWasmEmitter {
     func indexDefinitions(): Unit {
-        // Assign type IDs to every nominal definition, collect subtype hierarchy (W4),
-        // and compute enum payload capacities (W3).
+        // Assign type IDs to every nominal definition, collect subtype hierarchy,
+        // and compute enum payload capacities.
         for (defId in pkg.definitions) {
             let _ = typeIdOfDef(defId)
             let def = types.ReadDefinition(defId)

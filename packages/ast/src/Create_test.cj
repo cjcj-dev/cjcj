@@ -7,7 +7,7 @@ import cjcj::lex.*
 
 @Test
 class CreateTest {
-    // PORT-DEFERRED: CreateASTFromSrc needs parser (harness wave).
+    // PORT-DEFERRED: CreateASTFromSrc needs the parser test harness.
     // PORT-DEFERRED: CheckASTSize depends on C++ sizeof/ASTKind.inc and has no selfhost equivalent.
 
     @TestCase

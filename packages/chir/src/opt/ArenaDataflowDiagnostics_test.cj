@@ -10,7 +10,7 @@ import cjcj::basic.{DiagCategory, Diagnostic, DiagnosticEngine, DiagKindRefactor
 import cjcj::utils.OverflowStrategy
 import cjcj::flatbuffers.DetachedBuffer
 
-private class Phase5Fixture {
+private class DataflowFixture {
     let b: OptIR
     let c: ChirTypeArena
     let pkg: ChirArenaPackage
@@ -18,12 +18,12 @@ private class Phase5Fixture {
     let file: UInt32
 
     init() {
-        b = OptIR("phase5")
+        b = OptIR("dataflow")
         c = b.types
         pkg = b.pkg
-        file = UInt32(sm.AddSource("phase5.cj", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\n"))
+        file = UInt32(sm.AddSource("dataflow.cj", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\n"))
     }
-    func Location(line: UInt32): DebugLocation { DebugLocation("phase5.cj", file, Position(line, 1), Position(line, 2)) }
+    func Location(line: UInt32): DebugLocation { DebugLocation("dataflow.cj", file, Position(line, 1), Position(line, 2)) }
     func Func(name: String, args!: Array<ChirTypeId> = []): (OptFn, OptGroup, OptBlock) {
         let fn = b.Declare(c.GetFuncTy(args, c.GetUnitTy()), name, packageName: pkg.name)
         let group = fn.Group()
@@ -65,8 +65,8 @@ private class Phase5Fixture {
 }
 
 @Test
-class ArenaPhase5CTest {
-    private func Parity(f: Phase5Fixture, expected: Int64): Unit {
+class ArenaDataflowDiagnosticsTest {
+    private func Parity(f: DataflowFixture, expected: Int64): Unit {
         let serial = f.Arena(1)
         let diagnostics = f.Arena(4)
         @Assert(serial.size, expected)
@@ -81,7 +81,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func divisorsReplayInFunctionOrder(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         for (i in 0..8) {
             let (fn, _, block) = f.Func("div${i}", args: [ty])
@@ -99,7 +99,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func throwingOverflowIsReportedAcrossWorkers(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt8Ty()
         let (_, _, block) = f.Func("overflow")
         f.Binary(block, ty, ExprKind.ADD, f.Lit(block, ty, 127), f.Lit(block, ty, 1),
@@ -109,7 +109,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func shiftsDiagnoseNegativeAndWidth(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt16Ty()
         let (fn, _, block) = f.Func("shift", args: [ty])
         f.Binary(block, ty, ExprKind.LSHIFT, fn.Param(0), f.Lit(block, ty, UInt64.Max), line: 1)
@@ -119,7 +119,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func unreachableTryShiftAndFloatComparisonSkipDivisorDiagnostic(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt16Ty()
         let arr = f.c.GetVArrayTy(ty, 2)
         let dead = { block: OptBlock =>
@@ -164,7 +164,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func constantFloatArithmeticComparisonPrunesDeadDivisor(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         for (ty in [f.c.GetFloat16Ty(), f.c.GetFloat32Ty(), f.c.GetFloat64Ty()]) {
             let (_, group, entry) = f.Func("sum${f.c.ReadType(ty).kind}")
             let dead = group.Block()
@@ -192,7 +192,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func signedAndUnsignedWrappingStayInType(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (_, _, block) = f.Func("wrap")
         for ((ty, limit) in [(f.c.GetUInt8Ty(), 255u64), (f.c.GetInt8Ty(), 127u64),
             (f.c.GetUInt64Ty(), UInt64.Max), (f.c.GetInt64Ty(), UInt64(Int64.Max))]) {
@@ -218,7 +218,7 @@ class ArenaPhase5CTest {
         body.Freeze(verify: true)
     }
 
-    private func AddBranch(f: Phase5Fixture, skip: Bool): OptGroup {
+    private func AddBranch(f: DataflowFixture, skip: Bool): OptGroup {
         let (fn, group, entry) = f.Func("branch")
         if (skip) { fn.Annotate(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))) }
         let yes = group.Block()
@@ -233,13 +233,13 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func unreachableBranchLocationIsStableAcrossWorkers(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         AddBranch(f, false)
         Parity(f, 1)
     }
 
     @TestCase func structuralReachabilityKeepsUntakenArmsOutOfDisconnectedDiagnostics(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let group = AddBranch(f, false)
         let orphan = group.Block()
         orphan.SetDebugLocation(f.Location(9))
@@ -250,13 +250,13 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func functionSkipSuppressesBranchWarning(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         AddBranch(f, true)
         Parity(f, 0)
     }
 
     @TestCase func disconnectedCodeUsesTerminalHint(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (_, group, entry) = f.Func("disconnected")
         let orphan = group.Block()
         orphan.SetDebugLocation(f.Location(2))
@@ -271,19 +271,19 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func disconnectedCodeWithIncompleteTerminalHintIsSilent(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (_, group, entry) = f.Func("incompleteHint")
         let orphan = group.Block()
-        orphan.SetDebugLocation(DebugLocation("phase5.cj", f.file, Position(5, 1), Position()))
+        orphan.SetDebugLocation(DebugLocation("dataflow.cj", f.file, Position(5, 1), Position()))
         let expr = orphan.Int(f.c.GetInt64Ty(), 9)
-        orphan.Locate(expr, DebugLocation("phase5.cj", f.file, Position(5, 2), Position(5, 3)))
+        orphan.Locate(expr, DebugLocation("dataflow.cj", f.file, Position(5, 2), Position(5, 3)))
         f.Exit(orphan)
         f.Exit(entry)
         Parity(f, 0)
     }
 
     @TestCase func knownComparisonAndBranchFoldTogether(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (_, group, entry) = f.Func("fold")
         let ty = f.c.GetInt64Ty()
         let cond = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, f.Lit(entry, ty, 2), f.Lit(entry, ty, 7))
@@ -308,7 +308,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func signedRightShiftWithUnsignedCount(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let (_, _, entry) = f.Func("signedShift")
         f.Binary(entry, ty, ExprKind.RSHIFT, f.Lit(entry, ty, UInt64.Max - 7), f.Lit(entry, f.c.GetUInt64Ty(), 2))
@@ -324,7 +324,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func unknownExponentDistinguishesZeroAndOne(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let (fn, _, entry) = f.Func("powers", args: [f.c.GetUInt64Ty()])
         let zero = f.Lit(entry, ty, 0)
@@ -356,7 +356,7 @@ class ArenaPhase5CTest {
 
     @TestCase func nativeShiftComparisonFoldsAtTargetWidth(): Unit {
         for (width in [32u64, 64u64]) {
-            let f = Phase5Fixture()
+            let f = DataflowFixture()
             let (_, _, entry) = f.Func("nativeShift")
             let ty = f.c.GetUIntNativeTy()
             let value = f.Lit(entry, ty, 0x80000000)
@@ -376,7 +376,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func marksThrowingAdditionOnlyWhereRangeProvesNoOverflow(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let (fn, group, entry) = f.Func("boundedAdd", args: [ty])
         let value = fn.Param(0)
@@ -404,7 +404,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func boundedShiftsAndProductsProveChainedArithmetic(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let (fn, _, entry) = f.Func("boundedArithmetic", args: [ty, ty])
         let x = fn.Param(0)
@@ -463,7 +463,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func divisionProofRequiresNonzeroAndExcludesSignedMinOverMinusOne(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let (fn, group, entry) = f.Func("boundedDivide", args: [ty, ty])
         let dividend = fn.Param(0)
@@ -492,7 +492,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func branchFactsDoNotLeakThroughJoin(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetUInt64Ty()
         let (fn, group, entry) = f.Func("refine", args: [ty])
         let x = fn.Param(0)
@@ -521,7 +521,7 @@ class ArenaPhase5CTest {
         body.Freeze(verify: true)
     }
 
-    private func ArrayFixture(f: Phase5Fixture, index: Int64): ChirArenaPackage {
+    private func ArrayFixture(f: DataflowFixture, index: Int64): ChirArenaPackage {
         let ty = f.c.GetInt64Ty()
         let array = f.c.GetVArrayTy(ty, 4)
         let (fn, _, entry) = f.Func("varray", args: [array])
@@ -533,7 +533,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func boundsProofRetainsOtherAnnotations(): Unit {
-        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let pkg = ArrayFixture(DataflowFixture(), 3)
         let body = pkg.GetBody(0).getOrThrow()
         body.SetExprAnnotations(1, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, 1)])
         @Expect(ArenaRangePropagation.RunOnPackage(pkg, 2), 1)
@@ -545,7 +545,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func setExprAnnotationReplacesKindAndKeepsOtherRowsInOrder(): Unit {
-        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let pkg = ArrayFixture(DataflowFixture(), 3)
         let body = pkg.GetBody(0).getOrThrow()
         body.SetExprAnnotations(1, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1),
             ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, 1)])
@@ -567,7 +567,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func setExprAnnotationOnBareExprAddsSingleRow(): Unit {
-        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let pkg = ArrayFixture(DataflowFixture(), 3)
         let body = pkg.GetBody(0).getOrThrow()
         body.SetExprAnnotations(1, [])
         ArenaSetExprAnnotation(body, 1, CHIRFB_ANNOTATION_SKIP_CHECK, 1)
@@ -579,7 +579,7 @@ class ArenaPhase5CTest {
 
     @TestCase func outOfBoundsKeepsCheckAndMatchesDiagnostic(): Unit {
         for (index in [-1, 4]) {
-            let f = Phase5Fixture()
+            let f = DataflowFixture()
             let pkg = ArrayFixture(f, index)
             let body = pkg.GetBody(0).getOrThrow()
             Parity(f, 1)
@@ -591,7 +591,7 @@ class ArenaPhase5CTest {
 
     @TestCase func nonSingletonOutOfBoundsIntervalEmitsIndexDiagnostic(): Unit {
         for ((lo, hi) in [(3, 4), (-3, -1), (1, 3), (-1, 1)]) {
-            let f = Phase5Fixture()
+            let f = DataflowFixture()
             let ty = f.c.GetInt64Ty()
             let array = f.c.GetVArrayTy(ty, 2)
             let (fn, group, entry) = f.Func("index", args: [array, f.c.GetBoolTy()])
@@ -621,7 +621,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func arrayMethodIndexUsesInitializedLength(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
         let array = f.c.GetStructTy(def, [])
@@ -646,7 +646,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func safeIntervalMarksCheckedArithmetic(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetUInt8Ty()
         let (fn, group, entry) = f.Func("safeAdd", args: [ty])
         let small = group.Block()
@@ -670,7 +670,7 @@ class ArenaPhase5CTest {
 
     @TestCase func integerCastPreservesBoundsForCheckedArithmetic(): Unit {
         for (fits in [true, false]) {
-            let f = Phase5Fixture()
+            let f = DataflowFixture()
             let input = if (fits) { f.c.GetUInt8Ty() } else { f.c.GetInt16Ty() }
             let target = f.c.GetInt64Ty()
             let (fn, _, entry) = f.Func("extend", args: [input])
@@ -690,13 +690,13 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func readOnlyAssignmentMatchesVariableInitialization(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (_, _, entry) = f.Func("assign")
         DuplicateAssignment(f, entry)
         Parity(f, 1)
     }
 
-    private func DuplicateAssignment(f: Phase5Fixture, entry: OptBlock, firstLine!: UInt32 = 1): Unit {
+    private func DuplicateAssignment(f: DataflowFixture, entry: OptBlock, firstLine!: UInt32 = 1): Unit {
         let ty = f.c.GetInt64Ty()
         let alloc = entry.Allocate(f.c.GetRefTy(ty), ty)
         let value = alloc
@@ -712,7 +712,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func nothingParamFunctionSkipsDuplicateLetAssignmentDiagnostic(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (_, _, entry) = f.Func("never", args: [f.c.GetNothingTy()])
         DuplicateAssignment(f, entry)
         let (skipped, _, other) = f.Func("skipVic")
@@ -722,7 +722,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func lambdaInsideConstantFalseBranchStillReportsDuplicateLetAssignment(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (fn, group, entry) = f.Func("host")
         let dead = group.Block()
         let live = group.Block()
@@ -746,10 +746,10 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func lambdaAfterNothingReturningCallSkipsDuplicateLetAssignment(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (fn, _, entry) = f.Func("host")
         let nothing = f.c.GetNothingTy()
-        let callee = f.b.Declare(f.c.GetFuncTy([], nothing), "never", packageName: "phase5")
+        let callee = f.b.Declare(f.c.GetFuncTy([], nothing), "never", packageName: "dataflow")
         entry.Apply(nothing, callee)
         let sig = f.c.GetFuncTy([], f.c.GetUnitTy())
         let nested = fn.Group()
@@ -767,7 +767,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func nothingParameterSuppressesBodyAnalysis(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let (fn, _, entry) = f.Func("never", args: [f.c.GetNothingTy()])
         let debug = entry.Debug(f.c.GetUnitTy(), fn.Param(0), "impossible")
         entry.Locate(debug, f.Location(3))
@@ -786,8 +786,8 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func nothingParamConstructorSkipsReadOnlyFieldAndUninitializedDiagnostics(): Unit {
-        let f = Phase5Fixture()
-        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "phase5", "Record")
+        let f = DataflowFixture()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "dataflow", "Record")
         let ty = f.c.GetStructTy(def, [])
         f.b.SetNominalType(def, ty)
         let intTy = f.c.GetInt64Ty()
@@ -808,8 +808,8 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func constructorIgnoresUnreachableMatchFallback(): Unit {
-        let f = Phase5Fixture()
-        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, "phase5", "MutexPair")
+        let f = DataflowFixture()
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, "dataflow", "MutexPair")
         let ty = f.c.GetClassTy(def, [])
         f.b.SetNominalType(def, ty)
         let intTy = f.c.GetInt64Ty()
@@ -837,8 +837,8 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func constructorFieldJoinReportsDeclarationAndAssignmentLines(): Unit {
-        let f = Phase5Fixture()
-        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "phase5", "Record")
+        let f = DataflowFixture()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "dataflow", "Record")
         let ty = f.c.GetStructTy(def, [])
         f.b.SetNominalType(def, ty)
         f.b.Field(def, "field", f.c.GetInt64Ty(), loc: f.Location(2))
@@ -862,7 +862,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func unusedWarningUsesExpressionAnnotationAndSuppression(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let (fn, _, entry) = f.Func("unused", args: [ty])
         f.Binary(entry, ty, ExprKind.SUB, fn.Param(0), f.Lit(entry, ty, 1), line: 3)
@@ -876,7 +876,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func unusedShiftConsultsStableConstantFacts(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let (fn, _, block) = f.Func("safeShift", args: [ty])
         let x = f.Lit(block, ty, 7)
@@ -891,7 +891,7 @@ class ArenaPhase5CTest {
 
     @TestCase func cr01RoundTripAfterRangeFoldAndRedundantGetOrThrowElimination(): Unit {
         for (fold in [true, false]) {
-            let f = Phase5Fixture()
+            let f = DataflowFixture()
             let ty = f.c.GetInt64Ty()
             let (fn, group, entry) = f.Func("edit", args: [ty, f.c.GetBoolTy()])
             let a = group.Block()
@@ -916,7 +916,7 @@ class ArenaPhase5CTest {
             f.Exit(ok)
             // Encode B,A explicitly. Decoding visits blocks in A,B order and
             // retains B,A in the CR01 metadata until an edit invalidates it.
-            let wire = ArenaPhase5BWirePackage(f.Finish())
+            let wire = ArenaExportWirePackage(f.Finish())
             let key = (UInt64(wire.functions[0].FunctionId()) << 32) | 3u64
             wire.metadata.predecessorOrder[key] = [2u32, 1u32]
             let pkg = f.Decode(ChirArenaSerializer.Serialize(wire))
@@ -935,16 +935,16 @@ class ArenaPhase5CTest {
 
     @TestCase func cr01DefaultRunRespectsSkipDceWarningAndConstructorDebugLocation(): Unit {
         for (skip in [true, false]) {
-            let f = Phase5Fixture()
+            let f = DataflowFixture()
             AddBranch(f, skip)
-            let pkg = f.Decode(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(f.Finish())))
+            let pkg = f.Decode(ChirArenaSerializer.Serialize(ArenaExportWirePackage(f.Finish())))
             let diag = f.Diag()
             ArenaRulesChecking(diag).RunOnPackage(pkg, 2)
             let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
             @Expect(reports.size, if (skip) { 0 } else { 1 })
         }
-        let f = Phase5Fixture()
-        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "phase5", "Record")
+        let f = DataflowFixture()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "dataflow", "Record")
         let ty = f.c.GetStructTy(def, [])
         f.b.SetNominalType(def, ty)
         f.b.Field(def, "field", f.c.GetInt64Ty(), loc: f.Location(2))
@@ -954,7 +954,7 @@ class ArenaPhase5CTest {
         ctor.SetLocation(f.Location(4))
         ctor.Annotate(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, f.c.EncodeFunctionLocation(f.Location(8)))
         f.Exit(entry)
-        let native = f.Decode(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(f.Finish())))
+        let native = f.Decode(ChirArenaSerializer.Serialize(ArenaExportWirePackage(f.Finish())))
         let diag = f.Diag()
         ArenaRulesChecking(diag).RunOnPackage(native, 2)
         let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
@@ -977,7 +977,7 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func localRunnerUsesPublishedBodiesAndAllThreePasses(): Unit {
-        let f = Phase5Fixture()
+        let f = DataflowFixture()
         let ty = f.c.GetInt64Ty()
         let optDef = f.b.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "Option", source: "Option")
         let helper = f.b.Declare(f.c.GetFuncTy([ty], ty), "getOrThrow",
@@ -1012,12 +1012,12 @@ class ArenaPhase5CTest {
     }
 
     @TestCase func replaySkipsZeroRangeLocationWithNonZeroFileIdAndEmitsValidRange(): Unit {
-        let fZero = Phase5Fixture()
+        let fZero = DataflowFixture()
         @Assert(fZero.file != 0u32)
         let (fnZero, _, entryZero) = fZero.Func("unusedZeroRange")
         fnZero.EnableAttr(Attribute.PRIVATE)
         fnZero.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        fnZero.SetLocation(DebugLocation("phase5.cj", fZero.file, Position(0, 0), Position(0, 0)))
+        fnZero.SetLocation(DebugLocation("dataflow.cj", fZero.file, Position(0, 0), Position(0, 0)))
         fZero.Exit(entryZero)
         let zeroArena = fZero.Finish()
         let zeroId = fnZero.id
@@ -1027,7 +1027,7 @@ class ArenaPhase5CTest {
         @Assert(ArenaRulesChecking(zeroDiag).RunOnPackage(zeroArena, 1, headers: Some(zeroHeaders), reportUnused: true))
         @Expect(zeroDiag.GetCategoryDiagnostic(DiagCategory.CHIR).size, 0)
 
-        let fValid = Phase5Fixture()
+        let fValid = DataflowFixture()
         let (fnValid, _, entryValid) = fValid.Func("unusedValidRange")
         fnValid.EnableAttr(Attribute.PRIVATE)
         fnValid.SetLinkTypeInfo(BasicLinkage.INTERNAL)

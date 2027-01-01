@@ -3,7 +3,7 @@ package cjcj::frontend
 import cjcj::ast.Package as ASTPackage
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt
-import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ARENA_PARAMETER, ArenaExtensions, ArenaPhase5BWirePackage,
+import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ARENA_PARAMETER, ArenaExtensions, ArenaExportWirePackage,
     ArenaValueTag, ArenaWireFixture, AttributeIndex, ChirArenaPackage, ChirArenaVerifier, ChirArenaWirePackage,
     ChirFuncArena, ChirTypeArena, ChirTypeId, CustomDefKind, CustomDefKindIndex, DebugLocation, DefSlot, ExprKind,
     FuncId, FuncSlot, GlobalId, GlobalSlot, ToCHIRPhase, ToCHIRPhaseIndex, ValId}
@@ -531,7 +531,7 @@ class ExecutePluginTest {
             pkg.definitions.add(types.ReserveDefinition(row))
         }
         try (plugin = ExecutePlugin()) {
-            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(pkg)))
+            @Assert(plugin.SerializePackage(ArenaExportWirePackage(pkg)))
             @Assert(plugin.Execute({ data, size => PluginResult(data: data, size: size, success: true) }))
             for (_ in 0..2) {
                 let decoded = plugin.DeserializePluginResult().getOrThrow()
@@ -598,7 +598,7 @@ class ExecutePluginTest {
     func pluginAddedDeclarationsKeepLinkageAndFeatures(): Unit {
         let pkg = MakePackageWithInit()
         try (plugin = ExecutePlugin()) {
-            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(pkg)))
+            @Assert(plugin.SerializePackage(ArenaExportWirePackage(pkg)))
             @Assert(plugin.Execute({ data, size => PluginResult(data: data, size: size, success: true) }))
             let updated = plugin.DeserializePluginResult().getOrThrow()
             let types = updated.typeArena
@@ -610,7 +610,7 @@ class ExecutePluginTest {
                 ArenaWireFixture.SetFeatures(updated, id, ["function_feature"])
                 ArenaWireFixture.SetFeatures(updated, state, ["global_feature"], global: true)
             }
-            try (response = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(updated))) {
+            try (response = ChirArenaSerializer.Serialize(ArenaExportWirePackage(updated))) {
                 @Assert(plugin.Execute({ _, _ =>
                     PluginResult(data: response.GetBufferPointer(), size: response.size, success: true)
                 }))
@@ -634,7 +634,7 @@ class ExecutePluginTest {
         Global(pkg, "state", initializer: pkg.initFunc, attrs: Attr(ChirAttribute.IMPORTED))
         let plugin = ExecutePlugin()
         let updated = try {
-            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(pkg)))
+            @Assert(plugin.SerializePackage(ArenaExportWirePackage(pkg)))
             @Assert(plugin.Execute({ data, size => PluginResult(data: data, size: size, success: true) }))
             plugin.DeserializePluginResult().getOrThrow()
         } finally { plugin.close() }
@@ -649,7 +649,7 @@ class ExecutePluginTest {
         let pkg = MakePackageWithInit()
         AddDeclarations(pkg)
         try (plugin = ExecutePlugin()) {
-            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(pkg)))
+            @Assert(plugin.SerializePackage(ArenaExportWirePackage(pkg)))
             @Assert(plugin.Execute({ data, size =>
                 let parsed = ChirArenaDeserializer.DeserializePackage(data, size)
                 CheckDeclarationParams(parsed)

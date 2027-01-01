@@ -15,8 +15,8 @@ import std.unittest.testmacro.*
 // Each case is a program from an upstream fix; every test runs in its own process because the frontend keeps global
 // state between compilations.
 @Test
-class UpstreamBackport0101Test {
-    private static let CHILD_KEY = "CJCJ_TEST_UPSTREAM_BACKPORT_0101_CHILD"
+class ConstructorAndTypeCheckingTest {
+    private static let CHILD_KEY = "CJCJ_TEST_CONSTRUCTOR_AND_TYPES_CHILD"
 
     private func Isolated(name: String, body: () -> Unit): Unit {
         if (getVariable(CHILD_KEY) == Some(name)) {
@@ -26,7 +26,7 @@ class UpstreamBackport0101Test {
         let env = HashMap<String, String>(getVariables())
         env[CHILD_KEY] = name
         let (rc, out, err) = executeWithOutput(getCommand(),
-            ["--filter=UpstreamBackport0101Test." + name, "--no-color", "--no-progress", "--show-all-output"],
+            ["--filter=ConstructorAndTypeCheckingTest." + name, "--no-color", "--no-progress", "--show-all-output"],
             environment: env)
         if (rc != 0) { println(String.fromUtf8(out) + String.fromUtf8(err)) }
         @Assert(rc, 0)

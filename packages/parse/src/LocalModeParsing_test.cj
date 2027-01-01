@@ -6,7 +6,7 @@ import std.unittest.testmacro.*
 
 @When[env != "ohos"]
 @Test
-class BackportLocalParse1129Test {
+class LocalModeParsingTest {
     @TestCase
     func acceptsCommentAndLineBreakBeforeAnAdjacentModePair(): Unit {
         let options = GlobalOptions()

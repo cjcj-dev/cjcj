@@ -9,7 +9,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class BackportCore1129Test {
+class DeclarationScopesAndInferenceTest {
     @TestCase
     func patternAnnotationGetsDeclarationScope(): Unit {
         let pkg = CreatePackage("collector_pattern")

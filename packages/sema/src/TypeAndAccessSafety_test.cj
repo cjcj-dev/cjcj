@@ -8,7 +8,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class Wave2SoundnessTest {
+class TypeAndAccessSafetyTest {
     private func CheckTypePatternReachable(tm: TypeManager, selectorTy: Ty, patternTy: Ty): Bool {
         let diag = DiagnosticEngine()
         diag.DisableDiagnose()

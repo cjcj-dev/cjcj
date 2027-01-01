@@ -370,7 +370,7 @@ public class Wasm_CJNATIVE <: Gnu {
                 let record = MergeWasmJsRecords(WasmJsExportRecord.Parse(source), deps.records.toArray())
                 source = record.Serialize()
                 if (driverOptions.wasmStackSwitching || record.features.contains("stack-switching")) {
-                    // Keep W2's entry and suspension trampolines internal to the Wasm link.
+                    // Keep the runtime entry and suspension trampolines internal to the Wasm link.
                     tool.AppendArg("--undefined=cjw_jspi_entry")
                     tool.AppendArg("--undefined=cjw_jspi_fiber_call")
                     tool.AppendArg("--undefined=cjw_jspi_call")

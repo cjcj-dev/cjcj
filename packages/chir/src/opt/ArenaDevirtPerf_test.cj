@@ -16,7 +16,7 @@ private class ArenaIteratorDispatchFixture {
     let iteratorId: DefId
     let slot: FuncId
 
-    init(pkgName!: String = "phase5d") {
+    init(pkgName!: String = "arenaopt") {
         f = OptPackageFixture(pkgName: pkgName)
         let types = f.types
         var binder = TypeSlot()
@@ -277,7 +277,7 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
-    func wave5dDispatchCommitsMissingSpecializedResultType(): Unit {
+    func dispatchCommitsMissingSpecializedResultType(): Unit {
         let d = ArenaIteratorDispatchFixture()
         let f = d.f
         let iface = d.Interface(f.int)
@@ -927,7 +927,7 @@ class ArenaDevirtPerfTest {
 
     private func CheckSealedFamily(closedWorld: Bool, openLeaf: Bool, grandchild: Bool,
         guarded!: Bool = false, direct!: Bool = false, middle!: Option<UInt64> = None, rootAttrs!: UInt64 = 0,
-        leafAttrs!: UInt64 = 0, familyPkg!: String = "phase5d"): Unit {
+        leafAttrs!: UInt64 = 0, familyPkg!: String = "arenaopt"): Unit {
         let f = OptPackageFixture()
         f.pkg.nativeTypeGuards = true
         let root = f.Nominal("Shape", pkgName: familyPkg,

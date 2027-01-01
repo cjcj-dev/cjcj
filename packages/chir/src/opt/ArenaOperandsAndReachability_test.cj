@@ -6,10 +6,10 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class PerfWave1CHIRTest {
+class ArenaOperandsAndReachabilityTest {
     @TestCase
     func firstSuccessorIdxAndRawArrayLiteralInitElements(): Unit {
-        let builder = OptIR("perf_wave1_operands")
+        let builder = OptIR("arena_operands")
         let ctx = builder.types
         let fn = builder.Declare(ctx.GetFuncTy([], ctx.GetUnitTy()), "array_lit")
         let group = fn.Group()

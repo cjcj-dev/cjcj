@@ -15,7 +15,7 @@ private func runGIWithJobs(code: String, jobs: UInt64): (ArrayList<String>, Int6
     @Assert(result.ok)
     let pkg = RequireFirstPackage(result)
     for (file in pkg.files) {
-        file.fileName = "wave_determinism.cj"
+        file.fileName = "instantiation_determinism.cj"
         file.fileHash = 0x57415645u64
     }
     let ci = result.instance.faithfulSemaInstance.getOrThrow()
@@ -35,7 +35,7 @@ private func runGIWithJobs(code: String, jobs: UInt64): (ArrayList<String>, Int6
         names.add(item.mangledName)
         if (!decl.TestAttr(Attribute.IMPORTED)) {
             @Expect(decl.fullPackageName, pkg.fullPackageName)
-            @Expect(decl.curFile.getOrThrow().curPackage.getOrThrow().fullPackageName, "wave.determinism")
+            @Expect(decl.curFile.getOrThrow().curPackage.getOrThrow().fullPackageName, "instantiation.determinism")
         }
         if (item.instTy.HasGeneric()) { openTypes[0]++ }
         if (!checkedBodies.add(decl.objectId)) { continue }
@@ -48,11 +48,11 @@ private func runGIWithJobs(code: String, jobs: UInt64): (ArrayList<String>, Int6
 }
 
 @Test
-class WaveFrontierDeterminismTest {
+class InstantiationFrontierDeterminismTest {
     @TestCase
     func serialAndParallelGIProduceIdenticalInstantiationsAndMangledNames(): Unit {
         let code = """
-            package wave.determinism
+            package instantiation.determinism
             import std.collection.{ArrayList, HashMap}
 
             interface Marker {
@@ -176,7 +176,7 @@ class WaveFrontierDeterminismTest {
             @Assert(result.ok)
             let pkg = RequireFirstPackage(result)
             for (file in pkg.files) {
-                file.fileName = "wave_dfs_order.cj"
+                file.fileName = "instantiation_dfs_order.cj"
                 file.fileHash = 0x57415646u64
             }
             let ci = result.instance.faithfulSemaInstance.getOrThrow()

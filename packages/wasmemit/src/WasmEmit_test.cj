@@ -189,17 +189,17 @@ private func BuildBoxUnboxRefProbe(): Array<UInt8> {
     body.AppendExpr(entry, ExprKind.BOX, [sVal], result: boxedS)
 
     // Mutate original struct's field 0 to 999 to verify BOX cloned the aggregate independently.
-    let c999 = body.CreateValue(ARENA_LITERAL, i64Ty, meta: types.InternIntConstant(i64Ty, 999))
+    let literal999 = body.CreateValue(ARENA_LITERAL, i64Ty, meta: types.InternIntConstant(i64Ty, 999))
     let v999 = body.CreateValue(ARENA_LOCAL, i64Ty)
-    body.AppendExpr(entry, ExprKind.CONSTANT, [c999], result: v999)
+    body.AppendExpr(entry, ExprKind.CONSTANT, [literal999], result: v999)
     body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [v999, sAddr], result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [0u64])
 
     // UNBOX_TO_REF on boxed struct, mutate field 1 = 100, then UNBOX_TO_VALUE and sum fields 0 + 1 + 2.
     let unboxRef = body.CreateValue(ARENA_LOCAL, structRefTy)
     body.AppendExpr(entry, ExprKind.UNBOX_TO_REF, [boxedS], result: unboxRef)
-    let c100 = body.CreateValue(ARENA_LITERAL, i64Ty, meta: types.InternIntConstant(i64Ty, 100))
+    let literal100 = body.CreateValue(ARENA_LITERAL, i64Ty, meta: types.InternIntConstant(i64Ty, 100))
     let v100 = body.CreateValue(ARENA_LOCAL, i64Ty)
-    body.AppendExpr(entry, ExprKind.CONSTANT, [c100], result: v100)
+    body.AppendExpr(entry, ExprKind.CONSTANT, [literal100], result: v100)
     body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [v100, unboxRef], result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [1u64])
 
     let unboxedVal = body.CreateValue(ARENA_LOCAL, structTy)

@@ -7,7 +7,7 @@ import std.unittest.testmacro.*
 
 @When[env != "ohos"]
 @Test
-class BackportModalMacro1129Test {
+class ModalMacroExpansionTest {
     @TestCase
     func generatedModalPairRetainsAdjacency(): Unit {
         let tokens = ArrayList<Token>([Token(TokenKind.AT, "@"), Token(TokenKind.NL, "\n"),

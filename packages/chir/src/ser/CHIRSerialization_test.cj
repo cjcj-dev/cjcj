@@ -75,7 +75,7 @@ public class ExpressionFamilySerializationTest {
         f.Finish()
 
         for (phase in [ToCHIRPhase.RAW, ToCHIRPhase.OPT, ToCHIRPhase.PLUGIN]) {
-            let wire = ArenaPhase5BWirePackage(pkg, phase: Some(ToCHIRPhaseIndex(phase)))
+            let wire = ArenaExportWirePackage(pkg, phase: Some(ToCHIRPhaseIndex(phase)))
             try (bytes = ChirArenaSerializer.Serialize(wire)) {
                 let restored = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
                 @Expect(restored.moduleInlineAsms.toArray(), moduleAsm)
@@ -123,7 +123,7 @@ public class ExpressionFamilySerializationTest {
         let numericCast = f.b.DefExpr(f.b.CreateNumericCast(types.GetInt64Ty(), source, f.entry))
         f.b.CreateExit(None, f.entry)
         f.Finish()
-        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(pkg))
+        let nativeBytes = ChirArenaSerializer.Serialize(ArenaExportWirePackage(pkg))
         let bytes = Array<UInt8>(nativeBytes.size, { i => unsafe { nativeBytes.GetBufferPointer().read(i) } })
         nativeBytes.close()
         let serialized = GetCHIRPackage(bytes)
@@ -203,7 +203,7 @@ public class TryKindRenameTest {
         f.b.CreateExit(None, normal)
         f.b.CreateExit(None, error)
         f.Finish()
-        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(pkg))
+        let nativeBytes = ChirArenaSerializer.Serialize(ArenaExportWirePackage(pkg))
         let bytes = Array<UInt8>(nativeBytes.size, { i => unsafe { nativeBytes.GetBufferPointer().read(i) } })
         nativeBytes.close()
         let serialized = GetCHIRPackage(bytes)

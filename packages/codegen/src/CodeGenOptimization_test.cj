@@ -8,7 +8,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-public class PerfWave1CodeGenTest {
+public class CodeGenOptimizationTest {
     private func FixtureState(builder: ArenaCGDeclarations, fn: ArenaFunction): ArenaEmitState {
         let pkg = builder.pkg
         let arena = FrozenPackage(pkg)
@@ -1094,11 +1094,11 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func checkedArrayIndexUsesOneComparisonAndSkipsProvenConstant(): Unit {
-        let c = CGFixture("perf_wave1_cg")
+        let c = CGFixture("optimized_cg")
         let module = NewModule(c)
         try (ir = IRBuilder2(module)) {
             let name = "_CNat25IndexOutOfBoundsException6<init>Hv"
-            let def = c.CreateClassDef("perf_wave1_cg", "IndexOutOfBoundsException")
+            let def = c.CreateClassDef("optimized_cg", "IndexOutOfBoundsException")
             let ty = c.GetClassTy(def, ArrayList<ArenaTypeRef>())
             def.SetType(ty)
             let ref = c.GetRefTy(ty)
@@ -1154,10 +1154,10 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func arrayFillUsesAnSSAIndexAndPreservesReferenceBarrier(): Unit {
-        let c = CGFixture("perf_wave1_cg")
+        let c = CGFixture("optimized_cg")
         let module = NewModule(c)
         try (ir = IRBuilder2(module)) {
-            let def = c.CreateClassDef("perf_wave1_cg", "FillNode")
+            let def = c.CreateClassDef("optimized_cg", "FillNode")
             let ty = c.GetClassTy(def, ArrayList<ArenaTypeRef>())
             def.SetType(ty)
             let obj = c.GetRefTy(ty)

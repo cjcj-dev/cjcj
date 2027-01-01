@@ -331,7 +331,7 @@ class InProcessGateTest {
                 }
             }
 
-            // W7: Wasm in-process gating follows real LLVM target availability rather than a hardcoded ban.
+            // Wasm in-process gating follows real LLVM target availability rather than a hardcoded ban.
             let wasmOpts = singleSourceOptions()
             wasmOpts.target.arch = ArchType.WASM32
             wasmOpts.target.os = OSType.WASI

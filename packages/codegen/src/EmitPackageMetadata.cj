@@ -5,7 +5,7 @@ import std.sort.*
 import cjcj::utils.CJC_ASSERT
 
 // LLVM's native metadata printer is disabled on Wasm. Its global attributes still
-// identify the data records; W4's CFileTable and wasm-ld use these segment names.
+// identify the data records; the Wasm runtime's CFileTable and wasm-ld use these segment names.
 private let WASM_METADATA_ATTRIBUTES: Array<(String, String)> = [
     (GC_KLASS_ATTR, "typeinfo"), (TYPE_TEMPLATE_ATTR, "typetemplate"),
     (GC_MTABLE_ATTR, "mtable"), (GC_TI_EXT_ATTR, "type_ext"), ("CFileGCTib", "gctib"),

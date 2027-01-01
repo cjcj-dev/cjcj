@@ -58,7 +58,7 @@ public class DynamicDispatchTest {
     private func RoundTrip(kind: ExprKind, file: Bool): Unit {
         let (arena, invoke) = MakePackage(kind)
         CheckSignature(arena.GetBody(arena.literalInit).getOrThrow(), invoke, "method", 0)
-        let wire = ArenaPhase5BWirePackage(arena)
+        let wire = ArenaExportWirePackage(arena)
         let decoded = if (file) {
             let filename = "dispatch-${ExprKindName(kind)}.chir"
             try {

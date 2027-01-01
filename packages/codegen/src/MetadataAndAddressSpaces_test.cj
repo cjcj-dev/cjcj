@@ -9,7 +9,7 @@ import cjcj::option.{ArchType, GlobalOptions, OSType}
 import cjcj::utils.OverflowStrategy
 
 @Test
-public class Wave3MetadataAndAS1Test {
+public class MetadataAndAddressSpacesTest {
     private func NewModule(fixture: ArenaCGDeclarations): CGModule {
         let options = GlobalOptions()
         options.target.arch = ArchType.X86_64
@@ -23,7 +23,7 @@ public class Wave3MetadataAndAS1Test {
 
     @TestCase
     public func typeBearingAggTypeRelatedTypeParamLayoutsAndNoTypeKeeper(): Unit {
-        let f = CGFixture("wave3_meta")
+        let f = CGFixture("metadata")
         let pkg = f.pkg
         let initFn = f.CreateFunction(f.GetFuncTy(ArrayList<ArenaTypeRef>(), f.GetVoidTy()), "pkg_init",
             packageName: pkg.name)
@@ -92,7 +92,7 @@ public class Wave3MetadataAndAS1Test {
 
     @TestCase
     public func floatToIntOverflowEmitsFPConvertCheckMetadata(): Unit {
-        let f = CGFixture("wave3_fp_check")
+        let f = CGFixture("fp_check")
         let pkg = f.pkg
         let f64Ty = f.GetFloat64Ty()
         let i64Ty = f.GetInt64Ty()
@@ -142,7 +142,7 @@ public class Wave3MetadataAndAS1Test {
 
     @TestCase
     public func nativeAS1LoadStoreForOrdinaryHeapAndIntrinsicRetentionForSpecialForms(): Unit {
-        let f = CGFixture("wave3_native_as1")
+        let f = CGFixture("native_as1")
         let module = NewModule(f)
         let pkgCtx = module.GetCGContext().GetCGPkgContext()
         try (ir = IRBuilder2(module)) {

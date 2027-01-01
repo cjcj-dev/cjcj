@@ -6,7 +6,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class ArenaWave22SoundnessTest {
+class ArenaEffectSafetyTest {
     private func RunRangeReachability(kind: ExprKind, strategy: OverflowStrategy, lhs: UInt64,
         rhs: UInt64): (Bool, Bool) {
         let f = OptPackageFixture()

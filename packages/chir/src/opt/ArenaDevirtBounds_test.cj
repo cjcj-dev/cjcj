@@ -51,7 +51,7 @@ class ArenaDevirtBoundsTest {
 
     // `receiver` is an open class that importers may subclass, so only the
     // resolved method itself can prove the target.
-    private func CheckMethod(methodAttrs: UInt64, direct: Bool, classAttrs!: UInt64 = 0, pkgName!: String = "phase5d",
+    private func CheckMethod(methodAttrs: UInt64, direct: Bool, classAttrs!: UInt64 = 0, pkgName!: String = "arenaopt",
         defaultOwner!: Bool = false, closedWorld!: Bool = false, overridden!: Bool = false): Unit {
         let f = OptPackageFixture()
         let (iface, slot) = Interface(f)

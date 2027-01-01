@@ -10,7 +10,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class BackportCodeGen1129Test {
+class TypeInfoAndAllocationTest {
     private func NewModule(builder: ArenaCGDeclarations, incremental!: Bool = false): CGModule {
         let options = GlobalOptions()
         options.enIncrementalCompilation = incremental

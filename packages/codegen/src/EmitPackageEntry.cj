@@ -226,7 +226,7 @@ func EmitMain(cgMod: CGModule): Unit {
                 let i32FnType = unsafe { LLVMFunctionType(i32Type, CPointer<LLVMTypeRef>(), 0u32, 0) }
                 if (cgMod.GetCGContext().GetCompileOptions().target.os == OSType.JS) {
                     // The adapter calls _start() once. libc reads the host arguments and enters
-                    // this main through W4's __main_argc_argv, just as it does for a WASI command.
+                    // this main through the Wasm runtime's __main_argc_argv, just as it does for a WASI command.
                     let start = GetOrInsertLLVMFunction(moduleHandle, "_start", i32FnType)
                     let startBlock = unsafe { LLVMAppendBasicBlockInContext(llvmContext, start, blockName.value) }
                     unsafe { LLVMPositionBuilderAtEnd(builder, startBlock) }

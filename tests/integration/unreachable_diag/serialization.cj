@@ -1,67 +1,61 @@
-// Upstream 37f1ba18 CHIRSerialzierTest.cpp:179 and CHIRDeSerialzierTest.cpp:175.
-// Exercise the linked product serializer/deserializer, including MATCH_CASE metadata.
+// Exercise the linked serializer/deserializer, including MATCH_CASE metadata.
 package unreachable_serialization
 
 import cjcj::chir.*
-import std.collection.*
-import std.core.Box as CoreBox
+import cjcj::chir.ser.*
+
+// MatchCaseId's annotation union tag in the CR01 wire format.
+const MATCH_CASE_TAG: UInt8 = 14u8
 
 main(): Int64 {
-    let context = CHIRContext()
-    let builder = CHIRBuilder(context)
-    let pkg = builder.CreatePackage("unreachable_serialization")
-    let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
-        "host", srcCodeIdentifier: "host", packageName: "unreachable_serialization")
-    pkg.SetPackageLiteralInitFunc(host)
-    let body = builder.CreateBlockGroup(host)
-    host.InitBody(body)
-    let entry = builder.CreateBlock(body)
-    body.SetEntryBlock(entry)
-    let tableBlock = builder.CreateBlock(body)
-    let end = builder.CreateBlock(body)
-    body.AddBlock(tableBlock)
-    body.AddBlock(end)
-    let condition = builder.CreateConstant(context.GetBoolTy(), BoolLiteral(true), entry)
-    entry.AppendExpression(condition)
-    let branch = builder.CreateBranch(condition.GetResult().getOrThrow(), tableBlock, end, entry)
-    branch.SetSourceExpr(SourceExpr.MATCH_CASE)
-    entry.AppendExpression(branch)
-    let selector = builder.CreateConstant(context.GetUInt64Ty(), IntLiteral(1), tableBlock)
-    tableBlock.AppendExpression(selector)
-    let table = builder.CreateMultiBranch(selector.GetResult().getOrThrow(), end,
-        ArrayList<UInt64>([1u64]), ArrayList<Block>([end]), tableBlock)
-    table.SetSourceExpr(SourceExpr.MATCH_CASE)
-    tableBlock.Set<MatchCaseId, Option<Int64>>(Some(7))
-    tableBlock.AppendExpression(table)
-    end.AppendExpression(builder.CreateExit(None, end))
-    let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))
-    ChirArenaSerializer.Serialize(wire, "unreachable-serialization.chir")
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "unreachable_serialization")
+    var host = FuncSlot()
+    host.name = types.InternString("@host")
+    host.sourceName = types.InternString("host")
+    host.packageName = types.InternString(pkg.name)
+    host.signature = types.GetFuncTy([], types.GetUnitTy())
+    host.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
+    host.kind = UInt8(FuncKindIndex(FuncKind.DEFAULT))
+    host.defined = true
+    let fn = types.AddFunction(host)
+    types.SetPackageInitFuncIds(fn, fn)
+    let body = ChirFuncArena(types, functionId: fn)
+    let builder = ArenaBodyBuilder(body, types, ArenaLocalInternPool(types))
+    let group = builder.CreateBlockGroup()
+    body.SetRootGroup(group)
+    let entry = builder.CreateBlock(group)
+    body.SetGroupEntry(group, entry)
+    let table = builder.CreateBlock(group)
+    let end = builder.CreateBlock(group)
+    let condition = builder.CreateBoolConstant(types.GetBoolTy(), true, entry)
+    builder.CreateBranch(condition, table, end, entry, source: SourceExpr.MATCH_CASE)
+    let selector = builder.CreateUIntConstant(types.GetUInt64Ty(), 1, table)
+    builder.CreateMultiBranch(selector, end, [1], [end], table, source: SourceExpr.MATCH_CASE)
+    body.SetValueAnnotations(body.ReadBlock(table).value, [ArenaAnnotationSlot(MATCH_CASE_TAG, 7)])
+    builder.CreateExit(None, end)
+    if (body.hasProvisionalIds) { body.PatchProvisionalIds(builder.pool.CommitTo(types)) }
+    pkg.AddFunctionBody(fn, body)
 
-    let restoredContext = CHIRContext()
-    let restoredBuilder = CHIRBuilder(restoredContext)
-    let phase = CoreBox<ToCHIRPhase>(ToCHIRPhase.RAW)
-    let loaded = CHIRDeserializer.Deserialize("unreachable-serialization.chir", restoredBuilder, phase)
+    let file = "unreachable-serialization.chir"
+    ChirArenaSerializer.Serialize(ArenaExportWirePackage(pkg), file)
+    let restored = ChirArenaDeserializer.Deserialize(file)
+    let loaded = restored.functions.size == 1
     println("SERIALIZATION_LOADED=${loaded}")
-    var branchOK = false
-    var tableOK = false
-    var caseOK = false
-    if (let Some(restored) <- restoredContext.GetCurPackage()) {
-        for (fn in restored.GetGlobalFuncsWithBody()) {
-            for (block in fn.GetBody().getOrThrow().GetBlocks()) {
-                if (block.Get<MatchCaseId, Option<Int64>>() == Some(7)) { caseOK = true }
-                for (expr in block.GetExpressions()) {
-                    if (let Some(value) <- (expr as Branch)) {
-                        branchOK = value.GetSourceExpr() == SourceExpr.MATCH_CASE
-                    }
-                    if (let Some(value) <- (expr as MultiBranch)) {
-                        tableOK = value.GetSourceExpr() == SourceExpr.MATCH_CASE
-                    }
-                }
-            }
-        }
+    if (!loaded) { return 1 }
+    let result = restored.functions[0]
+    let matches = { block: BlockId, kind: ExprKind =>
+        let expr = result.ReadBlock(block).lastExpr
+        Int64(result.ReadExpr(expr).kind) == ExprKindIndex(kind) &&
+            result.WordAt(result.Payload(expr), 0) == UInt64(SourceExprIndex(SourceExpr.MATCH_CASE))
     }
+    let branchOK = matches(entry, ExprKind.BRANCH)
+    let tableOK = matches(table, ExprKind.MULTIBRANCH)
+    let annotations = result.ValueAnnotations(result.ReadBlock(table).value)
+    let caseOK = annotations.len == 1 && result.ReadAnnotation(annotations, 0).kind == MATCH_CASE_TAG &&
+        result.ReadAnnotation(annotations, 0).bits == 7
     println("SERIALIZATION_BRANCH=${branchOK}")
     println("SERIALIZATION_MULTIBRANCH=${tableOK}")
     println("SERIALIZATION_CASE_ID=${caseOK}")
-    return if (loaded && branchOK && tableOK && caseOK) { 0 } else { 1 }
+    return if (branchOK && tableOK && caseOK) { 0 } else { 1 }
 }
