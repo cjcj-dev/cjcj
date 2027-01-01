@@ -55,13 +55,8 @@ private func IsLiteralLevelCondition(condExpr: Expr): Bool {
 
 private func ChkIfImportDeviceInfo(diag: BasicDiagnosticEngine, importManager: SemaImportManager,
     iae: IfAvailableExpr): Bool {
-    if (iae.GetFullPackageName() == "ohos.device_info") {
+    if (HasExpressionImport(importManager, iae, "ohos.device_info", ["DeviceInfo", "apiAvailable"])) {
         return true
-    }
-    for (importedPkg in importManager.GetAllImportedPackages(false)) {
-        if (importedPkg.srcPackage.fullPackageName == "ohos.device_info") {
-            return true
-        }
     }
     let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_use_expr_without_import, iae,
         arguments: ["ohos.device_info", "IfAvailable"])
@@ -72,13 +67,8 @@ private func ChkIfImportDeviceInfo(diag: BasicDiagnosticEngine, importManager: S
 
 private func ChkIfImportBase(diag: BasicDiagnosticEngine, importManager: SemaImportManager,
     iae: IfAvailableExpr): Bool {
-    if (iae.GetFullPackageName() == "ohos.base") {
+    if (HasExpressionImport(importManager, iae, "ohos.base", ["canIUse"])) {
         return true
-    }
-    for (importedPkg in importManager.GetAllImportedPackages(false)) {
-        if (importedPkg.srcPackage.fullPackageName == "ohos.base") {
-            return true
-        }
     }
     let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_use_expr_without_import, iae,
         arguments: ["ohos.base", "IfAvailable"])

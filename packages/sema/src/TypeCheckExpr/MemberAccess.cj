@@ -647,7 +647,8 @@ extend TypeChecker {
     private func GetBaseDeclInMemberAccess(ctx: ASTContext, ma: MemberAccess): Option<Decl> {
         let baseExpr = ma.baseExpr ?? return None
         let _ = SynthesizeWithNegCache(ctx, SynPos.EXPR_ARG, baseExpr)
-        return GetRealTarget(baseExpr, baseExpr.GetTarget())
+        let inner = UnwrapParenExpr(baseExpr)
+        return GetRealTarget(inner, inner.GetTarget())
     }
 
     private func IsAllFuncDecl(results: ArrayList<Option<FuncDecl>>): Bool {
@@ -677,6 +678,12 @@ extend TypeChecker {
         }
         let baseExpr = ma.baseExpr.getOrThrow()
         SetReceiverIsNotAlone(baseExpr)
+        if (baseExpr is ParenExpr && let Some(ref) <- (UnwrapParenExpr(baseExpr) as RefExpr) &&
+            let Some(pkg) <- ref.GetTarget() && pkg.astKind == ASTKind.PACKAGE_DECL) {
+            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_ref_to_pkg_name, ref).Emit()
+            ma.SetTy(TypeManager.GetInvalidTy())
+            return
+        }
         let targetOfBase = GetBaseDeclInMemberAccess(ctx, ma)
         if (IsExternValue(baseExpr) && ma.field.Val() != "&&" && ma.field.Val() != "||") {
             let ty = baseExpr.GetTy().getOrThrow()

@@ -123,13 +123,11 @@ public func UnwrapParenExpr(expr: Expr): Expr {
     return current
 }
 
-// Parentheses around `this` or `super` do not turn a member receiver into a standalone value.
+// Only a direct `super` is a valid member access receiver.
 public func SetReceiverIsNotAlone(baseExpr: Expr): Unit {
-    if (let Some(receiver) <- GetThisOrSuper(baseExpr)) {
-        receiver.isAlone = false
-    } else {
-        SetIsNotAlone(baseExpr)
-    }
+    let inner = UnwrapParenExpr(baseExpr)
+    if (baseExpr is ParenExpr && let Some(ref) <- (inner as RefExpr) && ref.isSuper) { return }
+    SetIsNotAlone(inner)
 }
 
 public func SetIsNotAlone(baseExpr: Expr): Unit {

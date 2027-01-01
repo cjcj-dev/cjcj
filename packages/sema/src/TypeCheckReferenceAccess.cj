@@ -155,7 +155,7 @@ public func TypeCheckReferenceCheckStaticMemberAccessLegality(
 ): Bool {
     var valid = true
     if (let Some(baseExpr) <- ma.baseExpr) {
-        if (let Some(targetOfBase) <- baseExpr.GetTarget()) {
+        if (let Some(targetOfBase) <- UnwrapParenExpr(baseExpr).GetTarget()) {
             if (!TypeCheckReferenceIsNamespaceMemberAccessLegal(diag, ma, targetOfBase, target)) {
                 valid = false
             }
@@ -246,7 +246,7 @@ public func TypeCheckReferenceCheckAccessLegalityOfMemberAccess(
     }
 
     let baseExpr = ma.baseExpr.getOrThrow()
-    let targetOfBase = baseExpr.GetTarget()
+    let targetOfBase = UnwrapParenExpr(baseExpr).GetTarget()
     let isStaticAccessByName = if (let Some(baseTarget) <- targetOfBase) {
         baseTarget.IsTypeDecl() && GetThisOrSuper(baseExpr).isNone()
     } else {
