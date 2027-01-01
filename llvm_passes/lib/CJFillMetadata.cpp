@@ -113,8 +113,6 @@ static bool sanitizeEffects(Function &F) {
   for (auto K : {Attribute::Memory, Attribute::NoSync, Attribute::Speculatable,
                  Attribute::NoFree})
     Effects.addAttribute(K);
-  // declareCJRuntimeFunc still emits this legacy string for allocators.
-  Effects.addAttribute("argmemonly");
   if (!Barrier)
     Effects.addAttribute(Attribute::WillReturn);
   if (MayThrow) {

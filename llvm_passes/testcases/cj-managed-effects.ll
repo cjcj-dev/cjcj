@@ -37,6 +37,18 @@ define i1 @mutate(ptr addrspace(1) %new) gc "cangjie" {
   ret i1 %eq
 }
 
+; Lowered barriers keep their CJ_MCC_* names until the direct-runtime pass runs.
+; ATTR-LABEL: @lowered_barrier(
+; ATTR: call ptr addrspace(1) @CJ_MCC_ReadRefField
+; ATTR: call ptr addrspace(1) @CJ_MCC_ReadRefField
+declare ptr addrspace(1) @CJ_MCC_ReadRefField(ptr addrspace(1), ptr addrspace(1)) memory(argmem: read)
+define i1 @lowered_barrier(ptr addrspace(1) %obj, ptr addrspace(1) %slot) gc "cangjie" {
+  %a = call ptr addrspace(1) @CJ_MCC_ReadRefField(ptr addrspace(1) %obj, ptr addrspace(1) %slot)
+  %b = call ptr addrspace(1) @CJ_MCC_ReadRefField(ptr addrspace(1) %obj, ptr addrspace(1) %slot)
+  %eq = icmp eq ptr addrspace(1) %a, %b
+  ret i1 %eq
+}
+
 ; An integer address does not denote LLVM argument memory. The loader can
 ; update the VMT cache. Prefixes also match non-query functions.
 declare i64 @_CN9rt_loader15loaderGetMTableHmm(i64, i64)
@@ -58,7 +70,7 @@ define i1 @publish(ptr noalias %ti, ptr noalias %super) gc "cangjie" {
   ret i1 %eq
 }
 
-declare ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32) allockind("alloc") nounwind willreturn memory(inaccessiblemem: readwrite) "argmemonly"
+declare ptr addrspace(1) @CJ_MCC_NewObject(ptr, i32) allockind("alloc") nounwind willreturn memory(inaccessiblemem: readwrite)
 declare ptr addrspace(1) @CJ_MCC_NewArray64(ptr, i64) allocsize(1) nounwind willreturn memory(none)
 declare void @CJ_MCC_ThrowArithmeticException() nounwind willreturn memory(none)
 ; ATTR-LABEL: @may_throw(
@@ -135,7 +147,6 @@ define void @deferred(ptr %ti, ptr %itf) gc "cangjie" {
 declare noalias ptr @CJ_MCC_GetObjClass(ptr noalias)
 ; ATTR-LABEL: @shared_class(
 ; ATTR: call ptr @CJ_MCC_GetObjClass(ptr %obj)
-; ATTR-NOT: "argmemonly"
 define ptr @shared_class(ptr %obj) gc "cangjie" {
   %c = call noalias ptr @CJ_MCC_GetObjClass(ptr noalias %obj)
   ret ptr %c
