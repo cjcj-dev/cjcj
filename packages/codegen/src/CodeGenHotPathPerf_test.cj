@@ -162,9 +162,12 @@ public class CodeGenHotPathPerfTest {
         try (ir = IRBuilder2(module)) {
             let i32 = unsafe { LLVMInt32TypeInContext(module.GetLLVMContext().raw) }
             let overloads = ArrayList<LLVMTypeRef>([i32])
-            for (name in ["llvm.ctpop", "llvm.trap", "cjcj.unknown.intrinsic"]) {
+            // LLVM requires the llvm. prefix even for a lookup that should miss.
+            let unknown = "llvm.cjcj.unknown.intrinsic"
+            for (name in ["llvm.ctpop", "llvm.trap", "llvm.cj.get.thread.id", unknown]) {
                 try (rawName = unsafe { LibC.mallocCString(name) }.asResource()) {
                     let expected = unsafe { LLVMLookupIntrinsicID(rawName.value, UIntNative(name.size)) }
+                    @Expect(expected == 0u32, name == unknown)
                     @Expect(ir.LookupIntrinsicID(name), expected)
                     @Expect(ir.LookupIntrinsicID(name), expected)
                 }
