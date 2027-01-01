@@ -43,7 +43,7 @@ def prepare(tree, sdk, out, producer=None, stub_imports=None):
                   sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a',
                   llvm]
         inputs += sorted((sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so'))
-        sources = [tree / 'tests/objc_ast/stubs' / (n + '.cj') for n in ('internal', 'lang')]
+        sources = [tree / 'tests/fixtures/ObjC' / (n + '.cj') for n in ('internal', 'lang')]
         record['inputs'] = {str(p): digest(p) for p in inputs + sources}
         record['sdk_files'] = {str(p.relative_to(sdk)): digest(p)
                                for p in sorted(sdk.rglob('*')) if p.is_file()}

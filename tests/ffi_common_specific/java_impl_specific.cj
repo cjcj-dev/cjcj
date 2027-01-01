@@ -1,2 +1,0 @@
-@JavaImpl
-specific class JI {}

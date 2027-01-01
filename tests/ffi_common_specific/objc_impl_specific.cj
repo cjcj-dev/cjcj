@@ -1,2 +1,0 @@
-@ObjCImpl
-specific class OI {}

@@ -1,4 +1,0 @@
-@NoStackGrow
-class InvalidTarget {}
-
-main() {}

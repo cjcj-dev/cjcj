@@ -45,16 +45,4 @@ wasmtime run -W exceptions=y hello.wasm
 - 仅最终链接使用适配器和 wasm-tools。静态库与对象文件可独立编译。P2 暂不支持 `--wasm-threads`。链接、嵌入、编码和验证均成功后才替换输出文件。
 - P2 libc 的描述符管理可能引用 `wasi:sockets/tcp` 和 `udp`。普通命令无需开放网络。网络程序由宿主显式授予相应权限。
 
-## 本机验证
-
-使用已验证的 Wasmtime 39.0.1，开启标准异常支持。Wasmtime 25.0.1 的 CLI 不识别该异常开关。
-在可信测试环境运行以下命令，测试会给被测组件开放网络并启动临时回环服务。
-
-```sh
-node tests/wasip2/run.mjs "$CANGJIE_HOME"
-CJCJ_INPROCESS_BACKEND=0 node tests/wasip2/run.mjs "$CANGJIE_HOME"
-```
-
-测试覆盖仓颉调用 C 绑定、创建和释放 TCP 资源、wasi-libc TCP 收发、HTTP GET 与 204 响应、
-reactor 的 `ping()`、无自定义 WIT 的异常捕获，以及错误 world 对已有输出的保护。
-网络示例在 `tests/wasip2/network.c`，使用生成的 C ABI。它不依赖上层 `std.net` 或 `stdx.net.http`。
+运行时可使用 Wasmtime 39.0.1。Wasmtime 25.0.1 的 CLI 不识别标准异常开关 `-W exceptions=y`。

@@ -1,8 +1,9 @@
 # Unit test fixtures
 
-These files are copied unchanged from the matching paths in the upstream
-Cangjie compiler. CheckCjd, ConditionalCompilation and Driver tests consume them.
+CheckCjd, ConditionalCompilation and Driver use files copied unchanged from
+the matching paths in the upstream Cangjie compiler.
 Utils uses its directory as the IsDirTest positive input.
+ObjC provides declarations for the compiler's preamble test on Linux.
 
 Run tests from the checkout root, or set `PROJECT_SOURCE_DIR` to the absolute
 checkout root when invoking a test executable elsewhere. This is the cjpm

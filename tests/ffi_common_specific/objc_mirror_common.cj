@@ -1,2 +1,0 @@
-@ObjCMirror
-common class OM {}

@@ -1,2 +1,0 @@
-@JavaMirror
-common class JM {}

@@ -1,4 +1,0 @@
-@SystemStack
-class InvalidSystemStackTarget {}
-
-main() {}
