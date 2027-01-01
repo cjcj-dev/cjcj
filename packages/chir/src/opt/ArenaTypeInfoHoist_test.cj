@@ -57,6 +57,25 @@ class TypeInfoLoop {
 @Test
 class ArenaTypeInfoHoistTest {
     @TestCase
+    func hoistsOnlyStaticStringViews(): Unit {
+        let l = TypeInfoLoop()
+        let f = l.t.f
+        let ty = f.Nominal("String", pkgName: "std.core", kind: TypeKind.TYPE_STRUCT)
+        let localTy = ArenaOptWithModal(f.types, ty, 2)
+        let bits = UInt64(f.types.strings.Intern("abc"))
+        let view = l.fn.Value(ty)
+        let local = l.fn.Value(localTy)
+        for ((value, id) in [(view, ty), (local, localTy)]) {
+            let literal = ArenaOptLiteral(l.fn.body, id, LiteralKind.STRING, bits: bits)
+            l.fn.body.AppendExpr(l.inner, ExprKind.CONSTANT, [literal], result: value)
+        }
+        l.Close()
+        @Expect(l.Hoist(), 1)
+        @Expect(l.Where(view), l.fn.entry)
+        @Expect(l.Where(local), l.inner)
+    }
+
+    @TestCase
     func hoistsReceiverAndClassTypeInfo(): Unit {
         let l = TypeInfoLoop()
         let view = l.t.Cast(l.fn, l.inner, l.fn.params[0], l.t.sub)

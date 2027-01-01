@@ -3,8 +3,8 @@ package cjcj::chir.opt
 import cjcj::chir.*
 import std.collection.*
 
-// Moves TypeInfo reads and type tests of loop-invariant objects in front of the
-// loop. An object's header word and a class's TypeInfo never change, so stores
+// Hoists static String views and invariant TypeInfo reads and tests.
+// An object's header word and a class's TypeInfo never change, so stores
 // and calls inside the loop cannot invalidate either. The object itself has to be
 // an SSA value from outside the loop: slot and field loads are never moved.
 //
@@ -30,14 +30,20 @@ class ArenaTypeInfoHoist {
     static func Run(body: ChirFuncArena): Int64 {
         if (body.RootGroup() == ARENA_INVALID_ID) { return 0 }
         for (expr in 0..body.ExprCount()) {
-            if (!body.IsDeleted(expr) && Candidate(ArenaKind(body, expr))) { return ArenaTypeInfoHoist(body).Loops() }
+            if (!body.IsDeleted(expr) && Candidate(body, expr)) { return ArenaTypeInfoHoist(body).Loops() }
         }
         return 0
     }
 
-    private static func Candidate(kind: ExprKind): Bool {
-        match (kind) {
+    private static func Candidate(body: ChirFuncArena, expr: ExprId): Bool {
+        match (ArenaKind(body, expr)) {
             case ExprKind.GET_RTTI | ExprKind.GET_RTTI_STATIC | ExprKind.INSTANCEOF => true
+            case ExprKind.CONSTANT =>
+                let row = body.ReadExpr(expr)
+                if (row.result == ARENA_INVALID_ID || ArenaValueTag(row.op0) != ARENA_LITERAL) { return false }
+                let literal = body.Types().ReadConstant(body.ReadValue(row.op0).meta)
+                literal.kind == UInt8(LiteralKindIndex(LiteralKind.STRING)) && literal.typeId == body.ReadValue(row.result).typeId &&
+                    body.Types().ReadType(literal.typeId).modal == 0 && IsString(body.Types(), literal.typeId)
             case _ => false
         }
     }
@@ -99,7 +105,7 @@ class ArenaTypeInfoHoist {
             var expr = body.ReadBlock(block).firstExpr
             while (expr != ARENA_INVALID_ID) {
                 let next = body.ReadLink(expr).next
-                if (Candidate(ArenaKind(body, expr))) { Move(expr, before, members, immediate) }
+                if (Candidate(body, expr)) { Move(expr, before, members, immediate) }
                 immediate = immediate && Harmless(ArenaKind(body, expr))
                 expr = next
             }
@@ -119,6 +125,14 @@ class ArenaTypeInfoHoist {
         let row = body.ReadExpr(expr)
         if (row.result == ARENA_INVALID_ID || protectedValues.contains(row.result)) { return }
         let kind = ArenaKind(body, expr)
+        // ReadStringLiteralCache slices an immutable module array. Hoist the
+        // whole view, including its GC read, so relocation still sees a live
+        // managed reference. Local literals allocate and must stay in place.
+        if (kind == ExprKind.CONSTANT) {
+            body.MoveExpr(expr, before, before: body.ReadBlock(before).lastExpr)
+            changed++
+            return
+        }
         // Generic TypeInfo depends on where it is materialized.
         if (kind != ExprKind.GET_RTTI &&
             ArenaIsGenericOrThisType(types, ArenaOptValueType(types, ArenaPayloadType(body, expr)))) { return }
