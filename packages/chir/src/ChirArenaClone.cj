@@ -205,9 +205,8 @@ private class ChirGroupClone {
     }
 
     private func Capture(id: ValId): ValId {
-        let mapped = substitutions.get(id)
-        ArenaRequire(mapped.isSome(), "arena clone is missing an argument or capture mapping")
-        let value = mapped.getOrThrow()
+        let value = substitutions.get(id) ??
+            throw IllegalArgumentException("arena clone is missing an argument or capture mapping")
         dst.ReadValue(value)
         return value
     }

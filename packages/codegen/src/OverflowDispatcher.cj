@@ -5,7 +5,7 @@ import cjcj::option.{ArchType, OptimizationLevel}
 import std.collection.*
 import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
 
-private class OverflowIntrinsicInfo {
+private struct OverflowIntrinsicInfo {
     public let exprKind: ExprKind
     public let strategy: OverflowStrategy
 
@@ -316,9 +316,7 @@ private func GenerateOverflowCheckPow(irBuilder: IRBuilder2, kind: ExprKind, lhs
     }
     let elemLLVMType = unsafe { LLVMTypeOf(lhsValue) }
     let boolType = unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) }
-    let pairTypes = ArrayList<LLVMTypeRef>()
-    pairTypes.add(elemLLVMType)
-    pairTypes.add(boolType)
+    let pairTypes = ArrayList<LLVMTypeRef>([elemLLVMType, boolType])
     let pairType = irBuilder.CreateAnonymousStructType(pairTypes)
     let pairSlot = irBuilder.CreateEntryAlloca(pairType, name: "pow.ov")
     let valInfo = StructInfo(pairSlot, pairType, pairTypes)
@@ -347,13 +345,8 @@ private func GenerateOverflowPowCheckParam(irBuilder: IRBuilder2, lhsValue: LLVM
     let oneValue = unsafe { LLVMConstInt(elemLLVMType, 1u64, 0) }
     let negativeOneValue = unsafe { LLVMConstInt(elemLLVMType, UInt64.Max, 1) }
     let falseValue = irBuilder.GetFalse()
-    let blockNames = ArrayList<String>()
-    blockNames.add("base.eq.one")
-    blockNames.add("base.neq.one")
-    blockNames.add("base.eq.zero")
-    blockNames.add("base.neq.zero")
-    blockNames.add("base.eq.neg.one")
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(blockNames)
+    let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>(
+        ["base.eq.one", "base.neq.one", "base.eq.zero", "base.neq.zero", "base.eq.neg.one"]))
     CJC_ASSERT(blocks.size == 5)
     let baseEqOneCond = irBuilder.CreateOr(
         irBuilder.CreateICmp(LLVMIntPredicate.EQ, lhsValue, oneValue),
@@ -626,19 +619,13 @@ private func GenerateDivOrModThrowingOnZero(irBuilder: IRBuilder2, kind: ExprKin
 private func EmitCheckedDivOrMod(ir: IRBuilder2, kind: ExprKind, lhs: ArenaVal, rhs: ArenaVal, left: LLVMValueRef,
     right: LLVMValueRef, resultType: Option<ArenaTypeRef>, overflow: LLVMValueRef): LLVMValueRef {
     // Avoid LLVM sdiv/srem on MIN and -1, but let zero reach the throwing path.
-    let safeRight = if (let Some(constRhs) <- TryResolveConstantInt(ir, Some(rhs), right) &&
-        unsafe { LLVMSelfhostIsNullConstant(constRhs) } == 0) {
-        let minusOne = unsafe { LLVMConstInt(LLVMTypeOf(right), UInt64.Max, 1) }
-        if (!IsSignedOverflowType(lhs.GetType()) || constRhs.toUIntNative() != minusOne.toUIntNative()) {
-            Some(constRhs)
-        } else {
-            Some(unsafe { LLVMConstInt(LLVMTypeOf(right), 1u64, 0) })
-        }
+    let isProvenNonZero = if (let Some(constRhs) <- TryResolveConstantInt(ir, Some(rhs), right)) {
+        unsafe { LLVMSelfhostIsNullConstant(constRhs) } == 0
     } else {
-        None<LLVMValueRef>
+        false
     }
     let divisor = ir.CreateSelect(overflow, unsafe { LLVMConstInt(LLVMTypeOf(right), 1u64, 0) }, right)
-    let value = if (safeRight.isSome()) {
+    let value = if (isProvenNonZero) {
         ir.CreateBinaryTyped(kind, left, divisor, lhs.GetType(), lhs.GetType(), name: ExprKindNameForIR(kind))
     } else {
         GenerateDivOrModThrowingOnZero(ir, kind, lhs, None, left, divisor, lhs.GetType())
@@ -779,11 +766,8 @@ private func GenerateSaturatingBinaryIntOp(irBuilder: IRBuilder2, kind: ExprKind
     if (intrinsicName.isEmpty()) {
         return LLVMNullValue()
     }
-    let overloadedTypes = ArrayList<LLVMTypeRef>()
-    overloadedTypes.add(unsafe { LLVMTypeOf(lhsValue) })
-    let args = ArrayList<LLVMValueRef>()
-    args.add(lhsValue)
-    args.add(rhsValue)
+    let overloadedTypes = ArrayList<LLVMTypeRef>([unsafe { LLVMTypeOf(lhsValue) }])
+    let args = ArrayList<LLVMValueRef>([lhsValue, rhsValue])
     return irBuilder.CreateIntrinsicCall(intrinsicName, overloadedTypes, args, name: ExprKindNameForIR(kind) + ".sat")
 }
 
@@ -902,72 +886,67 @@ private func SaturatingIntrinsicName(kind: ExprKind, ty: Option<ArenaTypeRef>): 
 }
 
 private func IsSignedOverflowType(ty: Option<ArenaTypeRef>): Bool {
-    if (let Some(valueTy) <- ty) {
-        return valueTy.IsSignedInteger()
-    }
-    return false
+    return ty?.IsSignedInteger() ?? false
 }
 
 private func GetOverflowIntrinsicInfo(kind: IntrinsicKind): Option<OverflowIntrinsicInfo> {
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_ADD) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_ADD) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_ADD) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_ADD) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_SUB) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_SUB) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_SUB) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_SUB) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_MUL) { return Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_MUL) { return Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_MUL) { return Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_MUL) { return Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_DIV) { return Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_DIV) { return Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_DIV) { return Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_DIV) { return Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_MOD) { return Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_MOD) { return Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_MOD) { return Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_MOD) { return Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_POW) { return Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_POW) { return Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_POW) { return Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_POW) { return Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_NEG) { return Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_NEG) { return Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_NEG) { return Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_NEG) { return Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_INC) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_INC) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_INC) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_INC) { return Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.CHECKED)) }
-    if (kind == IntrinsicKind.OVERFLOW_THROWING_DEC) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.THROWING)) }
-    if (kind == IntrinsicKind.OVERFLOW_SATURATING_DEC) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.SATURATING)) }
-    if (kind == IntrinsicKind.OVERFLOW_WRAPPING_DEC) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.WRAPPING)) }
-    if (kind == IntrinsicKind.OVERFLOW_CHECKED_DEC) { return Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.CHECKED)) }
-    return None
+    return match (kind) {
+        case IntrinsicKind.OVERFLOW_THROWING_ADD | IntrinsicKind.OVERFLOW_THROWING_INC =>
+            Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.THROWING))
+        case IntrinsicKind.OVERFLOW_SATURATING_ADD | IntrinsicKind.OVERFLOW_SATURATING_INC =>
+            Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.SATURATING))
+        case IntrinsicKind.OVERFLOW_WRAPPING_ADD | IntrinsicKind.OVERFLOW_WRAPPING_INC =>
+            Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.WRAPPING))
+        case IntrinsicKind.OVERFLOW_CHECKED_ADD | IntrinsicKind.OVERFLOW_CHECKED_INC =>
+            Some(OverflowIntrinsicInfo(ExprKind.ADD, OverflowStrategy.CHECKED))
+        case IntrinsicKind.OVERFLOW_THROWING_SUB | IntrinsicKind.OVERFLOW_THROWING_DEC =>
+            Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.THROWING))
+        case IntrinsicKind.OVERFLOW_SATURATING_SUB | IntrinsicKind.OVERFLOW_SATURATING_DEC =>
+            Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.SATURATING))
+        case IntrinsicKind.OVERFLOW_WRAPPING_SUB | IntrinsicKind.OVERFLOW_WRAPPING_DEC =>
+            Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.WRAPPING))
+        case IntrinsicKind.OVERFLOW_CHECKED_SUB | IntrinsicKind.OVERFLOW_CHECKED_DEC =>
+            Some(OverflowIntrinsicInfo(ExprKind.SUB, OverflowStrategy.CHECKED))
+        case IntrinsicKind.OVERFLOW_THROWING_MUL => Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.THROWING))
+        case IntrinsicKind.OVERFLOW_SATURATING_MUL => Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.SATURATING))
+        case IntrinsicKind.OVERFLOW_WRAPPING_MUL => Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.WRAPPING))
+        case IntrinsicKind.OVERFLOW_CHECKED_MUL => Some(OverflowIntrinsicInfo(ExprKind.MUL, OverflowStrategy.CHECKED))
+        case IntrinsicKind.OVERFLOW_THROWING_DIV => Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.THROWING))
+        case IntrinsicKind.OVERFLOW_SATURATING_DIV => Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.SATURATING))
+        case IntrinsicKind.OVERFLOW_WRAPPING_DIV => Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.WRAPPING))
+        case IntrinsicKind.OVERFLOW_CHECKED_DIV => Some(OverflowIntrinsicInfo(ExprKind.DIV, OverflowStrategy.CHECKED))
+        case IntrinsicKind.OVERFLOW_THROWING_MOD => Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.THROWING))
+        case IntrinsicKind.OVERFLOW_SATURATING_MOD => Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.SATURATING))
+        case IntrinsicKind.OVERFLOW_WRAPPING_MOD => Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.WRAPPING))
+        case IntrinsicKind.OVERFLOW_CHECKED_MOD => Some(OverflowIntrinsicInfo(ExprKind.MOD, OverflowStrategy.CHECKED))
+        case IntrinsicKind.OVERFLOW_THROWING_POW => Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.THROWING))
+        case IntrinsicKind.OVERFLOW_SATURATING_POW => Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.SATURATING))
+        case IntrinsicKind.OVERFLOW_WRAPPING_POW => Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.WRAPPING))
+        case IntrinsicKind.OVERFLOW_CHECKED_POW => Some(OverflowIntrinsicInfo(ExprKind.EXP, OverflowStrategy.CHECKED))
+        case IntrinsicKind.OVERFLOW_THROWING_NEG => Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.THROWING))
+        case IntrinsicKind.OVERFLOW_SATURATING_NEG => Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.SATURATING))
+        case IntrinsicKind.OVERFLOW_WRAPPING_NEG => Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.WRAPPING))
+        case IntrinsicKind.OVERFLOW_CHECKED_NEG => Some(OverflowIntrinsicInfo(ExprKind.NEG, OverflowStrategy.CHECKED))
+        case _ => None
+    }
 }
 
 private func IsOverflowIncOrDec(kind: IntrinsicKind): Bool {
-    return kind == IntrinsicKind.OVERFLOW_THROWING_INC || kind == IntrinsicKind.OVERFLOW_SATURATING_INC ||
-        kind == IntrinsicKind.OVERFLOW_WRAPPING_INC || kind == IntrinsicKind.OVERFLOW_CHECKED_INC ||
-        kind == IntrinsicKind.OVERFLOW_THROWING_DEC || kind == IntrinsicKind.OVERFLOW_SATURATING_DEC ||
-        kind == IntrinsicKind.OVERFLOW_WRAPPING_DEC || kind == IntrinsicKind.OVERFLOW_CHECKED_DEC
+    return match (kind) {
+        case IntrinsicKind.OVERFLOW_THROWING_INC | IntrinsicKind.OVERFLOW_SATURATING_INC |
+            IntrinsicKind.OVERFLOW_WRAPPING_INC | IntrinsicKind.OVERFLOW_CHECKED_INC |
+            IntrinsicKind.OVERFLOW_THROWING_DEC | IntrinsicKind.OVERFLOW_SATURATING_DEC |
+            IntrinsicKind.OVERFLOW_WRAPPING_DEC | IntrinsicKind.OVERFLOW_CHECKED_DEC => true
+        case _ => false
+    }
 }
 
 private func MakeBlockNameList(first: String, second: String): ArrayList<String> {
-    let out = ArrayList<String>()
-    out.add(first)
-    out.add(second)
-    return out
+    return ArrayList<String>([first, second])
 }
 
 private func MakeBlockNameList(first: String, second: String, third: String): ArrayList<String> {
-    let out = ArrayList<String>()
-    out.add(first)
-    out.add(second)
-    out.add(third)
-    return out
+    return ArrayList<String>([first, second, third])
 }
 
 private func ExprKindNameForIR(kind: ExprKind): String {

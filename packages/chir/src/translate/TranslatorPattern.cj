@@ -35,11 +35,12 @@ extend Translator {
     }
 
     internal func TranslateSubExprToLoc(node: AstNode, location: Option<IrVal>): Unit {
-        if (let None <- location) {
-            let _ = Translator.TranslateASTNode(node, this)
-            return
+        let loc = match (location) {
+            case Some(v) => v
+            case None =>
+                let _ = Translator.TranslateASTNode(node, this)
+                return
         }
-        let loc = location.getOrThrow()
         let debugLoc = if (let Some(localVar) <- AsLocal(loc)) {
             ValueLocation(localVar)
         } else {
@@ -50,35 +51,37 @@ extend Translator {
 
     internal func TranslateSubExprToLoc(node: AstNode, location: Option<IrVal>, debugLoc: DebugLocation): Unit {
         let value = Translator.TranslateASTNode(node, this)
-        if (let None <- location) {
-            return
-        }
-        let loc = location.getOrThrow()
+        let loc = location ?? return ()
         let targetTy = RequireRefBaseType(loc)
         if (IsNothing(pool, targetTy)) {
             return
         }
         var storedValue = value
         if (RequireAstTy(node).IsUnit() && !IsUnit(pool, targetTy)) {
-            storedValue = emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
-            SetExpressionLocation(storedValue.getOrThrow(), debugLoc)
+            let unit = emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
+            SetExpressionLocation(unit, debugLoc)
+            storedValue = Some(unit)
         }
         if (IsUnit(pool, targetTy) || storedValue.isNone()) {
             if (!opts.enableCompileDebug) {
                 return
             }
-            if (storedValue.isNone()) {
-                if (RequireAstTy(node).IsUnit()) {
-                    storedValue = emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
-                    SetExpressionLocation(storedValue.getOrThrow(), debugLoc)
-                } else {
-                    storedValue = emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
-                    SetExpressionLocation(storedValue.getOrThrow(), debugLoc)
-                    SetSkipPrintWarning(storedValue.getOrThrow())
-                }
-            }
         }
-        var realValue = GetDerefedValue(storedValue.getOrThrow())
+        let resolvedValue = match (storedValue) {
+            case Some(v) => v
+            case None =>
+                if (RequireAstTy(node).IsUnit()) {
+                    let unit = emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
+                    SetExpressionLocation(unit, debugLoc)
+                    unit
+                } else {
+                    let nothing = emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
+                    SetExpressionLocation(nothing, debugLoc)
+                    SetSkipPrintWarning(nothing)
+                    nothing
+                }
+        }
+        var realValue = GetDerefedValue(resolvedValue)
         if (IsNothing(pool, realValue.ty)) {
             return
         }

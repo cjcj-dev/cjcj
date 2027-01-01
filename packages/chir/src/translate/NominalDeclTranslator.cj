@@ -138,18 +138,20 @@ class NominalDeclTranslator {
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateAnnotation.cpp:175-237.
     public func CreateAnnoFactoryFuncSig(decl: AstDecl, parent: Option<DefId>,
         generateFactory!: Bool = true): AnnoInfo {
-        let annotations = decl.annotationsArray
-        if (decl.TestAttr(AstAttribute.IMPORTED) || annotations.isNone() ||
-            annotations.getOrThrow().children.isEmpty() || decl.TestAttr(AstAttribute.SPECIFIC)) {
+        let annotationsArray = decl.annotationsArray ?? return AnnoInfo()
+        if (decl.TestAttr(AstAttribute.IMPORTED) || annotationsArray.children.isEmpty() ||
+            decl.TestAttr(AstAttribute.SPECIFIC)) {
             return AnnoInfo()
         }
         if (let Some(info) <- annotationFuncMap.get(decl)) {
             return info
         }
-        let annotationsArray = annotations.getOrThrow()
         // Annotation targets are a language rule, so the instances are recorded even when no factory is emitted.
-        let isOhosEnumMember = opts.target.env == EnvironmentType.OHOS && parent.isSome() &&
-            types.ReadDefinition(parent.getOrThrow()).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))
+        let isOhosEnumMember = opts.target.env == EnvironmentType.OHOS && match (parent) {
+            case Some(parentDef) =>
+                types.ReadDefinition(parentDef).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))
+            case None => false
+        }
         let mangledName = if (generateFactory && !opts.disableReflection && !isOhosEnumMember) {
             DeclareAnnotationFactory(decl, annotationsArray, parent)
         } else {

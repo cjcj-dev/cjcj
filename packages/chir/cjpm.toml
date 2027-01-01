@@ -2,7 +2,7 @@
   cjc-version = "1.1.0"
   name = "chir"
   organization = "cjcj"
-  description = "Self-hosted Cangjie compiler CHIR module scaffold"
+  description = "Self-hosted Cangjie compiler CHIR intermediate representation, translation, and optimization"
   version = "0.1.0"
   target-dir = ""
   script-dir = ""

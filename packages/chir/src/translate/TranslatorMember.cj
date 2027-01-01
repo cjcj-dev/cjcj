@@ -690,56 +690,58 @@ extend Translator {
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateCallExpr.cpp:221-294.
     internal func TranslateThisObjectForNonStaticMemberFuncCall(expr: AstCallExpr,
         needsMutableThis: Bool): IrVal {
-        CJC_ASSERT(expr.resolvedFunction.isSome())
-        let resolved = expr.resolvedFunction.getOrThrow()
+        let resolved = match (expr.resolvedFunction) {
+            case Some(fn) => fn
+            case None =>
+                CJC_ASSERT(false)
+                expr.resolvedFunction.getOrThrow()
+        }
         CJC_ASSERT(TranslatorAST.IsInstanceMember(resolved))
         CJC_ASSERT(resolved.outerDecl.isSome())
         CJC_ASSERT(!IsCallRegularInit(expr))
 
         var thisObj: Option<IrVal> = None
         let loc = TranslateLocation(expr)
-        if (let Some(baseFunc) <- expr.baseFunc) {
-            if (let Some(memberAccess) <- (baseFunc as AstMemberAccess)) {
-                CJC_ASSERT(memberAccess.baseExpr.isSome())
-                let baseExpr = memberAccess.baseExpr.getOrThrow()
-                if (TranslatorAST.IsThisOrSuperRef(baseExpr)) {
-                    thisObj = Some(GetCurrentThisObject(resolved))
-                } else {
-                    let thisObjValueInfo = TranslateExprAsLeftValue(baseExpr)
-                    thisObj = thisObjValueInfo.base
-                    if (!thisObjValueInfo.path.isEmpty()) {
-                        let base = thisObj.getOrThrow()
-                        let baseType = base.ty
-                        let lhsCustomType = StripAllRefs(pool, baseType)
-                        if (IsRef(pool, baseType)) {
-                            thisObj = Some(CreateGetElementRefWithPath(loc, base, thisObjValueInfo.path,
-                                CurrentBlock(), lhsCustomType))
-                        } else {
-                            let memberType = ArenaGetInstMemberTypeByName(pool, lhsCustomType, thisObjValueInfo.path)
-                            let getMember = emit.CreateFieldByName(memberType, base, thisObjValueInfo.path.toArray(),
-                                CurrentBlock())
-                            SetExpressionLocation(getMember, loc)
-                            thisObj = Some(getMember)
-                        }
-                    }
-                }
-                if (thisObj.isNone()) {
-                    let baseAstType = RequireAstTy(baseExpr)
-                    if (baseAstType.IsUnit()) {
-                        thisObj = Some(emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock()))
-                    } else if (baseAstType.IsNothing()) {
-                        thisObj = Some(emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock()))
+        if (let Some(baseFunc) <- expr.baseFunc && let Some(memberAccess) <- (baseFunc as AstMemberAccess)) {
+            let baseExpr = match (memberAccess.baseExpr) {
+                case Some(exprNode) => exprNode
+                case None =>
+                    CJC_ASSERT(false)
+                    memberAccess.baseExpr.getOrThrow()
+            }
+            if (TranslatorAST.IsThisOrSuperRef(baseExpr)) {
+                thisObj = Some(GetCurrentThisObject(resolved))
+            } else {
+                let thisObjValueInfo = TranslateExprAsLeftValue(baseExpr)
+                thisObj = thisObjValueInfo.base
+                if (!thisObjValueInfo.path.isEmpty()) {
+                    let base = thisObj.getOrThrow()
+                    let baseType = base.ty
+                    let lhsCustomType = StripAllRefs(pool, baseType)
+                    if (IsRef(pool, baseType)) {
+                        thisObj = Some(CreateGetElementRefWithPath(loc, base, thisObjValueInfo.path,
+                            CurrentBlock(), lhsCustomType))
                     } else {
-                        CJC_ABORT()
+                        let memberType = ArenaGetInstMemberTypeByName(pool, lhsCustomType, thisObjValueInfo.path)
+                        let getMember = emit.CreateFieldByName(memberType, base, thisObjValueInfo.path.toArray(),
+                            CurrentBlock())
+                        SetExpressionLocation(getMember, loc)
+                        thisObj = Some(getMember)
                     }
                 }
             }
+            if (thisObj.isNone()) {
+                let baseAstType = RequireAstTy(baseExpr)
+                if (baseAstType.IsUnit()) {
+                    thisObj = Some(emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock()))
+                } else if (baseAstType.IsNothing()) {
+                    thisObj = Some(emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock()))
+                } else {
+                    CJC_ABORT()
+                }
+            }
         }
-        if (thisObj.isNone()) {
-            thisObj = Some(GetCurrentThisObject(resolved))
-        }
-
-        var result = thisObj.getOrThrow()
+        var result = thisObj ?? GetCurrentThisObject(resolved)
         let thisObjType = result.ty
         CJC_ASSERT(IsReferenceTypeWithRefDims(pool, thisObjType, CLASS_REF_DIM) ||
             IsReferenceTypeWithRefDims(pool, thisObjType, 1) ||

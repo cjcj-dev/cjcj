@@ -534,15 +534,19 @@ extend IRBuilder2 {
         }
         let typeCastExpr = field.Operand(0).DefExpr().getOrThrow()
         let chirEnumType = typeCastExpr.Operand(0).GetType().getOrThrow()
-        let caseIndex = typeCastExpr.Result().getOrThrow().GetEnumCaseIndex()
-        CJC_ASSERT(caseIndex.isSome())
+        let caseIndex = match (typeCastExpr.Result().getOrThrow().GetEnumCaseIndex()) {
+            case Some(idx) => idx
+            case None =>
+                CJC_ASSERT(false)
+                0i64
+        }
         let typeArgs = ArrayList<ArenaTypeRef>()
         for (typeArg in GetGenericArgsFromCHIRType(chirEnumType.GetEnumDef().GetType().getOrThrow())) {
             typeArgs.add(GetTypeInnerType(chirEnumType, typeArg))
         }
         let fieldType = field.ResultType().getOrThrow()
         let fieldAddrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(fieldType))
-        let enumCaseTT = cgMod.GetOrCreateEnumCtorTIOrTT(chirEnumType, caseIndex.getOrThrow())
+        let enumCaseTT = cgMod.GetOrCreateEnumCtorTIOrTT(chirEnumType, caseIndex)
         let enumCaseTI = CallIntrinsicGetTypeInfo(ArrayList<LLVMValueRef>(
             [enumCaseTT, GetInt32(typeArgs.size), CreateTypeInfoArray(typeArgs)]))
         var fieldOffset = CallIntrinsicGetFieldOffset(ArrayList<LLVMValueRef>(

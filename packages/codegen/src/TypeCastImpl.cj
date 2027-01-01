@@ -150,12 +150,8 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
         let tmp = irBuilder.CallClassIntrinsicAlloc(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: isLocal)
         let payloadPtr = irBuilder.GetPayloadFromObject(tmp)
         if (irBuilder.IsTypeContainsRef(sourceCGType.GetLLVMType())) {
-            let args = ArrayList<LLVMValueRef>()
-            args.add(tmp)
-            args.add(payloadPtr)
-            args.add(copySource)
-            args.add(size)
-            irBuilder.CallGCWriteAgg(sourceCGType.GetLayoutType(), args, writeKind: writeKind)
+            irBuilder.CallGCWriteAgg(sourceCGType.GetLayoutType(),
+                ArrayList<LLVMValueRef>([tmp, payloadPtr, copySource, size]), writeKind: writeKind)
         } else {
             irBuilder.CallGCWriteGenericPayloadFromSrc(tmp, copySource, size, typeInfo, isLocal: isLocal)
         }
@@ -180,21 +176,15 @@ private func EmitUnBoxExpression(irBuilder: IRBuilder2, unboxExpr: ArenaExpr): L
     let targetTy = unboxExpr.ResultType() ?? return sourceRawValue
     let targetCGType = cgMod.GetArenaCGType(targetTy)
     let topLevelFunc = unboxExpr.TopLevelFunc()
-    if (let Some(srcFuncType) <- topLevelFunc.GetOverrideSrcFuncType()) {
-        if (sourceValue.IsParameter()) {
-            if (let Some(sourceTy) <- unboxExpr.Operand(0).GetType()) {
-                if (DeRef(sourceTy).IsBox()) {
-                    var idx: Int64 = 0
-                    while (idx < cgMod.GetCodeGenParamCount(topLevelFunc)) {
-                        if (sourceValue == cgMod.GetCodeGenParameter(topLevelFunc, idx)) {
-                            let cgParamType = cgMod.GetArenaCGType(srcFuncType.GetParamType(idx))
-                            if (cgParamType.GetSize().isSome()) {
-                                return sourceRawValue
-                            }
-                            break
-                        }
-                        idx++
+    if (let Some(srcFuncType) <- topLevelFunc.GetOverrideSrcFuncType() && sourceValue.IsParameter()) {
+        if (let Some(sourceTy) <- unboxExpr.Operand(0).GetType() && DeRef(sourceTy).IsBox()) {
+            for (idx in 0..cgMod.GetCodeGenParamCount(topLevelFunc)) {
+                if (sourceValue == cgMod.GetCodeGenParameter(topLevelFunc, idx)) {
+                    let cgParamType = cgMod.GetArenaCGType(srcFuncType.GetParamType(idx))
+                    if (cgParamType.GetSize().isSome()) {
+                        return sourceRawValue
                     }
+                    break
                 }
             }
         }
@@ -492,12 +482,13 @@ public func GenerateTupleTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGValue,
 }
 
 public func GenerateTypeCast(irBuilder: IRBuilder2, typeCast: ArenaExpr): LLVMValueRef {
-    let overflowStrategy = if (let Some(numericCast) <- typeCast.AsNumericCast()) { numericCast.GetOverflowStrategy() } else { OverflowStrategy.NA }
-    let targetTyOption = typeCast.ResultType()
-    let sourceTyOption = typeCast.Operand(0).GetType()
-    CJC_ASSERT(sourceTyOption.isSome() && targetTyOption.isSome())
-    let targetTy = targetTyOption.getOrThrow()
-    let sourceTy = sourceTyOption.getOrThrow()
+    let overflowStrategy = typeCast.AsNumericCast()?.GetOverflowStrategy() ?? OverflowStrategy.NA
+    let (sourceTy, targetTy) = match ((typeCast.Operand(0).GetType(), typeCast.ResultType())) {
+        case (Some(src), Some(dst)) => (src, dst)
+        case _ =>
+            CJC_ASSERT(false)
+            return LLVMNullValue()
+    }
 
     let cgMod = irBuilder.GetCGModule()
     let sourceCGValue = cgMod.GetMappedCGValue(typeCast.Operand(0))

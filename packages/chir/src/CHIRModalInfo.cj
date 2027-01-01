@@ -74,12 +74,3 @@ public func ASTModal2CHIRModal(mode: ASTMode): ModalInfo {
         case ASTMode.FULL => ModalInfo(CHIRMode.MUST)
     }
 }
-
-// Mixes a non-NONE modal into a type hash. NONE leaves the hash unchanged so ordinary types keep
-// their existing interning buckets.
-func HashModal(seed: Int64, modal: ModalInfo): Int64 {
-    if (modal.local == CHIRMode.NONE) {
-        return seed
-    }
-    return HashCombine(seed, 0x4d4f44414c + modal.HashIndex())
-}

@@ -923,10 +923,8 @@ public struct ArenaCGType {
         }
         var result = LLVMNullType()
         try (paramPtr = LibC.malloc<LLVMTypeRef>(count: paramTypes.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < paramTypes.size) {
+            for (idx in 0..paramTypes.size) {
                 unsafe { (paramPtr.value + idx).write(paramTypes[idx]) }
-                idx++
             }
             result = unsafe { LLVMFunctionType(retType, paramPtr.value, UInt32(paramTypes.size), if (variadic) { 1 } else { 0 }) }
         }
@@ -988,10 +986,8 @@ public struct ArenaCGType {
         }
         var result = LLVMNullType()
         try (typePtr = LibC.malloc<LLVMTypeRef>(count: llvmFieldTypes.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < llvmFieldTypes.size) {
+            for (idx in 0..llvmFieldTypes.size) {
                 unsafe { (typePtr.value + idx).write(llvmFieldTypes[idx]) }
-                idx++
             }
             result = unsafe {
                 LLVMStructTypeInContext(cgMod.GetLLVMContext().raw, typePtr.value, UInt32(llvmFieldTypes.size), 0)
@@ -1016,9 +1012,13 @@ public struct ArenaCGType {
         for (fieldType in fieldTypes) {
             resultLayout.offsets.add(currentOffset)
             let fieldCGType = cgMod.GetArenaCGType(DeRef(fieldType))
-            let fieldSize = fieldCGType.GetSize()
-            CJC_ASSERT(fieldSize.isSome())
-            currentOffset += UInt32(fieldSize.getOrThrow())
+            let fieldSize = match (fieldCGType.GetSize()) {
+                case Some(size) => size
+                case None =>
+                    CJC_ASSERT(false)
+                    0i64
+            }
+            currentOffset += UInt32(fieldSize)
         }
         resultLayout.size = currentOffset
         resultLayout.align = 1u32
@@ -1031,10 +1031,8 @@ public struct ArenaCGType {
         let modelLayoutType = ArenaCGType.GetAndroidArm32AssociatedNonRefLayoutType(cgMod, fieldTypes)
         resultLayout.size = UInt32(cgMod.GetTypeSize(modelLayoutType))
         resultLayout.align = cgMod.GetABITypeAlignment(modelLayoutType)
-        var idx: Int64 = 0
-        while (idx < fieldTypes.size) {
+        for (idx in 0..fieldTypes.size) {
             resultLayout.offsets.add(UInt32(cgMod.GetOffsetOfElement(modelLayoutType, UInt32(idx))))
-            idx++
         }
         return resultLayout
     }
@@ -1043,9 +1041,8 @@ public struct ArenaCGType {
         elementType: LLVMTypeRef): LLVMTypeRef {
         let result = GetOrCreateNamedStructType(cgCtx.GetLLVMContext(), layoutName)
         if (unsafe { LLVMIsOpaqueStruct(result) } != 0) {
-            let body = ArrayList<LLVMTypeRef>()
-            body.add(ArenaCGType.GetArrayBaseType(cgCtx))
-            body.add(unsafe { LLVMArrayType(elementType, 0u32) })
+            let body = ArrayList<LLVMTypeRef>(
+                [ArenaCGType.GetArrayBaseType(cgCtx), unsafe { LLVMArrayType(elementType, 0u32) }])
             SetStructTypeBody(result, body)
         }
         return result

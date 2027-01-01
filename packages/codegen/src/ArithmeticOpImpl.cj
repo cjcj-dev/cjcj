@@ -55,15 +55,13 @@ internal func GetTypeName(cgType: ArenaCGType): String {
     return name
 }
 
-private func NameFunctionParam(function: LLVMValueRef, paramName: ArrayList<String>): Unit {
-    var idx: Int64 = 0
-    while (idx < paramName.size) {
+private func NameFunctionParam(function: LLVMValueRef, paramName: Array<String>): Unit {
+    for (idx in 0..paramName.size) {
         let value = unsafe { LLVMGetParam(function, UInt32(idx)) }
         let currentName = paramName[idx]
         try (nameCString = unsafe { LibC.mallocCString(currentName) }.asResource()) {
             unsafe { LLVMSetValueName2(value, nameCString.value, UIntNative(currentName.size)) }
         }
-        idx++
     }
 }
 
@@ -76,89 +74,60 @@ private func CreateAnd(irBuilder: IRBuilder2, left: LLVMValueRef, right: LLVMVal
 }
 
 private func CreateLShr(irBuilder: IRBuilder2, left: LLVMValueRef, right: LLVMValueRef): LLVMValueRef {
-    var result = LLVMNullValue()
-    try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
-        result = unsafe { LLVMBuildLShr(irBuilder.GetBuilder().raw, left, right, nameCString.value) }
-    }
-    return result
+    return unsafe { LLVMBuildLShr(irBuilder.GetBuilder().raw, left, right, EMPTY_CSTRING) }
 }
 
 private func HandleBaseIsOne(irBuilder: IRBuilder2, base: LLVMValueRef): Unit {
     let codeGenOne = unsafe { LLVMConstInt(LLVMTypeOf(base), 1u64, 0) }
     let baseEqOne = irBuilder.CreateICmp(LLVMIntPredicate.EQ, base, codeGenOne)
-    let blocks = ArrayList<String>()
-    blocks.add("base.eq.one")
-    blocks.add("base.neq.one")
-    let created = irBuilder.CreateAndInsertBasicBlocks(blocks)
-    CJC_ASSERT(created.size == 2)
-    irBuilder.CreateCondBr(baseEqOne, created[0], created[1])
-    irBuilder.SetInsertPoint(created[0])
+    let (eqOneBB, neqOneBB) = irBuilder.CreateAndInsertBasicBlockPair("base.eq.one", "base.neq.one")
+    irBuilder.CreateCondBr(baseEqOne, eqOneBB, neqOneBB)
+    irBuilder.SetInsertPoint(eqOneBB)
     irBuilder.CreateRet(codeGenOne)
-    irBuilder.SetInsertPoint(created[1])
+    irBuilder.SetInsertPoint(neqOneBB)
 }
 
 private func HandleExponentIsZero(irBuilder: IRBuilder2, base: LLVMValueRef, exponent: LLVMValueRef): Unit {
     let expEqZero = irBuilder.CreateICmp(LLVMIntPredicate.EQ, exponent,
         unsafe { LLVMConstInt(LLVMTypeOf(exponent), 0u64, 0) })
-    let blocks = ArrayList<String>()
-    blocks.add("exp.eq.zero")
-    blocks.add("exp.neq.zero")
-    let created = irBuilder.CreateAndInsertBasicBlocks(blocks)
-    CJC_ASSERT(created.size == 2)
-    irBuilder.CreateCondBr(expEqZero, created[0], created[1])
-    irBuilder.SetInsertPoint(created[0])
+    let (eqZeroBB, neqZeroBB) = irBuilder.CreateAndInsertBasicBlockPair("exp.eq.zero", "exp.neq.zero")
+    irBuilder.CreateCondBr(expEqZero, eqZeroBB, neqZeroBB)
+    irBuilder.SetInsertPoint(eqZeroBB)
     irBuilder.CreateRet(unsafe { LLVMConstInt(LLVMTypeOf(base), 1u64, 0) })
-    irBuilder.SetInsertPoint(created[1])
+    irBuilder.SetInsertPoint(neqZeroBB)
 }
 
 private func HandleExponentIsPositive(irBuilder: IRBuilder2, base: LLVMValueRef, exponent: LLVMValueRef,
     fastPowerFunc: LLVMValueRef, fastPowerFuncType: LLVMTypeRef): Unit {
     let codeGenOne = unsafe { LLVMConstInt(LLVMTypeOf(exponent), 1u64, 0) }
     let newExp = CreateLShr(irBuilder, exponent, codeGenOne)
-    let callArgs = ArrayList<LLVMValueRef>()
-    callArgs.add(base)
-    callArgs.add(newExp)
-    var tmp = irBuilder.CreateCall(fastPowerFunc, fastPowerFuncType, callArgs)
+    var tmp = irBuilder.CreateCall2(fastPowerFunc, fastPowerFuncType, base, newExp)
     tmp = CreateMul(irBuilder, tmp, tmp)
     let expIsOdd = irBuilder.CreateICmp(LLVMIntPredicate.EQ, CreateAnd(irBuilder, exponent, codeGenOne), codeGenOne)
-    let blocks = ArrayList<String>()
-    blocks.add("exp.is.odd")
-    blocks.add("exp.is.even")
-    let created = irBuilder.CreateAndInsertBasicBlocks(blocks)
-    CJC_ASSERT(created.size == 2)
-    irBuilder.CreateCondBr(expIsOdd, created[0], created[1])
-    irBuilder.SetInsertPoint(created[0])
+    let (oddBB, evenBB) = irBuilder.CreateAndInsertBasicBlockPair("exp.is.odd", "exp.is.even")
+    irBuilder.CreateCondBr(expIsOdd, oddBB, evenBB)
+    irBuilder.SetInsertPoint(oddBB)
     irBuilder.CreateRet(CreateMul(irBuilder, base, tmp))
-    irBuilder.SetInsertPoint(created[1])
+    irBuilder.SetInsertPoint(evenBB)
     irBuilder.CreateRet(tmp)
 }
 
 private func CreateFastPowerCallForFloat64PowerFloat64(irBuilder: IRBuilder2, leftVal: CGValue,
     rightVal: CGValue): LLVMValueRef {
     let float64Type = leftVal.GetLLVMType()
-    let paramTypes = ArrayList<LLVMTypeRef>()
-    paramTypes.add(float64Type)
-    paramTypes.add(float64Type)
-    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), float64Type, paramTypes)
+    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), float64Type,
+        ArrayList<LLVMTypeRef>([float64Type, float64Type]))
     let function = irBuilder.GetCGModule().GetOrInsertFunction("CJ_CORE_CPow", functionType)
-    let args = ArrayList<LLVMValueRef>()
-    args.add(leftVal.GetRawValue())
-    args.add(rightVal.GetRawValue())
-    return irBuilder.CreateCallOrInvoke(function, args)
+    return irBuilder.CreateCallOrInvoke(function, ArrayList<LLVMValueRef>([leftVal.GetRawValue(), rightVal.GetRawValue()]))
 }
 
 private func CreateFastPowerCallForFloat64PowerInt64(irBuilder: IRBuilder2, leftVal: CGValue,
     rightVal: CGValue): LLVMValueRef {
     let leftLLVMType = leftVal.GetLLVMType()
-    let paramTypes = ArrayList<LLVMTypeRef>()
-    paramTypes.add(leftLLVMType)
-    paramTypes.add(rightVal.GetLLVMType())
-    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), leftLLVMType, paramTypes)
+    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), leftLLVMType,
+        ArrayList<LLVMTypeRef>([leftLLVMType, rightVal.GetLLVMType()]))
     let function = irBuilder.GetCGModule().GetOrInsertFunction("CJ_CORE_FastPowerDoubleInt64", functionType)
-    let args = ArrayList<LLVMValueRef>()
-    args.add(leftVal.GetRawValue())
-    args.add(rightVal.GetRawValue())
-    return irBuilder.CreateCallOrInvoke(function, args)
+    return irBuilder.CreateCallOrInvoke(function, ArrayList<LLVMValueRef>([leftVal.GetRawValue(), rightVal.GetRawValue()]))
 }
 
 // Exponents through eight need at most four multiplies. Only expand actual
@@ -181,10 +150,8 @@ private func CreateFastPowerCallForInt64PowerUInt64(irBuilder: IRBuilder2, leftV
     let leftCGType = leftVal.GetCGType().getOrThrow()
     let rightCGType = rightVal.GetCGType().getOrThrow()
     let funcMangledName = "fastPower_" + GetTypeName(leftCGType) + GetTypeName(rightCGType)
-    let params = ArrayList<LLVMTypeRef>()
-    params.add(lType)
-    params.add(rType)
-    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), lType, params)
+    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), lType,
+        ArrayList<LLVMTypeRef>([lType, rType]))
     let cgMod = irBuilder.GetCGModule()
     let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
     var function = LLVMNullValue()
@@ -200,10 +167,7 @@ private func CreateFastPowerCallForInt64PowerUInt64(irBuilder: IRBuilder2, leftV
         cgMod.SetExceptionIntrinsicPersonality(function)
         SetCangjieGC(function)
         AddLinkageTypeMetadata(function, LLVMLinkage.Internal, false)
-        let names = ArrayList<String>()
-        names.add("base")
-        names.add("exponent")
-        NameFunctionParam(function, names)
+        NameFunctionParam(function, ["base", "exponent"])
         let _ = irBuilder.CreateEntryBasicBlock(function, "entry")
         try (funcScope = CodeGenFunctionScope(irBuilder, function)) {
             let base = unsafe { LLVMGetParam(function, 0u32) }
@@ -213,10 +177,7 @@ private func CreateFastPowerCallForInt64PowerUInt64(irBuilder: IRBuilder2, leftV
             HandleExponentIsPositive(irBuilder, base, exponent, function, functionType)
         }
     }
-    let args = ArrayList<LLVMValueRef>()
-    args.add(leftVal.GetRawValue())
-    args.add(rightVal.GetRawValue())
-    return irBuilder.CreateCallOrInvoke(function, args)
+    return irBuilder.CreateCallOrInvoke(function, ArrayList<LLVMValueRef>([leftVal.GetRawValue(), rightVal.GetRawValue()]))
 }
 
 private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
@@ -360,20 +321,18 @@ public func GenerateBitwiseOperation(irBuilder: IRBuilder2, binExpr: ArenaExpr):
     let valRight = cgMod.GetMappedCGValue(binExpr.Operand(1))
     irBuilder.EmitLocation(binExpr)
     let kind = binExpr.GetOpKind()
-    if (kind == ExprKind.BITAND) {
-        return irBuilder.CreateBinaryTyped(kind, valLeft.GetRawValue(), valRight.GetRawValue(), None, None, name: "and")
+    return match (kind) {
+        case ExprKind.BITAND =>
+            irBuilder.CreateBinaryTyped(kind, valLeft.GetRawValue(), valRight.GetRawValue(), None, None, name: "and")
+        case ExprKind.BITOR =>
+            irBuilder.CreateBinaryTyped(kind, valLeft.GetRawValue(), valRight.GetRawValue(), None, None, name: "or")
+        case ExprKind.BITXOR =>
+            irBuilder.CreateBinaryTyped(kind, valLeft.GetRawValue(), valRight.GetRawValue(), None, None, name: "xor")
+        case ExprKind.LSHIFT | ExprKind.RSHIFT => GenerateOverShiftCheck(irBuilder, binExpr, valLeft, valRight)
+        case _ =>
+            CJC_ASSERT_WITH_MSG(false, "Unexpected CHIRBinaryExprKind: ${ExprKindIndex(kind)}\n")
+            LLVMNullValue()
     }
-    if (kind == ExprKind.BITOR) {
-        return irBuilder.CreateBinaryTyped(kind, valLeft.GetRawValue(), valRight.GetRawValue(), None, None, name: "or")
-    }
-    if (kind == ExprKind.BITXOR) {
-        return irBuilder.CreateBinaryTyped(kind, valLeft.GetRawValue(), valRight.GetRawValue(), None, None, name: "xor")
-    }
-    if (kind == ExprKind.LSHIFT || kind == ExprKind.RSHIFT) {
-        return GenerateOverShiftCheck(irBuilder, binExpr, valLeft, valRight)
-    }
-    CJC_ASSERT_WITH_MSG(false, "Unexpected CHIRBinaryExprKind: ${ExprKindIndex(kind)}\n")
-    return LLVMNullValue()
 }
 
 public func GenerateArithmeticOperation(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
