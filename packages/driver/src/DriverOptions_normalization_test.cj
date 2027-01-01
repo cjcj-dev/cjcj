@@ -54,6 +54,43 @@ class DriverOptionsNormalizationTest {
         }
     }
 
+    private func ParseObfuscation(flags: Array<String>): DriverOptions {
+        let source = (getVariable("PROJECT_SOURCE_DIR") ?? ".") + "/packages/option/testdata/main.cj"
+        let input = ArrayList<String>(["cjc", "--experimental"])
+        input.add(all: flags)
+        input.add(source)
+        let args = ArgList()
+        @Assert(CreateOptionTable().ParseArgs(input.toArray(), args))
+        let opts = DriverOptions()
+        @Assert(opts.ParseFromArgs(args))
+        return opts
+    }
+
+    // Upstream !2719.
+    @TestCase
+    func LayoutObfuscationCoversLineNumbers(): Unit {
+        @Expect(ParseObfuscation(["--fobf-layout"]).enableObfLineNumber, Some(true))
+        @Expect(ParseObfuscation(["--fobf-all"]).enableObfLineNumber, Some(true))
+        @Expect(ParseObfuscation(["--fobf-layout", "--fno-obf-line-number"]).enableObfLineNumber, Some(false))
+        @Expect(ParseObfuscation(["--fobf-string"]).enableObfLineNumber ?? false, false)
+    }
+
+    // Upstream !2653: an unset option follows --fobf-all, an explicit one wins.
+    @TestCase
+    func UnsetObfuscationOptionsFollowObfAll(): Unit {
+        let opts = DriverOptions()
+        @Expect(!opts.IsObfuscationEnabled())
+        opts.enableObfAll = true
+        @Expect(opts.IsObfuscationEnabled())
+        opts.enableStringObfuscation = false
+        opts.enableConstObfuscation = false
+        opts.enableLayoutObfuscation = false
+        opts.enableCFflattenObfuscation = false
+        @Expect(opts.IsObfuscationEnabled())
+        opts.enableCFBogusObfuscation = false
+        @Expect(!opts.IsObfuscationEnabled())
+    }
+
     @TestCase
     func ApcObfuscationNormalization(): Unit {
         let source = (getVariable("PROJECT_SOURCE_DIR") ?? ".") + "/packages/option/testdata/main.cj"
