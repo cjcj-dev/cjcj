@@ -13,18 +13,13 @@ private let LLVM_SCALABLE_VECTOR_TYPE_KIND: Int32 = 17
 public func GenerateRawArrayAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
     CJC_ASSERT_WITH_MSG(chirExpr.FirstSuccessor() == 1,
         "RawArrayAllocate's argument size is not equal to 1.")
-    let rawArrayTy = FindRawArrayType(chirExpr.ResultType().getOrThrow()).getOrThrow()
+    let rawArrayTy = chirExpr.ResultType().flatMap(FindRawArrayType) ??
+        throw IllegalStateException("RawArrayAllocate requires a raw array result type")
     let length = chirExpr.Operand(0)
     let lengthValue = irBuilder.GetCGModule().GetMappedCGValue(length).GetRawValue()
-    if (let Some(lengthLocal) <- length.AsLocalVar()) {
-        if (let Some(lengthExpr) <- lengthLocal.DefExpr()) {
-            if (lengthExpr.Kind() == ExprKind.CONSTANT) {
-                let constExpr = lengthExpr
-                if (constExpr.GetSignedIntLitVal() >= 0) {
-                    return irBuilder.AllocateArray(rawArrayTy, lengthValue)
-                }
-            }
-        }
+    if (let Some(local) <- length.AsLocalVar() && let Some(expr) <- local.DefExpr() &&
+        expr.Kind() == ExprKind.CONSTANT && expr.GetSignedIntLitVal() >= 0) {
+        return irBuilder.AllocateArray(rawArrayTy, lengthValue)
     }
     let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>(
         [GenNameForBB("arr.alloc.throw"), GenNameForBB("arr.alloc.body")]))
@@ -56,15 +51,13 @@ public func GenerateRawArrayLiteralInit(irBuilder: IRBuilder2, chirExpr: ArenaEx
     let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0))
     if (let Some(rawArrayTy) <- GetRawArrayType(rawArrayValue)) {
         let elementCGType = irBuilder.GetCGModule().GetArenaCGType(rawArrayTy.GetElementType())
-        var elementIdx: Int64 = 1
-        while (elementIdx < chirExpr.OperandCount()) {
+        for (elementIdx in 1..chirExpr.OperandCount()) {
             let elementValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(elementIdx))
             let rawIndex = elementIdx - 1
             let elementPtr = irBuilder.CreateGEP(rawArrayValue, ArrayList<UInt64>([UInt64(rawIndex)]),
                 name: "arr.idx${rawIndex}E").GetRawValue()
             StoreRawArrayElement(irBuilder, rawArrayValue.GetRawValue(), elementCGType, elementValue, elementPtr,
                 RegionWriteKind(rawArrayTy))
-            elementIdx++
         }
         return rawArrayValue.GetRawValue()
     }
@@ -78,15 +71,15 @@ private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
     CJC_ASSERT(arrayType.isSome())
     if (let Some(rawArrayTy) <- arrayType) {
         let elements = arrayLiteralInit.Operands(1)
-        let constantArray = IsConstantArrayElements(elements)
-        if (constantArray[0]) {
+        let (isConstant, name) = IsConstantArrayElements(elements)
+        if (isConstant) {
             let params = ArrayList<CGValue>(elements.size)
             for (operandIndex in 0..elements.size) {
                 let element = elements[operandIndex]
                 params.add(irBuilder.GetCGModule().GetMappedCGValue(element))
             }
             return CallArrayIntrinsicAllocWithConstantContent(irBuilder, rawArrayValue.GetRawValue(), params,
-                rawArrayTy, constantArray[1])
+                rawArrayTy, name)
         }
         let elementCGType = irBuilder.GetCGModule().GetArenaCGType(rawArrayTy.GetElementType())
         for (elementIdx in 0..elements.size) {
@@ -171,15 +164,9 @@ public func GenerateRawArrayInitByValue(irBuilder: IRBuilder2, chirExpr: ArenaEx
     let valueOperand = rawArrayInitByValue.Operand(2)
     let elemValue = cgMod.GetMappedCGValue(valueOperand)
     let sizeVal = cgMod.GetMappedCGValue(rawArrayInitByValue.Operand(1)).GetRawValue()
-    let rawArrayType = rawArrayInitByValue.Operand(0).GetType().getOrThrow().GetTypeArgs()[0]
-    let arrTy = rawArrayType
+    let arrTy = rawArrayInitByValue.Operand(0).GetType().getOrThrow().GetTypeArgs()[0]
     let array = cgMod.GetMappedCGValue(rawArrayInitByValue.Operand(0)).GetRawValue()
-    let isNullValue = if (let Some(localVar) <- valueOperand.AsLocalVar()) {
-        localVar.DefExpr().getOrThrow().IsConstantNull()
-    } else {
-        false
-    }
-    if (isNullValue) {
+    if (let Some(localVar) <- valueOperand.AsLocalVar() && localVar.DefExpr().getOrThrow().IsConstantNull()) {
         return array
     }
     let fresh = ArenaIsFreshArrayFill(chirExpr.state.reader, chirExpr.id,
@@ -189,21 +176,11 @@ public func GenerateRawArrayInitByValue(irBuilder: IRBuilder2, chirExpr: ArenaEx
 }
 
 private func FindRawArrayType(ty: ArenaTypeRef): Option<ArenaTypeRef> {
-    if (let Some(rawArrayTy) <- (ty.AsRawArrayType())) {
-        return rawArrayTy
-    }
-    let stripped = ty.StripAllRefs()
-    if (let Some(rawArrayTy) <- (stripped.AsRawArrayType())) {
-        return rawArrayTy
-    }
-    return None
+    ty.StripAllRefs().AsRawArrayType()
 }
 
 private func GetRawArrayType(rawArrayValue: CGValue): Option<ArenaTypeRef> {
-    if (let Some(rawArrayCGType) <- rawArrayValue.GetCGType()) {
-        return FindRawArrayType(rawArrayCGType.GetOriginal())
-    }
-    return None
+    rawArrayValue.GetCGType().flatMap { ty => FindRawArrayType(ty.GetOriginal()) }
 }
 
 public func GenerateStore(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
@@ -547,8 +524,9 @@ public func GenerateGetElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr): L
             return LLVMNullValue()
         }
         let base = staticElementRef.Operand(0)
-        CJC_ASSERT(base.GetType().getOrThrow().IsRef() || base.GetType().getOrThrow().IsGeneric())
-        if (let Some(enumType) <- (DeRef(base.GetType().getOrThrow()).AsEnumType())) {
+        let baseType = base.GetType().getOrThrow()
+        CJC_ASSERT(baseType.IsRef() || baseType.IsGeneric())
+        if (let Some(enumType) <- DeRef(baseType).AsEnumType()) {
             CJC_ASSERT(path[0] == 0u64)
             let cgEnumType = irBuilder.GetCGModule().GetArenaCGType(enumType)
             let layoutType = cgEnumType.GetLayoutType()
@@ -882,10 +860,8 @@ private func BuildElementIndices(irBuilder: IRBuilder2, chirExpr: ArenaExpr): Ar
         return ArrayList<LLVMValueRef>()
     }
     let dynamicIndices = ArrayList<LLVMValueRef>()
-    var idx: Int64 = 1
-    while (idx < chirExpr.OperandCount()) {
+    for (idx in 1..chirExpr.OperandCount()) {
         dynamicIndices.add(irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(idx)).GetRawValue())
-        idx++
     }
     return dynamicIndices
 }
@@ -922,10 +898,8 @@ private func CreateElementAddress(irBuilder: IRBuilder2, baseValue: CGValue, ind
                 arrayIndices.add(LLVMConstI32(irBuilder, 0u64))
                 arrayIndices.add(LLVMConstI32(irBuilder, 1u64))
                 let start = if (indices.size > 1) { 1 } else { 0 }
-                var idx = start
-                while (idx < indices.size) {
+                for (idx in start..indices.size) {
                     arrayIndices.add(indices[idx])
-                    idx++
                 }
                 return irBuilder.CreateGEP(layoutType, typedPayload, arrayIndices, name: name)
             }
@@ -954,17 +928,9 @@ private func AdjustAutoEnvClassFieldIndices(baseTy: ArenaTypeRef, indices: Array
     if (prefix == 0u64 || indices.size < 2) {
         return indices
     }
-    let adjusted = ArrayList<LLVMValueRef>()
-    var idx: Int64 = 0
-    while (idx < indices.size) {
-        if (idx == 1) {
-            let rawIndex = unsafe { LLVMConstIntGetZExtValue(indices[idx]) }
-            adjusted.add(unsafe { LLVMConstInt(LLVMTypeOf(indices[idx]), rawIndex + prefix, 0) })
-        } else {
-            adjusted.add(indices[idx])
-        }
-        idx++
-    }
+    let adjusted = indices.clone()
+    let rawIndex = unsafe { LLVMConstIntGetZExtValue(indices[1]) }
+    adjusted[1] = unsafe { LLVMConstInt(LLVMTypeOf(indices[1]), rawIndex + prefix, 0) }
     return adjusted
 }
 
@@ -980,31 +946,16 @@ public func ResolveElementPathByNames(cgMod: CGModule, baseTy: ArenaTypeRef,
     let path = ArrayList<UInt64>()
     var currentTy = baseTy.StripAllRefs()
     for (name in names) {
-        if (let Some(customTy) <- (currentTy.AsCustomType())) {
-            let fields = customTy.GetCustomTypeDef().GetAllInstanceVars()
-            let fieldTypes = customTy.GetInstantiatedMemberTys(cgMod.GetCGContext().declarations)
-            var fieldIdx: Int64 = 0
-            var found = false
-            while (fieldIdx < fields.size) {
-                let fieldInfo = fields[fieldIdx]
-                if (fieldInfo.name == name || fieldInfo.rawMangledName == name) {
-                    path.add(UInt64(fieldIdx))
-                    currentTy = if (fieldIdx < fieldTypes.size) {
-                        fieldTypes[fieldIdx].StripAllRefs()
-                    } else {
-                        fieldInfo.ty.StripAllRefs()
-                    }
-                    found = true
-                    break
-                }
-                fieldIdx++
-            }
-            if (!found) {
-                return None
-            }
-        } else {
-            return None
+        let customTy = currentTy.AsCustomType() ?? return None
+        let fields = customTy.GetCustomTypeDef().GetAllInstanceVars()
+        let fieldTypes = customTy.GetInstantiatedMemberTys(cgMod.GetCGContext().declarations)
+        var next: Option<ArenaTypeRef> = None
+        for ((idx, field) in fields.enumerate() where field.name == name || field.rawMangledName == name) {
+            path.add(UInt64(idx))
+            next = Some(if (idx < fieldTypes.size) { fieldTypes[idx] } else { field.ty })
+            break
         }
+        currentTy = (next ?? return None).StripAllRefs()
     }
     return Some(path)
 }

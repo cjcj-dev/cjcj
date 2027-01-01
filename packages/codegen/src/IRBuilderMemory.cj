@@ -148,8 +148,7 @@ extend IRBuilder2 {
             if (alignment == 1u32) { return alignment }
             var element = unsafe { LLVMGetGEPSourceElementType(address) }
             let count = UInt32(unsafe { LLVMGetNumOperands(address) })
-            var index = 1u32
-            while (index < count) {
+            for (index in 1u32..count) {
                 let operand = unsafe { LLVMGetOperand(address, index) }
                 let constant = unsafe { LLVMSelfhostIsConstantInt(operand) } != 0
                 if (index > 1u32 && unsafe { LLVMGetTypeKind(element) } == BUILDER_LLVM_STRUCT_TYPE_KIND) {
@@ -172,26 +171,16 @@ extend IRBuilder2 {
                     } else { 1u64 }
                     alignment = AlignmentAtOffset(alignment, (stride % UInt64(alignment)) * factor)
                 }
-                index++
             }
             return alignment
         }
         if (!unsafe { LLVMIsAArgument(address) }.isNull()) {
             let fn = unsafe { LLVMGetParamParent(address) }
-            if (!fn.isNull()) {
-                var param = unsafe { LLVMGetFirstParam(fn) }
-                var paramIdx: UInt32 = 0u32
-                while (!param.isNull()) {
-                    if (param.toUIntNative() == address.toUIntNative()) {
-                        let attr = GetAttributeAtIndex(fn, paramIdx + 1u32, "align")
-                        if (!attr.isNull()) {
-                            let value = unsafe { LLVMGetEnumAttributeValue(attr) }
-                            if (value > 1u64) { return UInt32(value) }
-                        }
-                        break
-                    }
-                    param = unsafe { LLVMGetNextParam(param) }
-                    paramIdx++
+            if (!fn.isNull() && let Some(paramIdx) <- FindParamIndex(fn, address)) {
+                let attr = GetAttributeAtIndex(fn, paramIdx + 1u32, "align")
+                if (!attr.isNull()) {
+                    let value = unsafe { LLVMGetEnumAttributeValue(attr) }
+                    if (value > 1u64) { return UInt32(value) }
                 }
             }
             return 1u32
@@ -410,12 +399,10 @@ extend IRBuilder2 {
             return None
         }
         let customTy = (baseTy.StripAllRefs().AsCustomType()) ?? return None
-        var idx: Int64 = 0
-        for (arg in customTy.GetGenericArgs()) {
+        for ((idx, arg) in customTy.GetGenericArgs().enumerate()) {
             if (arg.StripAllRefs().IsEqual(genericFieldTy)) {
                 return Some(GetTypeInfoFromTypeInfoArgs(CreateTypeInfo(customTy), idx))
             }
-            idx++
         }
         return None
     }
@@ -487,8 +474,7 @@ extend IRBuilder2 {
                 let base = unsafe { LLVMGetOperand(current, 0u32) }
                 var element = unsafe { LLVMGetGEPSourceElementType(current) }
                 let count = UInt32(unsafe { LLVMGetNumOperands(current) })
-                var index = 1u32
-                while (index < count) {
+                for (index in 1u32..count) {
                     let operand = unsafe { LLVMGetOperand(current, index) }
                     if (unsafe { LLVMSelfhostIsConstantInt(operand) } == 0) {
                         return false
@@ -527,7 +513,6 @@ extend IRBuilder2 {
                         }
                         totalOffset += elemSize * idxVal
                     }
-                    index++
                 }
                 current = base
                 continue
@@ -746,21 +731,19 @@ extend IRBuilder2 {
                 IsProvenManagedHeapBase(ret)
             var stepSkippedHeader = false
             let offsetForAutoEnv = if (IsAutoEnvType(eleType.GetOriginal())) { 2u64 } else { 0u64 }
-            if (chirExpr.isSome() && eleType.GetSize().isNone()) {
+            if (let Some(expr) <- chirExpr && eleType.GetSize().isNone()) {
                 let typeInfo = CreateTypeInfo(eleType.GetOriginal())
                 let preOffset = if (eleType.kind == TypeKind.TYPE_RAWARRAY) { RuntimeLayout.ArrayLengthSize } else { 0u64 }
                 var offset = CallGetFieldOffset(typeInfo, idx + offsetForAutoEnv, preOffset)
                 var skipPayloadOffset = false
                 if (let Some(currentFunction) <- cgFunction) {
                     let rawFunction = currentFunction.GetRawFunction()
-                    if (HasAttributeAtIndex(rawFunction, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR) ||
-                        HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_BP)) {
-                        if (let Some(expr) <- chirExpr && expr.state.Root().paramLen > 0) {
-                            if (let Some(receiver) <- cgMod.GetMappedValue(expr.state.ParameterAt(0))) {
-                                let raw = receiver.GetRawValue()
-                                skipPayloadOffset = !raw.isNull() && raw.toUIntNative() == ret.toUIntNative()
-                            }
-                        }
+                    let headerless = HasAttributeAtIndex(rawFunction, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR) ||
+                        HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_BP)
+                    if (headerless && expr.state.Root().paramLen > 0 &&
+                        let Some(receiver) <- cgMod.GetMappedValue(expr.state.ParameterAt(0))) {
+                        let raw = receiver.GetRawValue()
+                        skipPayloadOffset = !raw.isNull() && raw.toUIntNative() == ret.toUIntNative()
                     }
                 }
                 if (skipPayloadOffset) {

@@ -39,13 +39,7 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
     cgMod.SetExceptionIntrinsicPersonality(wrapperF)
     SetCangjieGC(wrapperF)
 
-    let args = ArrayList<LLVMValueRef>()
     let paramCount = unsafe { LLVMCountParams(wrapperF) }
-    var paramIdx: UInt32 = 0u32
-    while (paramIdx < paramCount) {
-        args.add(unsafe { LLVMGetParam(wrapperF, paramIdx) })
-        paramIdx++
-    }
 
     var bb = LLVMNullBasicBlock()
     try (nameCString = unsafe { LibC.mallocCString("entry") }.asResource()) {
@@ -97,18 +91,16 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
             }
         }
 
-        let callArgs = ArrayList<LLVMValueRef>()
-        var argIdx: Int64 = 0
-        while (argIdx < args.size) {
+        let callArgs = ArrayList<LLVMValueRef>(Int64(paramCount))
+        for (argIdx in 0..Int64(paramCount)) {
             if (argIdx == thisValOffset) {
                 callArgs.add(dataPtr)
                 if (signature.ReceiverHasBasePtr()) {
                     callArgs.add(builder.CreateBitCast(thisVal, p1i8))
                 }
             } else {
-                callArgs.add(args[argIdx])
+                callArgs.add(unsafe { LLVMGetParam(wrapperF, UInt32(argIdx)) })
             }
-            argIdx++
         }
         let res = builder.CreateCallOrInvoke(function, callArgs)
         let retInst = if (unsafe { LLVMGetTypeKind(LLVMGetReturnType(LLVMGlobalGetValueType(function))) } == 0) {
@@ -259,10 +251,8 @@ public class CGFunction <: CGValue {
     }
 
     private static func EraseInstructions(instructions: ArrayList<LLVMValueRef>): Unit {
-        var idx: Int64 = 0
-        while (idx < instructions.size) {
-            unsafe { LLVMInstructionEraseFromParent(instructions[idx]) }
-            idx++
+        for (inst in instructions) {
+            unsafe { LLVMInstructionEraseFromParent(inst) }
         }
     }
 
@@ -305,15 +295,11 @@ public class CGFunction <: CGValue {
         let firstInst = unsafe { LLVMGetFirstInstruction(entryBlock) }
         unsafe { LLVMSelfhostInstructionMoveBefore(specificInst, firstInst) }
 
-        var replaceIdx: Int64 = 1
-        while (replaceIdx < insts.size) {
-            unsafe { LLVMReplaceAllUsesWith(insts[replaceIdx], specificInst) }
-            replaceIdx++
+        for (idx in 1..insts.size) {
+            unsafe { LLVMReplaceAllUsesWith(insts[idx], specificInst) }
         }
-        var eraseIdx: Int64 = 1
-        while (eraseIdx < insts.size) {
-            unsafe { LLVMInstructionEraseFromParent(insts[eraseIdx]) }
-            eraseIdx++
+        for (idx in 1..insts.size) {
+            unsafe { LLVMInstructionEraseFromParent(insts[idx]) }
         }
         if (CGFunction.HasNoUse(specificInst)) {
             unsafe { LLVMInstructionEraseFromParent(specificInst) }
@@ -415,16 +401,14 @@ public class CGFunction <: CGValue {
                     let predecessorCount = unsafe { LLVMSelfhostGetBasicBlockPredecessorCount(header) }
                     try (predecessors = LibC.malloc<LLVMBasicBlockRef>(count: Int64(predecessorCount)).asResource()) {
                         unsafe { LLVMSelfhostGetBasicBlockPredecessors(header, predecessors.value) }
-                        var predecessorIdx: UInt32 = 0u32
-                        while (predecessorIdx < predecessorCount) {
-                            let predecessor = unsafe { (predecessors.value + Int64(predecessorIdx)).read() }
+                        for (idx in 0..Int64(predecessorCount)) {
+                            let predecessor = unsafe { (predecessors.value + idx).read() }
                             if (unsafe { LLVMSelfhostLoopContainsBasicBlock(outermostLoop, predecessor) } == 0) {
                                 let predecessorTerminator = unsafe { LLVMGetBasicBlockTerminator(predecessor) }
                                 CJC_ASSERT(!predecessorTerminator.isNull())
                                 builder.SetInsertPointBefore(predecessorTerminator)
                                 builder.CreateCJMemSetStructWith0(alloca)
                             }
-                            predecessorIdx++
                         }
                     }
                 } else {
@@ -443,10 +427,8 @@ public class CGFunction <: CGValue {
         }
         var result = LLVMNullBasicBlock()
         try (blockPtr = LibC.malloc<LLVMBasicBlockRef>(count: basicBlocks.size).asResource()) {
-            var blockIdx: Int64 = 0
-            while (blockIdx < basicBlocks.size) {
-                unsafe { (blockPtr.value + blockIdx).write(basicBlocks[blockIdx]) }
-                blockIdx++
+            for ((idx, block) in basicBlocks.enumerate()) {
+                unsafe { (blockPtr.value + idx).write(block) }
             }
             result = unsafe {
                 LLVMSelfhostGetNearestCommonAncestorOfBasicBlocks(blockPtr.value, UInt32(basicBlocks.size))
