@@ -82,57 +82,34 @@ internal func BuildCallSiteSigContext(ctx: Option<ASTContext>, ce: CallExpr): Ca
         }
     }
     let hasImplicitLastArg = argCount > 0 && ce.args[argCount - 1].TestAttr(Attribute.IMPLICIT_ADD)
-    var hasBaseFunc = false
-    var baseIsMemberAccess = false
-    var baseIsRefExpr = false
+    let baseFunc = ce.baseFunc
+    let member = baseFunc.flatMap({ base => base as MemberAccess })
+    let baseIsRefExpr = baseFunc.map({ base => base.astKind == ASTKind.REF_EXPR }) ?? false
     var hasSyntaxTypeArgs = false
     var syntaxTypeArgIds: Array<Int64> = []
     var syntaxTypeArgsCacheable = true
-    var baseExpr: Option<Expr> = None
-    if (let Some(base) <- ce.baseFunc) {
-        hasBaseFunc = true
-        baseIsRefExpr = base.astKind == ASTKind.REF_EXPR
-        if (let Some(typeArgs) <- GetSyntaxTypeArguments(base)) {
-            if (!typeArgs.isEmpty()) {
-                hasSyntaxTypeArgs = true
-                let ids = Array<Int64>(typeArgs.size, repeat: 0)
-                for (i in 0..typeArgs.size) {
-                    if (let Some(argTy) <- typeArgs[i].GetTy()) {
-                        if (IsCacheableTy(argTy)) {
-                            ids[i] = argTy.objectId
-                        } else {
-                            syntaxTypeArgsCacheable = false
-                            break
-                        }
-                    } else {
-                        syntaxTypeArgsCacheable = false
-                        break
-                    }
-                }
-                if (syntaxTypeArgsCacheable) { syntaxTypeArgIds = ids }
+    if ((let Some(base) <- baseFunc) && (let Some(typeArgs) <- GetSyntaxTypeArguments(base)) && !typeArgs.isEmpty()) {
+        hasSyntaxTypeArgs = true
+        let ids = Array<Int64>(typeArgs.size, repeat: 0)
+        for (i in 0..typeArgs.size) {
+            if ((let Some(argTy) <- typeArgs[i].GetTy()) && IsCacheableTy(argTy)) {
+                ids[i] = argTy.objectId
+            } else {
+                syntaxTypeArgsCacheable = false
+                break
             }
         }
-        if (let Some(ma) <- (base as MemberAccess)) {
-            baseIsMemberAccess = true
-            baseExpr = ma.baseExpr
-        }
+        if (syntaxTypeArgsCacheable) { syntaxTypeArgIds = ids }
     }
     let isSuper = IsSuperCall(ce)
-    var hasCtx = false
-    var curStructSym: Option<Symbol> = None
-    var curStructSymId: Int64 = 0
-    if (let Some(ctxValue) <- ctx) {
-        hasCtx = true
-        if (let Some(sym) <- GetCurStructSymbol(ctxValue, ce.scopeName)) {
-            curStructSym = Some(sym)
-            curStructSymId = Int64(sym.symbolId.raw)
-        }
-    }
+    let baseExpr = member.flatMap({ ma => ma.baseExpr })
+    let curStructSym = ctx.flatMap({ value => GetCurStructSymbol(value, ce.scopeName) })
+    let curStructSymId = curStructSym.map({ sym => Int64(sym.symbolId.raw) }) ?? 0
     return CallSiteSigContext(
         argCount, positionalArgCount, allPositionalArgs, hasImplicitLastArg,
-        hasBaseFunc, baseIsMemberAccess, baseIsRefExpr, isSuper,
+        baseFunc.isSome(), member.isSome(), baseIsRefExpr, isSuper,
         hasSyntaxTypeArgs, syntaxTypeArgIds, syntaxTypeArgsCacheable,
-        baseExpr, hasCtx, curStructSym, curStructSymId
+        baseExpr, ctx.isSome(), curStructSym, curStructSymId
     )
 }
 
@@ -199,11 +176,13 @@ internal func GetOrBuildCandidateCallSig(typeManager: TypeManager, ctx: Option<A
     fd: FuncDecl, callCtx: CallSiteSigContext): Option<(CandidateFuncSignature, CandidateCallContextSig)> {
     if (!callCtx.IsContextCacheable()) { return None }
     // Static This can resolve through the outer declaration, independently of the receiver.
-    var resolvedThis: Option<Ty> = None
-    if ((let Some(ty) <- fd.GetTy()) && (let Some(ft) <- (ty as FuncTy)) && ft.retTy is ClassThisTy) {
+    let resolvedThis: Option<Ty> = if ((let Some(ty) <- fd.GetTy()) && (let Some(ft) <- (ty as FuncTy)) &&
+        ft.retTy is ClassThisTy) {
         let ret = GetCallTy(typeManager, ctx, ce, fd)
         if (!IsCacheableTy(ret)) { return None }
-        resolvedThis = Some(ret)
+        Some(ret)
+    } else {
+        None
     }
     let baseSig = GetOrBuildCandidateFuncSig(typeManager, fd) ?? return None
     let ctxKey = BuildCandidateCallContextKey(fd, baseSig, callCtx)
@@ -916,10 +895,7 @@ private func IsSearchTargetInMemberAccessUpperBound(ce: CallExpr): Bool {
 internal func GetErrorKindForCall(candidatesBeforeCheck: ArrayList<FuncDecl>,
     candidatesAfterCheck: ArrayList<FuncDecl>, ce: CallExpr): BasicDiagKindRefactor {
     let hasEmpty = candidatesBeforeCheck.isEmpty() || candidatesAfterCheck.isEmpty()
-    var target: Option<Decl> = None
-    if (let Some(baseFunc) <- ce.baseFunc) {
-        target = baseFunc.GetTarget()
-    }
+    let target = ce.baseFunc.flatMap({ base => base.GetTarget() })
     if (hasEmpty) {
         if (IsSearchTargetInMemberAccessUpperBound(ce)) {
             return BasicDiagKindRefactor.sema_generic_no_method_match_in_upper_bounds

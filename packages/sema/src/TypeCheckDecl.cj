@@ -77,10 +77,7 @@ private func TypeCheckDeclIsCompatibleAccessLevel(srcLevel: AccessLevel, targetL
 }
 
 private func TypeCheckDeclAddTypeArgsOfType(typeNodeOpt: Option<Type>, out: ArrayList<Type>): Unit {
-    if (let None <- typeNodeOpt) {
-        return
-    }
-    let typeNode = typeNodeOpt.getOrThrow()
+    let typeNode = typeNodeOpt ?? return ()
     out.add(typeNode)
     if (let Some(refType) <- (typeNode as RefType)) {
         if (let Some(typeArguments) <- refType.GetTypeArgumentsOrNone()) {
@@ -120,13 +117,11 @@ public func GetRevTypeMapping(params: ArrayList<Ty>, args: ArrayList<Ty>, revTyM
     if (args.size != params.size) {
         return
     }
-    var idx: Int64 = 0
-    while (idx < args.size) {
+    for (idx in 0..args.size) {
         let arg = args[idx]
         if (let Some(genericTy) <- (arg as GenericsTy)) {
             revTyMap.Put(genericTy, params[idx])
         }
-        idx++
     }
 }
 
@@ -135,10 +130,8 @@ public func GetGenericTysToInstTysMapping(genericTy: Ty, instTy: Ty): TypeSubst 
     if (genericTy.typeArgs.size > instTy.typeArgs.size) {
         return mapping
     }
-    var idx: Int64 = 0
-    while (idx < genericTy.typeArgs.size) {
+    for (idx in 0..genericTy.typeArgs.size) {
         mapping.Put((genericTy.typeArgs[idx] as GenericsTy).getOrThrow(), instTy.typeArgs[idx])
-        idx++
     }
     return mapping
 }
@@ -217,10 +210,7 @@ public func TypeCheckDeclBuildImportedEnumConstructorMap(
     let visited = ArrayList<EnumDecl>()
     if (let Some(pkg) <- ctx.curPackage) {
         for (file in pkg.files) {
-            if (let None <- ctx.resolvedImportedDeclsMap.get(file.fileHash)) {
-                continue
-            }
-            let fileMap = ctx.resolvedImportedDeclsMap.get(file.fileHash).getOrThrow()
+            let fileMap = ctx.resolvedImportedDeclsMap.get(file.fileHash) ?? continue
             for (name in fileMap.keys()) {
                 if (let Some(decls) <- fileMap.get(name)) {
                     for (decl in decls) {
@@ -241,25 +231,16 @@ public func CheckStaticVarAccessNonStatic(diag: BasicDiagnosticEngine, vd: VarDe
     if (!vd.TestAttr(Attribute.STATIC)) {
         return
     }
-    if (let None <- vd.initializer) {
-        return
-    }
-    let walker = Walker(vd.initializer.getOrThrow(), visitPre: { node: Node =>
+    let initializer = vd.initializer ?? return ()
+    let walker = Walker(initializer, visitPre: { node: Node =>
         if (let Some(refExpr) <- (node as RefExpr)) {
-            if (let None <- refExpr.GetTarget()) {
-                return VisitAction.SKIP_CHILDREN
-            }
-            let target = refExpr.GetTarget().getOrThrow()
+            let target = refExpr.GetTarget() ?? return VisitAction.SKIP_CHILDREN
             if (target.astKind == ASTKind.FUNC_DECL) {
                 return VisitAction.SKIP_CHILDREN
             }
-            var hasOuterDecl = false
-            if (let Some(_) <- target.outerDecl) {
-                hasOuterDecl = true
-            }
             let invalidAccess = !refExpr.TestAttr(Attribute.COMPILER_ADD) && !target.IsStaticOrGlobal() &&
                 !target.IsTypeDecl() && !target.TestAttr(Attribute.CONSTRUCTOR) &&
-                !target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && hasOuterDecl
+                !target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && target.outerDecl.isSome()
             if (invalidAccess) {
                 DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_variable_cannot_access_non_static_member, vd, arguments: [refExpr.ref.identifier.Val()]).Emit()
             }
@@ -385,10 +366,7 @@ public func TypeCheckDeclCheckIndexOperatorOverload(
     funcTy: FuncTy
 ): Bool {
     let _ = funcTy
-    if (let None <- fd.funcBody) {
-        return true
-    }
-    let body = fd.funcBody.getOrThrow()
+    let body = fd.funcBody ?? return true
     if (body.paramLists.isEmpty()) {
         TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_invalid_num_parameter, arguments: [fd.identifier.Val()])
         return false
@@ -413,10 +391,8 @@ public func TypeCheckDeclCheckIndexOperatorOverload(
         let first = invalidNamedParams[0]
         let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_subscript_assign_parameter,
             first, TypeCheckDeclIdentifierRange(first))
-        var idx: Int64 = 1
-        while (idx < invalidNamedParams.size) {
+        for (idx in 1..invalidNamedParams.size) {
             builder.AddHint(TypeCheckDeclIdentifierRange(invalidNamedParams[idx]))
-            idx++
         }
         builder.Emit()
     }
@@ -426,8 +402,8 @@ public func TypeCheckDeclCheckIndexOperatorOverload(
         builder.Emit()
         valid = false
     }
-    if (valid && Ty.IsTyCorrect(fd.GetTy())) {
-        if (let Some(realFuncTy) <- (fd.GetTy().getOrThrow() as FuncTy)) {
+    if (valid && (let Some(ty) <- fd.GetTy()) && Ty.IsTyCorrect(ty)) {
+        if (let Some(realFuncTy) <- (ty as FuncTy)) {
             if (!realFuncTy.retTy.IsUnit()) {
                 let range = if (let Some(retType) <- body.retType) {
                     if (!retType.begin.IsZero()) {
@@ -511,8 +487,8 @@ public func TypeCheckDeclSetEnumElementTy(
     if (!constructor.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
         return constructor.GetTy() ?? TypeManager.GetInvalidTy()
     }
-    if (Ty.IsTyCorrect(constructor.GetTy())) {
-        return constructor.GetTy().getOrThrow()
+    if ((let Some(ty) <- constructor.GetTy()) && Ty.IsTyCorrect(ty)) {
+        return ty
     }
     if (constructor.astKind == ASTKind.VAR_DECL) {
         if (let Some(outer) <- constructor.outerDecl) {
@@ -535,10 +511,7 @@ public func TypeCheckDeclSetEnumElementTy(
 }
 
 private func TypeCheckDeclCheckEnumFuncDeclIsCStructParam(diag: BasicDiagnosticEngine, funcDecl: FuncDecl): Unit {
-    if (let None <- funcDecl.funcBody) {
-        return
-    }
-    let body = funcDecl.funcBody.getOrThrow()
+    let body = funcDecl.funcBody ?? return ()
     if (body.paramLists.isEmpty()) {
         return
     }
@@ -568,23 +541,17 @@ public func TypeCheckDeclSetEnumElementTyForFunc(
     diag!: Option<BasicDiagnosticEngine> = None
 ): Ty {
     if (tm.enumConstructorsFrozen) {
-        if (Ty.IsTyCorrect(funcDecl.GetTy()) && (funcDecl.funcBody.map { body => body.retType.isSome() } ?? false)) {
-            return funcDecl.GetTy().getOrThrow()
+        if ((let Some(ty) <- funcDecl.GetTy()) && Ty.IsTyCorrect(ty) &&
+            (let Some(body) <- funcDecl.funcBody) && body.retType.isSome()) {
+            return ty
         }
         throw DeferBodyToSerialException()
     }
-    if (let None <- funcDecl.outerDecl) {
-        funcDecl.SetTy(TypeManager.GetInvalidTy())
-        return TypeManager.GetInvalidTy()
-    }
-    if (let None <- funcDecl.funcBody) {
-        funcDecl.SetTy(TypeManager.GetInvalidTy())
-        return TypeManager.GetInvalidTy()
-    }
-    let body = funcDecl.funcBody.getOrThrow()
-    if (body.paramLists.isEmpty()) {
-        funcDecl.SetTy(TypeManager.GetInvalidTy())
-        return TypeManager.GetInvalidTy()
+    let (outer, body) = match ((funcDecl.outerDecl, funcDecl.funcBody)) {
+        case (Some(owner), Some(fb)) where !fb.paramLists.isEmpty() => (owner, fb)
+        case _ =>
+            funcDecl.SetTy(TypeManager.GetInvalidTy())
+            return TypeManager.GetInvalidTy()
     }
     let paramTys = ArrayList<Ty>()
     for (param in body.paramLists[0].params) {
@@ -597,7 +564,7 @@ public func TypeCheckDeclSetEnumElementTyForFunc(
             }
         }
     }
-    let retTy = funcDecl.outerDecl.getOrThrow().GetTy() ?? TypeManager.GetInvalidTy()
+    let retTy = outer.GetTy() ?? TypeManager.GetInvalidTy()
     let cfg = FuncTyConfig()
     cfg.ReadModes(body)
     let ctorTy = tm.GetFunctionTy(paramTys.toArray(), retTy, cfg: cfg)
@@ -610,7 +577,6 @@ public func TypeCheckDeclSetEnumElementTyForFunc(
     retType.EnableAttr(Attribute.COMPILER_ADD)
     body.retType = Some(retType)
     if (let Some(diagValue) <- diag) {
-        let outer = funcDecl.outerDecl.getOrThrow()
         if (outer.TestAttr(Attribute.C)) {
             DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_enum_pattern_func_cty_error, funcDecl, arguments: [funcDecl.identifier.Val(), outer.identifier.Val()]).Emit()
         } else {
@@ -677,29 +643,16 @@ public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
 // C++ src/Sema/TypeCheckDecl.cpp:679-697 TypeCheckerImpl::GetUnusedTysInTypeAlias.
 public func GetUnusedTysInTypeAlias(tad: TypeAliasDecl): ArrayList<Ty> {
     let unused = ArrayList<Ty>()
-    if (let None <- tad.generic) {
-        return unused
-    }
-    if (let None <- tad.typeNode) {
-        return unused
-    }
-    let typeNode = tad.typeNode.getOrThrow()
+    let generic = tad.generic ?? return unused
+    let typeNode = tad.typeNode ?? return unused
     if (Ty.IsInitialTy(typeNode.GetTy())) {
         return unused
     }
     let used = TypeCheckDeclCollectTyArgsRecursive(typeNode.GetTy() ?? TypeManager.GetInvalidTy())
-    for (param in tad.generic.getOrThrow().typeParameters) {
-        if (let Some(paramTy) <- param.GetTy()) {
-            var found = false
-            for (candidate in used) {
-                if (SameTy(candidate, paramTy)) {
-                    found = true
-                    break
-                }
-            }
-            if (!found) {
-                unused.add(paramTy)
-            }
+    for (param in generic.typeParameters) {
+        let paramTy = param.GetTy() ?? continue
+        if (!used.any({ candidate => SameTy(candidate, paramTy) })) {
+            unused.add(paramTy)
         }
     }
     return unused
@@ -773,10 +726,7 @@ public func CheckTypeAlias(
         return
     }
     tad.EnableAttr(Attribute.IS_CHECK_VISITED)
-    if (let None <- tad.typeNode) {
-        return
-    }
-    let typeNode = tad.typeNode.getOrThrow()
+    let typeNode = tad.typeNode ?? return ()
     if (!Ty.IsTyCorrect(typeNode.GetTy())) {
         return
     }

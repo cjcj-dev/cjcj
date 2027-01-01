@@ -53,18 +53,19 @@ private func SyntaxFilterCandidates(typeManager: TypeManager, ce: CallExpr, cand
                 definitelyMismatch = true
                 break
             }
-            var paramTy: Option<Ty> = None
-            if (arg.name.Empty()) {
-                paramTy = Some(GetRealNonOptionTy(paramTys[idx]))
-            } else if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, arg.name.Val(),
-                typeManager: Some(typeManager))) {
-                paramTy = Some(GetRealNonOptionTy(paramInfo.ty))
-            }
-            if (let Some(realParamTy) <- paramTy) {
-                if (!realParamTy.IsFunc() && !realParamTy.IsAny() && !realParamTy.IsGeneric()) {
-                    mismatch = true
-                }
+            let paramTy = if (arg.name.Empty()) {
+                paramTys[idx]
             } else {
+                let info = GetParamTyAccordingToArgName(fd, arg.name.Val(), typeManager: Some(typeManager))
+                if (let Some(param) <- info) {
+                    param.ty
+                } else {
+                    mismatch = true
+                    continue
+                }
+            }
+            let realParamTy = GetRealNonOptionTy(paramTy)
+            if (!realParamTy.IsFunc() && !realParamTy.IsAny() && !realParamTy.IsGeneric()) {
                 mismatch = true
             }
         }
@@ -91,34 +92,20 @@ private func FilterIncompatibleCandidatesForCall(typeManager: TypeManager, diag:
         return candidates
     }
     let filtered = SyntaxFilterCandidates(typeManager, ce, candidates)
-    var badCandidate: Option<FuncDecl> = None
-    var idx: Int64 = 0
-    while (idx < filtered.size) {
-        let fd = filtered[idx]
-        if (fd.hasVariableLenArg || IsPossibleVariadicFunction(fd, ce)) {
-            idx++
-            continue
-        }
-        if (HasSamePositionalArgsSize(fd, ce) && CheckArgsWithParamName(typeManager, None, ce, fd)) {
-            idx++
-        } else {
-            badCandidate = Some(fd)
-            filtered.remove(at: idx)
-        }
-    }
+    if (filtered.isEmpty()) { return filtered }
+    // If every candidate is rejected, diagnose against the last one.
+    let bad = filtered[filtered.size - 1]
+    filtered.removeIf({ fd =>
+        !fd.hasVariableLenArg && !IsPossibleVariadicFunction(fd, ce) &&
+            !(HasSamePositionalArgsSize(fd, ce) && CheckArgsWithParamName(typeManager, None, ce, fd))
+    })
     if (filtered.isEmpty()) {
-        if (let Some(bad) <- badCandidate) {
-            let initializedParamSize = GetInitializedNamedParamSize(bad)
-            let paramSize = if (let Some(params) <- BodyParamList(bad)) {
-                params.params.size
-            } else {
-                0
-            }
-            if (ce.args.size >= paramSize - initializedParamSize && ce.args.size <= paramSize) {
-                let _ = CheckArgsWithParamName(typeManager, diag, ce, bad)
-            } else if (let Some(diagValue) <- diag) {
-                DiagWrongNumberOfArguments(typeManager, diagValue, ce, bad)
-            }
+        let initializedParamSize = GetInitializedNamedParamSize(bad)
+        let paramSize = BodyParamList(bad).map({ list => list.params.size }) ?? 0
+        if (ce.args.size >= paramSize - initializedParamSize && ce.args.size <= paramSize) {
+            let _ = CheckArgsWithParamName(typeManager, diag, ce, bad)
+        } else if (let Some(diagValue) <- diag) {
+            DiagWrongNumberOfArguments(typeManager, diagValue, ce, bad)
         }
     }
     return filtered
@@ -190,18 +177,12 @@ private func RemoveShadowedFunc(typeManager: TypeManager, fd: FuncDecl, currentL
         return
     }
     let paramTys = GetParamTys(fd, typeManager: Some(typeManager))
-    var idx: Int64 = 0
-    while (idx < funcs.size) {
-        let target = funcs[idx]
+    funcs.removeIf({ target =>
         let sameGeneric = fd.TestAttr(Attribute.GENERIC) == target.TestAttr(Attribute.GENERIC)
         let targetParamTys = GetParamTys(target, typeManager: Some(typeManager))
-        if (sameGeneric && (typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys) ||
-            IsSameGenericSignature(typeManager, target, fd, targetParamTys, paramTys))) {
-            funcs.remove(at: idx)
-        } else {
-            idx++
-        }
-    }
+        sameGeneric && (typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys) ||
+            IsSameGenericSignature(typeManager, target, fd, targetParamTys, paramTys))
+    })
 }
 
 private func ShadowingScopeLevel(fd: FuncDecl): Int64 {
@@ -235,16 +216,7 @@ private func FilterShadowedFuncInPlace(typeManager: TypeManager, candidates: Arr
             }
         }
     }
-    var idx: Int64 = 0
-    while (idx < candidates.size) {
-        let fd = candidates[idx]
-        let scopeLevel = ShadowingScopeLevel(fd)
-        if (ContainsFuncDecl(levelMap[scopeLevel], fd)) {
-            idx++
-        } else {
-            candidates.remove(at: idx)
-        }
-    }
+    candidates.removeIf({ fd => !ContainsFuncDecl(levelMap[ShadowingScopeLevel(fd)], fd) })
 }
 
 internal func FilterShadowedFunc(typeManager: TypeManager, candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
@@ -302,14 +274,7 @@ private func FilterExtendImplAbstractFunc(typeManager: TypeManager, candidates: 
     if (implemented.isEmpty()) {
         return
     }
-    var idx: Int64 = 0
-    while (idx < candidates.size) {
-        if (ContainsFuncDecl(implemented, candidates[idx])) {
-            candidates.remove(at: idx)
-        } else {
-            idx++
-        }
-    }
+    candidates.removeIf({ fd => ContainsFuncDecl(implemented, fd) })
 }
 
 @When[test]
@@ -327,29 +292,13 @@ internal func FilterCandidates(typeManager: TypeManager, diag: Option<BasicDiagn
             candidates.clear()
             return candidates
     }
-    var curStructSymbol: Option<Symbol> = None
-    if (let Some(ctxValue) <- ctx) {
-        curStructSymbol = GetCurStructSymbol(ctxValue, baseFunc.scopeName)
-    }
-    var idx: Int64 = 0
-    while (idx < candidates.size) {
-        let fd = candidates[idx]
-        if ((let None <- BodyParamList(fd)) ||
-            !IsLegalAccess(typeManager, curStructSymbol, fd, baseFunc, importManager: importManager)) {
-            candidates.remove(at: idx)
-        } else {
-            idx++
-        }
-    }
+    let curStructSymbol = ctx.flatMap({ value => GetCurStructSymbol(value, baseFunc.scopeName) })
+    candidates.removeIf({ fd =>
+        BodyParamList(fd).isNone() ||
+            !IsLegalAccess(typeManager, curStructSymbol, fd, baseFunc, importManager: importManager)
+    })
     let filtered = FilterIncompatibleCandidatesForCall(typeManager, diag, ce, candidates)
-    idx = 0
-    while (idx < filtered.size) {
-        if (FuncParamTysValid(filtered[idx])) {
-            idx++
-        } else {
-            filtered.remove(at: idx)
-        }
-    }
+    filtered.removeIf({ fd => !FuncParamTysValid(fd) })
     FilterShadowedFuncInPlace(typeManager, filtered)
     FilterExtendImplAbstractFunc(typeManager, filtered)
     return filtered
@@ -1138,14 +1087,7 @@ private func FilterTypeMappings(typeManager: TypeManager, ctx: ASTContext, expr:
     typeMappings: ArrayList<MultiTypeSubst>): Unit {
     let genericParams = StaticToTyVars(GetAllGenericTys(expr, fd))
     for (curTyParam in genericParams) {
-        var idx: Int64 = 0
-        while (idx < typeMappings.size) {
-            if ((let None <- typeMappings[idx].Get(curTyParam))) {
-                typeMappings.remove(at: idx)
-            } else {
-                idx++
-            }
-        }
+        typeMappings.removeIf({ mapping => mapping.Get(curTyParam).isNone() })
     }
     let tyVars = if (let Some(fdTy) <- fd.GetTy()) {
         GetAllGenericTys(fdTy)
