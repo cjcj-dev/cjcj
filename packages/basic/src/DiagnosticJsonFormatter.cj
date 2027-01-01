@@ -75,11 +75,7 @@ public class DiagnosticJsonFormatter {
     private func byteOffset(source: Source, pos: Position): ?Int64 {
         if (pos.line < 1 || pos.line > source.lineOffsets.size || pos.column < 1) { return None }
         let start = source.lineOffsets[pos.line - 1]
-        var end = source.buffer.size
-        if (pos.line < source.lineOffsets.size) {
-            end = source.lineOffsets[pos.line] - 1
-            if (end > start && source.buffer[end - 1] == b'\r') { end-- }
-        }
+        let end = source.lineContentEnd(pos.line - 1)
         if (pos.column - 1 > end - start) { return None }
         return Some(start + (pos.column - 1))
     }
