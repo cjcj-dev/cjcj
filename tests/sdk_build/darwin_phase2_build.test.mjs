@@ -256,9 +256,8 @@ for (const { key, arch, python, triple } of targets) {
     assert.equal(stdx.env.CMAKE_TOOLCHAIN_FILE, undefined);
     assert.equal(stdx.env.LDFLAGS, `-fuse-ld=lld ${dir}/compiler-rt/libclang_rt.osx.a`);
     assert.doesNotMatch(`${stdx.env.CFLAGS} ${stdx.env.CXXFLAGS}`, /libclang_rt/);
-    const patch = calls.find((c) => c.cmd === 'git' && c.args[0] === 'apply');
-    assert.ok(patch.args[1].startsWith(repo + '/build/extras/'));
-    const builds = calls.filter((c) => c.args[0]?.endsWith('/tools-source/build.mjs') && c.args[1] === 'build');
+    assert.equal(calls.some((c) => c.cmd === 'git' && ['init', 'apply'].includes(c.args[0])), false);
+    const builds = calls.filter((c) => c.args[0]?.endsWith('/tools/build.mjs') && c.args[1] === 'build');
     assert.deepEqual(builds.map((c) => option(c.args, '--tool')[0]), tools);
     for (const { env } of builds) {
       assert.equal(env.CJCJ_DARWIN_TOOL_TARGET, triple);
@@ -677,12 +676,4 @@ test('a relocation test of a Darwin SDK is refused on Linux before any work', li
   assert.equal(child.status, 1);
   assert.match(child.stderr, /needs a macOS host/);
   assert.deepEqual(calls, []);
-});
-
-test('the tools patch takes every Darwin linker choice from the target', () => {
-  const patch = fs.readFileSync(repo + '/build/extras/darwin-x64-tools.patch', 'utf8');
-  const added = patch.split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).join('\n');
-  assert.doesNotMatch(added, /x86_64-apple-darwin/, 'must serve both architectures');
-  assert.match(added, /process\.platform==='linux'&&!darwinTarget/);
-  for (const tool of ['cjcompat', 'cjcov', 'cjpm', 'hle']) assert.ok(patch.includes(`b/packages/${tool}/build/build.mjs`), tool);
 });

@@ -647,22 +647,15 @@ async function buildExtras(options, darwinToolsSdk) {
       else await withDarwinWorkSdk(host, work + (darwinCross ? '/stage2-linux-' : '/stage2-arm64-'), buildStdX);
     } else await buildStdX(sdk);
   }
-  const toolsSource = src + '/tools';
-  const tools = darwinToolsSdk && !cjpmTools ? darwinToolsSdk + '/tools-source' : toolsSource;
+  const tools = src + '/tools';
   const buildSdk = darwinToolsSdk || sdk;
   const darwinTarget = darwinToolsSdk && HOST_TRIPLES[platform.platform];
   const targetNode = darwinTarget ? path.resolve(options['target-node']) : process.execPath;
   if (darwinTarget) {
-    // Keep the pinned checkout and the runnable host SDK intact. The tool recipes
+    // Keep the runnable host SDK intact. The tool recipes read CJCJ_DARWIN_TOOL_TARGET,
     // use the staged compiler and both tuples, and link against the final target frontend.
     // The stdx step above already overlaid the target tuple onto this same SDK copy.
     if (!(cjpmOnly || steps.includes('stdx'))) overlayDarwinStdTuple(sdk, buildSdk, platform.tuple);
-    copyTree(toolsSource, tools, {
-      filter: (file) => path.basename(file) !== '.git',
-      mode: fs.constants.COPYFILE_FICLONE,
-    });
-    run('git', ['init', '-q'], { cwd: tools });
-    run('git', ['apply', repo + '/build/extras/darwin-x64-tools.patch'], { cwd: tools });
     env = cleanSdkEnvironment(buildSdk, hostKey, env);
     if (darwinCross) env = darwinCrossEnvironment(darwinCross, env);
     env.CJCJ_DARWIN_TOOL_TARGET = darwinTarget;
@@ -767,7 +760,7 @@ async function buildExtras(options, darwinToolsSdk) {
   }
   if (steps.includes('tools')) {
     const sha = runCapture('git', ['-C', repo, 'rev-parse', 'HEAD']).trim();
-    const tsha = runCapture('git', ['-C', toolsSource, 'rev-parse', 'HEAD']).trim();
+    const tsha = runCapture('git', ['-C', tools, 'rev-parse', 'HEAD']).trim();
     const cjo = sdk + '/share/cjcj/cjo';
     const rc = sdk + '/share/cjcj/runtime_shim/cjc_runtime_config.o';
     const shim = sdk + '/share/cjcj/runtime_shim/cjselfhost_llvmshim.o';

@@ -2896,7 +2896,7 @@ test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 li
   const {calls,child}=darwinStage(dir,'build-extras',['--only','tools','--platform','darwin-x64','--sdk',out,
     '--host-sdk',parent,'--cjpm-sdk',cjpm,'--sources',src,'--cjbind',dir+'/cjbind','--target-node',node,'--jobs','1'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
-    if(args[0]?.endsWith('/tools-source/build.mjs')){
+    if(args[0]==='${src}/tools/build.mjs'){
       if(fs.readFileSync(env.CANGJIE_HOME+'/bin/cjc','utf8')!=='arm')throw Error('wrong compiler');
       if(fs.readFileSync(env.CANGJIE_HOME+'/lib/${macTuple}/marker','utf8')!=='intel')throw Error('wrong target inputs');
       if(env.PATH.split(':')[0]!==env.CANGJIE_HOME+'/bin'||env.PATH.includes('${out}/bin'))throw Error('wrong tool PATH');
@@ -2907,7 +2907,7 @@ test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 li
       }
     }`);
   assert.equal(child.status,0,child.stderr);
-  assert.ok(calls.some(c=>c.cmd==='git'&&c.args[0]==='apply'&&c.args[1].endsWith('/darwin-x64-tools.patch')));
+  assert.equal(calls.some(c=>c.cmd==='git'&&['init','apply'].includes(c.args[0])),false);
   const builds=calls.filter(c=>c.cmd===process.execPath&&c.args[1]==='build');
   assert.deepEqual(builds.map(c=>c.args[c.args.indexOf('--tool')+1]),tools);
   for(const c of builds)assert.equal(c.toolTarget,triple);
