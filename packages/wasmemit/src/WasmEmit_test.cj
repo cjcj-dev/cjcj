@@ -291,6 +291,56 @@ private func BuildEnumPayloadProbe(): Array<UInt8> {
     emitted.wasmBytes
 }
 
+// Returns a raw Int32 array filled through STORE_ELEMENT_REF, which array literals of
+// struct elements use, so the caller can inspect the header and element slots.
+private func BuildRawArrayElementProbe(): Array<UInt8> {
+    let types = ChirTypeArena()
+    let pkg = ChirArenaPackage(types, name: "rawelements")
+    let i32Ty = types.GetBuiltinTy(TypeKind.TYPE_INT32)
+    let i64Ty = types.GetBuiltinTy(TypeKind.TYPE_INT64)
+    let unitTy = types.GetUnitTy()
+    var rawRow = TypeSlot()
+    rawRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_RAWARRAY))
+    rawRow.auxBits = 1
+    let rawTy = types.InternType(rawRow, [i32Ty])
+    var refRow = TypeSlot()
+    refRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))
+    let refTy = types.InternType(refRow, [rawTy])
+    var fnRow = FuncSlot()
+    fnRow.name = types.strings.Intern("fill")
+    fnRow.sourceName = fnRow.name
+    fnRow.signature = types.GetFuncTy([i32Ty, i32Ty], refTy)
+    fnRow.defined = true
+    let fnId = types.AddFunction(fnRow)
+    let body = ChirFuncArena(types, functionId: fnId)
+    let group = body.CreateGroup()
+    let entry = body.CreateBlock(group)
+    body.SetRootGroup(group)
+    body.SetGroupEntry(group, entry)
+    let first = body.CreateValue(ARENA_PARAMETER, i32Ty, meta: 0)
+    let second = body.CreateValue(ARENA_PARAMETER, i32Ty, meta: 1)
+    let ret = body.CreateValue(ARENA_LOCAL, types.InternType(refRow, [refTy]))
+    body.SetGroupParameters(group, [first, second], returnValue: ret)
+    body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: ret, payload: [UInt64(refTy)])
+    let lenLiteral = body.CreateValue(ARENA_LITERAL, i64Ty, meta: types.InternIntConstant(i64Ty, 2))
+    let len = body.CreateValue(ARENA_LOCAL, i64Ty)
+    body.AppendExpr(entry, ExprKind.CONSTANT, [lenLiteral], result: len)
+    let array = body.CreateValue(ARENA_LOCAL, refTy)
+    body.AppendExpr(entry, ExprKind.RAW_ARRAY_ALLOCATE, [len], result: array, payload: [UInt64(i32Ty)])
+    for ((i, value) in [(0u64, first), (1u64, second)]) {
+        body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [value, array],
+            result: body.CreateValue(ARENA_LOCAL, unitTy), payload: [i])
+    }
+    body.AppendExpr(entry, ExprKind.STORE, [array, ret], result: body.CreateValue(ARENA_LOCAL, unitTy))
+    body.AppendExpr(entry, ExprKind.EXIT, [])
+    body.Freeze(verify: true)
+    pkg.AddFunctionBody(fnId, body)
+    let exports = HashMap<String, String>([("fill", "fill")])
+    let emitted = EmitChirPackageToWasm(pkg, options: WasmEmitOptions(exportMap: exports))
+    if (!emitted.ok) { throw Exception(String.join(emitted.diagnostics, delimiter: ", ")) }
+    emitted.wasmBytes
+}
+
 private func BuildAbsProbe(): WasmEmitResult {
     let types = ChirTypeArena()
     let pkg = ChirArenaPackage(types, name: "abs")
@@ -650,6 +700,12 @@ WebAssembly.instantiate(wasm, { cj: {
     // r0=10 (not 999), r1=100 (mutated via UNBOX_TO_REF), r2=30, scalarRead=20 => 160n
     assert.equal(e.probeBoxStruct(10n, 20n, 30n), 160n);
     process.stdout.write('ok');
+  } else if (mode === 'rawElements') {
+    const array = e.fill(-7, 42);
+    const view = new DataView(e.memory.buffer);
+    // Length, element size, then the packed elements.
+    assert.deepEqual([0, 4, 8, 12].map(offset => view.getInt32(array + offset, true)), [2, 4, -7, 42]);
+    process.stdout.write('ok');
   } else if (mode === 'enumPayload') {
     for (const flag of [0, 1]) {
       const args = [flag, -123456789, -(1n << 40n)];
@@ -989,6 +1045,11 @@ class WasmBinaryTest {
     @TestCase
     func enumPayloadsReadBackThroughConstructorTuple(): Unit {
         runProbe(BuildEnumPayloadProbe(), "enumPayload", "ok")
+    }
+
+    @TestCase
+    func rawArrayElementStoresSkipTheHeader(): Unit {
+        runProbe(BuildRawArrayElementProbe(), "rawElements", "ok")
     }
 
     @TestCase

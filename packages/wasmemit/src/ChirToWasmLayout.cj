@@ -402,6 +402,15 @@ extend ChirWasmEmitter {
                     return (0u32, elem)
                 }
                 return (UInt32(idx) * stride, elem)
+            case TypeKind.TYPE_RAWARRAY =>
+                // Elements follow the eight-byte length and element-size header.
+                let elem = if (row.argLen > 0u32) { types.TypeArgument(baseTy, 0u32) } else { ARENA_INVALID_ID }
+                let stride = fieldStorageSize(elem)
+                if (idx < 0 || idx > Int64((UInt32.Max - 8u32) / stride)) {
+                    errors.add("raw array offset exceeds wasm32 address space")
+                    return (8u32, elem)
+                }
+                return (8u32 + UInt32(idx) * stride, elem)
             case _ =>
                 return (UInt32(idx * 8), ARENA_INVALID_ID)
         }
