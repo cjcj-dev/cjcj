@@ -5,6 +5,14 @@ import std.fs.*
 import std.process.{execute, executeWithOutput}
 import cjcj::incremental_compilation.AtomicWriteBytes
 
+/**
+ * WASI 0.3 component encoding.
+ *
+ * wasm-tools 1.217 encodes everything a core module needs from WASI 0.2 (wasi-libc imports 0.2 sockets and the
+ * Preview 1 adapter), but knows nothing about Component Model async. The driver therefore gives it a placeholder
+ * adapter for cjcj:wasip3/async. EncodeP3Component swaps the placeholder for a table of trampolines and appends
+ * the 0.3 imports, canonical async built-ins and async lifts. Appending keeps all existing indices valid.
+ */
 let P3_RUN_INTERFACE: String = "wasi:cli/run@0.3.0"
 let P3_CLOCK_INTERFACE: String = "wasi:clocks/monotonic-clock@0.3.0"
 let P3_SOCKETS_TYPES_INTERFACE: String = "wasi:sockets/types@0.3.0"

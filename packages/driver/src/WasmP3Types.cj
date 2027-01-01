@@ -16,23 +16,23 @@ let P3_PRIM_U64 = P3ValType.Prim(0x77)
 let P3_PRIM_STRING = P3ValType.Prim(0x73)
 
 func WriteP3ValType(out: WasmWriter, vt: P3ValType): WasmWriter {
-    return match (vt) {
+    match (vt) {
         case Prim(code) => out.Byte(code)
         case Idx(index) => WriteSleb33(out, index)
     }
 }
 
-func P3Own(resIdx: Int64): WasmWriter { return WasmWriter().Byte(0x69).Unsigned(resIdx) }
+func P3Own(resIdx: Int64): WasmWriter { WasmWriter().Byte(0x69).Unsigned(resIdx) }
 
-func P3Borrow(resIdx: Int64): WasmWriter { return WasmWriter().Byte(0x68).Unsigned(resIdx) }
+func P3Borrow(resIdx: Int64): WasmWriter { WasmWriter().Byte(0x68).Unsigned(resIdx) }
 
-func P3Option(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Byte(0x6b), vt) }
+func P3Option(vt: P3ValType): WasmWriter { WriteP3ValType(WasmWriter().Byte(0x6b), vt) }
 
-func P3List(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Byte(0x70), vt) }
+func P3List(vt: P3ValType): WasmWriter { WriteP3ValType(WasmWriter().Byte(0x70), vt) }
 
-func P3Stream(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Bytes([0x66, 1]), vt) }
+func P3Stream(vt: P3ValType): WasmWriter { WriteP3ValType(WasmWriter().Bytes([0x66, 1]), vt) }
 
-func P3Future(vt: P3ValType): WasmWriter { return WriteP3ValType(WasmWriter().Bytes([0x65, 1]), vt) }
+func P3Future(vt: P3ValType): WasmWriter { WriteP3ValType(WasmWriter().Bytes([0x65, 1]), vt) }
 
 func P3Tuple(vts: Array<P3ValType>): WasmWriter {
     let out = WasmWriter().Byte(0x6f).Unsigned(vts.size)

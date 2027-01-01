@@ -194,7 +194,7 @@ extend DIBuilder {
                 }
                 return cached
             }
-            let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
+            let boxOffset = BoxHeaderBits(boxTy)
             let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
             let name = if (enumTy.IsOption()) { GenerateCustomTypeName(enumTy, needPkgPrefix: false) } else {
                 "E2$" + GenerateCustomTypeName(enumTy, needPkgPrefix: false)
@@ -250,7 +250,7 @@ extend DIBuilder {
             let name = if (enumTy.IsOption()) { GenerateCustomTypeName(enumTy, needPkgPrefix: false) } else {
                 "E2$" + GenerateCustomTypeName(enumTy, needPkgPrefix: false)
             }
-            let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
+            let boxOffset = BoxHeaderBits(boxTy)
             let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             2u64 * pointerBits + boxOffset, 0u32, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
             if (let Some(box) <- boxTy) {
@@ -284,7 +284,7 @@ extend DIBuilder {
         let name = if (enumTy.IsOption()) { GenerateCustomTypeName(enumTy, needPkgPrefix: false) } else {
             "E2$" + GenerateCustomTypeName(enumTy, needPkgPrefix: false)
         }
-        let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
+        let boxOffset = BoxHeaderBits(boxTy)
         let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             totalSize + boxOffset, AlignmentInBits(cgType), FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
         if (cgMod.GetArenaCGType(enumTy).IsOptionLikeStructNiche()) {

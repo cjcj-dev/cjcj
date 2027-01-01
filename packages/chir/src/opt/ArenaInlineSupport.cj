@@ -41,7 +41,7 @@ func ArenaSetFuncAttr(types: ChirTypeArena, id: FuncId, attr: Attribute): Unit {
 }
 
 func ArenaIsConstructorFunc(types: ChirTypeReader, fn: FuncSlot): Bool {
-    return !IsStaticInitFunc(types, fn) &&
+    !IsStaticInitFunc(types, fn) &&
         (fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
         fn.kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) ||
         fn.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)) ||
@@ -104,7 +104,7 @@ func ArenaOptRetargetReturnSlots(body: ChirFuncArena, from: ValId, to: ValId): U
 }
 
 func ArenaInlineIntrinsicThrowingForm(body: ChirBodyReader, expr: ExprId): ExprKind {
-    return match (ArenaPayloadIntrinsic(body, expr)) {
+    match (ArenaPayloadIntrinsic(body, expr)) {
         case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SET | IntrinsicKind.VARRAY_GET |
             IntrinsicKind.VARRAY_SET |
             IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA | IntrinsicKind.ARRAY_RELEASE_RAW_DATA => ExprKind.TRY_INTRINSIC

@@ -142,7 +142,7 @@ class ArenaInlineExpansion {
     }
 
     private func IsConcrete(id: ChirTypeId): Bool {
-        return Int64(id) < concreteTypes.size && concreteTypes[Int64(id)]
+        Int64(id) < concreteTypes.size && concreteTypes[Int64(id)]
     }
 
     private func RegisterType(id: ChirTypeId, thisType: ChirTypeId): Unit {
@@ -455,7 +455,7 @@ class ArenaInlineExpansion {
     // terminators need handler composition to preserve the caller's catches.
     private func ThrowingForm(body: ChirBodyReader, expr: ExprId, kind: ExprKind,
         substitute!: Bool = false): ExprKind {
-        return match (kind) {
+        match (kind) {
             case ExprKind.APPLY =>
                 let value = body.Operand(expr, 0)
                 let raw = body.ReadValue(value).typeId

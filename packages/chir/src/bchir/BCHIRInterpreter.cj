@@ -34,7 +34,7 @@ public class BCHIRInterpreter {
 
 extend BCHIRInterpreter {
     public func RequiresRuntimeFinalizerRegistration(): Bool {
-        return requiresRuntimeFinalizerRegistration
+        requiresRuntimeFinalizerRegistration
     }
 
     public func Run(baseIndex!: Int64 = 0, expectsReturn!: Bool = true): IResult {
@@ -543,7 +543,7 @@ extend BCHIRInterpreter {
         return IException(InterpreterValue.MakeInvalid())
     }
 
-    public func GetBCHIR(): BCHIR { return bchir }
+    public func GetBCHIR(): BCHIR { bchir }
 
     private func EnterCall(opCode: OpCode, pc: Int64, argCount: Int64): Bool {
         if (interpStack.CtrlSize() >= MAX_CALL_DEPTH) {
@@ -558,7 +558,7 @@ extend BCHIRInterpreter {
     }
 
     static func FitsStringLength(size: Int64): Bool {
-        return size >= 0 && size <= Int64(UInt32.Max)
+        size >= 0 && size <= Int64(UInt32.Max)
     }
 
     // C++: CHIR/Interpreter/BCHIRInterpreter.cpp:617-650.
@@ -592,7 +592,7 @@ extend BCHIRInterpreter {
     }
 
     public func DereferenceValue(value: InterpreterValue): Option<InterpreterValue> {
-        return DereferencePointer(value)
+        DereferencePointer(value)
     }
 
     public func SetGlobalVars(values: HashMap<Int64, InterpreterValue>): Unit {
@@ -722,6 +722,6 @@ extend BCHIRInterpreter {
     }
 
     private func ValueToResult(value: InterpreterValue): IResult {
-        return ISuccess(value)
+        ISuccess(value)
     }
 }

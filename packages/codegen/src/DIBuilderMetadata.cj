@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import cjcj::chir.*
 import std.collection.*
 
 let DW_ATE_signed: UInt32 = 5u32
@@ -68,7 +67,7 @@ extend DIBuilder {
     // same name and layout; completing one must not replace the other's members.
     func createForwardStruct(scope: LLVMMetadataRef, name: String, file: LLVMMetadataRef,
         lineNo: UInt32, sizeInBits: UInt64, alignInBits: UInt32, flags: UInt32, identifier: String): LLVMMetadataRef {
-        return replaceWithDistinct(createReplaceableCompositeType(DW_TAG_structure_type, name, scope,
+        replaceWithDistinct(createReplaceableCompositeType(DW_TAG_structure_type, name, scope,
             file, lineNo, 0u32, sizeInBits, alignInBits, flags, identifier))
     }
 
@@ -107,12 +106,12 @@ extend DIBuilder {
     }
 
     func getOrCreateSubrange(lowerBound: Int64, count: Int64): LLVMMetadataRef {
-        return unsafe { LLVMDIBuilderGetOrCreateSubrange(raw, lowerBound, count) }
+        unsafe { LLVMDIBuilderGetOrCreateSubrange(raw, lowerBound, count) }
     }
 
     func createArrayType(sizeInBits: UInt64, alignInBits: UInt32, ty: LLVMMetadataRef,
         subscripts: LLVMMetadataRef): LLVMMetadataRef {
-        return unsafe { LLVMSelfhostDIBuilderCreateArrayType(raw, sizeInBits, alignInBits, ty, subscripts) }
+        unsafe { LLVMSelfhostDIBuilderCreateArrayType(raw, sizeInBits, alignInBits, ty, subscripts) }
     }
 
     func createReplaceableCompositeType(tag: UInt32, name: String, scope: LLVMMetadataRef,
@@ -131,11 +130,11 @@ extend DIBuilder {
     }
 
     func replaceWithDistinct(composite: LLVMMetadataRef): LLVMMetadataRef {
-        return unsafe { LLVMSelfhostMDNodeReplaceWithDistinct(composite) }
+        unsafe { LLVMSelfhostMDNodeReplaceWithDistinct(composite) }
     }
 
     func replaceArrays(composite: LLVMMetadataRef, elements: LLVMMetadataRef): LLVMMetadataRef {
-        return unsafe { LLVMSelfhostDIBuilderReplaceArrays(raw, composite, elements) }
+        unsafe { LLVMSelfhostDIBuilderReplaceArrays(raw, composite, elements) }
     }
 
     func createNameSpace(scope: LLVMMetadataRef, name: String, exportSymbols: Bool): LLVMMetadataRef {
@@ -151,7 +150,7 @@ extend DIBuilder {
 
     func createInheritance(ty: LLVMMetadataRef, baseTy: LLVMMetadataRef, baseOffset: UInt64,
         vbPtrOffset: UInt32, flags: UInt32): LLVMMetadataRef {
-        return unsafe { LLVMDIBuilderCreateInheritance(raw, ty, baseTy, baseOffset, vbPtrOffset, flags) }
+        unsafe { LLVMDIBuilderCreateInheritance(raw, ty, baseTy, baseOffset, vbPtrOffset, flags) }
     }
 
     func createEnumerator(name: String, value: Int64): LLVMMetadataRef {
@@ -193,10 +192,8 @@ extend DIBuilder {
         }
         try (elementsPtr = LibC.malloc<LLVMMetadataRef>(count: Int64(count)).asResource()) {
             let actual = unsafe { LLVMSelfhostDICompositeTypeGetElements(composite, elementsPtr.value, count) }
-            var idx: UIntNative = 0
-            while (idx < actual) {
-                result.add(unsafe { (elementsPtr.value + Int64(idx)).read() })
-                idx++
+            for (idx in 0..Int64(actual)) {
+                result.add(unsafe { (elementsPtr.value + idx).read() })
             }
         }
         return result
@@ -233,7 +230,7 @@ extend DIBuilder {
     }
 
     func createNullPtrType(): LLVMMetadataRef {
-        return unsafe { LLVMDIBuilderCreateNullPtrType(raw) }
+        unsafe { LLVMDIBuilderCreateNullPtrType(raw) }
     }
 
     func createMemberType(scope: LLVMMetadataRef, name: String, file: LLVMMetadataRef, lineNo: UInt32,

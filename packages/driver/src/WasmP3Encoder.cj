@@ -4,16 +4,13 @@ import std.collection.*
 
 // Component index spaces. The first four match the binary core sort codes.
 let P3_CORE_FUNC: Int64 = 0
-
 let P3_CORE_TABLE: Int64 = 1
 let P3_CORE_MEMORY: Int64 = 2
 let P3_CORE_TYPE: Int64 = 4
 let P3_CORE_MODULE: Int64 = 5
 let P3_CORE_INSTANCE: Int64 = 6
-
 // Component sorts 1 to 5 follow in order.
 let P3_FUNC: Int64 = 7
-
 let P3_VALUE: Int64 = 8
 let P3_TYPE: Int64 = 9
 let P3_COMPONENT: Int64 = 10
@@ -165,7 +162,7 @@ class P3ComponentEncoder {
             if (sort > 5) { throw WasmP3Error("unsupported sort in component") }
             return P3_FUNC + sort - 1
         }
-        return match (items.Byte()) {
+        match (items.Byte()) {
             case 0 => P3_CORE_FUNC
             case 1 => P3_CORE_TABLE
             case 2 => P3_CORE_MEMORY
@@ -327,7 +324,7 @@ class P3ComponentEncoder {
         return Added(P3_FUNC)
     }
 
-    private func ResultType(): Int64 { return DefineType(WasmWriter().Bytes([0x6a, 0, 0])) }
+    private func ResultType(): Int64 { DefineType(WasmWriter().Bytes([0x6a, 0, 0])) }
 
     private func TaskReturn(): Int64 {
         if (taskReturn < 0) {
@@ -338,19 +335,19 @@ class P3ComponentEncoder {
 
     // Stream and future copies are async and read or write core memory.
     private func Copy(code: Int64, element: Int64): Int64 {
-        return Canon(WasmWriter().Byte(code).Unsigned(element).Bytes([2, 6, 3]).Unsigned(memory))
+        Canon(WasmWriter().Byte(code).Unsigned(element).Bytes([2, 6, 3]).Unsigned(memory))
     }
 
     // Synchronous, so the runtime may release the buffer as soon as the call returns.
     private func Cancel(code: Int64, element: Int64): Int64 {
-        return Canon(WasmWriter().Byte(code).Unsigned(element).Byte(0))
+        Canon(WasmWriter().Byte(code).Unsigned(element).Byte(0))
     }
 
     private func AsyncBuiltin(slot: Int64): Int64 {
         let name = P3_ASYNC_FUNCS[slot][0]
         if (name.startsWith("stream-") && stream < 0) { stream = DefineType(WasmWriter().Bytes([0x66, 1, 0x7d])) }
         if (name.startsWith("future-") && future < 0) { future = DefineType(WasmWriter().Bytes([0x65, 1, 0x79])) }
-        return match (name) {
+        match (name) {
             case "waitable-set-new" => Canon(WasmWriter().Byte(0x1f))
             case "waitable-set-wait" => Canon(WasmWriter().Bytes([0x20, 0]).Unsigned(memory))
             case "waitable-set-poll" => Canon(WasmWriter().Bytes([0x21, 0]).Unsigned(memory))
@@ -446,7 +443,7 @@ class P3ComponentEncoder {
 
     private func SocketsBuiltin(slot: Int64): Int64 {
         let name = P3_SOCKETS_FUNCS[slot][0]
-        return match (name) {
+        match (name) {
             case "tcp-create" => SocketLower("[static]tcp-socket.create")
             case "tcp-bind" => SocketLower("[method]tcp-socket.bind")
             case "tcp-connect" => SocketLower("[method]tcp-socket.connect", isAsync: true)
@@ -666,9 +663,9 @@ class P3ComponentEncoder {
     }
 
     func HasRun(anyVersion!: Bool = true): Bool {
-        return if (anyVersion) { !runInstances.isEmpty() } else { runInstances.contains(P3_RUN_INTERFACE) }
+        if (anyVersion) { !runInstances.isEmpty() } else { runInstances.contains(P3_RUN_INTERFACE) }
     }
-    func HasImport(name: String): Bool { return importNames.contains(name) }
-    func HasExport(name: String): Bool { return exportNames.contains(name) }
-    func Finish(): Array<UInt8> { return out.ToArray() }
+    func HasImport(name: String): Bool { importNames.contains(name) }
+    func HasExport(name: String): Bool { exportNames.contains(name) }
+    func Finish(): Array<UInt8> { out.ToArray() }
 }

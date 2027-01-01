@@ -305,14 +305,10 @@ extend ArenaRangeAnalysis {
         inputs.reached[Int64(block)] = true
         if (!narrowing) { work.Schedule(block) }
     }
-
     public func IsReachable(block: BlockId): Bool { inputs.reached[Int64(block)] }
-
     func StructuralOrder(): ArenaBlockOrder { work.order }
-
     @When[test]
     func VisitCount(block: BlockId): Int64 { visits[Int64(block)] }
-
     public func Range(value: ValId): ArenaInterval { state[ArenaIndexOfValue(value)] }
 
     func Write(i: Int64, raw: ArenaInterval): Unit {
@@ -346,10 +342,7 @@ extend ArenaRangeAnalysis {
             case ArenaAggFact.TupleExpr(te) =>
                 let count = Int64(body.FirstSuccessor(te))
                 let elems = Array<Option<ArenaGlobalConst>>(count, { k => ExportConst(body.Operand(te, UInt32(k)), depth: depth + 1) })
-                for (elem in elems) {
-                    if (elem.isSome()) { return Some(ArenaGlobalConst.Aggregate(elems)) }
-                }
-                return None
+                return if (elems.any({ elem => elem.isSome() })) { Some(ArenaGlobalConst.Aggregate(elems)) } else { None }
             case ArenaAggFact.Global(_, _, gc) => return Some(gc)
             case _ => return None
         }

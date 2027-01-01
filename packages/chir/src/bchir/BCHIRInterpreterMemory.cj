@@ -1,6 +1,5 @@
 package cjcj::chir.bchir
 
-import cjcj::chir.*
 import std.collection.*
 
 extend BCHIRInterpreter {
@@ -41,7 +40,7 @@ extend BCHIRInterpreter {
     }
 
     private func PointerRootValue(pointer: InterpreterValue): Option<InterpreterValue> {
-        return match (pointer.GetPointerRootKind()) {
+        match (pointer.GetPointerRootKind()) {
             case InterpreterPointerRootKind.PARENA => arena.Get(pointer.GetPointerIndex())
             case InterpreterPointerRootKind.PGLOBAL =>
                 if (env.IsGlobalIndexValid(pointer.GetPointerIndex())) {
@@ -54,7 +53,7 @@ extend BCHIRInterpreter {
     }
 
     private func StorePointerRootValue(pointer: InterpreterValue, value: InterpreterValue): Bool {
-        return match (pointer.GetPointerRootKind()) {
+        match (pointer.GetPointerRootKind()) {
             case InterpreterPointerRootKind.PARENA => arena.Set(pointer.GetPointerIndex(), value)
             case InterpreterPointerRootKind.PGLOBAL =>
                 env.IsGlobalIndexValid(pointer.GetPointerIndex()) && env.SetGlobal(pointer.GetPointerIndex(), value)

@@ -1,7 +1,6 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
-import std.collection.ArrayList
 
 enum ArenaArrayMethod {
     | Other

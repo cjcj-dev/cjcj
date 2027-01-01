@@ -5,7 +5,7 @@ import cjcj::utils.OverflowStrategy
 import std.collection.*
 
 func IntOpKind(opCode: OpCode): InterpreterValueKind {
-    return match (opCode) {
+    match (opCode) {
         case OpCode.INT8 => InterpreterValueKind.IINT8
         case OpCode.INT16 => InterpreterValueKind.IINT16
         case OpCode.INT32 => InterpreterValueKind.IINT32
@@ -15,7 +15,7 @@ func IntOpKind(opCode: OpCode): InterpreterValueKind {
 }
 
 func UIntOpKind(opCode: OpCode): InterpreterValueKind {
-    return match (opCode) {
+    match (opCode) {
         case OpCode.UINT8 => InterpreterValueKind.IUINT8
         case OpCode.UINT16 => InterpreterValueKind.IUINT16
         case OpCode.UINT32 => InterpreterValueKind.IUINT32
@@ -25,7 +25,7 @@ func UIntOpKind(opCode: OpCode): InterpreterValueKind {
 }
 
 func FloatOpKind(opCode: OpCode): InterpreterValueKind {
-    return match (opCode) {
+    match (opCode) {
         case OpCode.FLOAT16 => InterpreterValueKind.IFLOAT16
         case OpCode.FLOAT32 => InterpreterValueKind.IFLOAT32
         case _ => InterpreterValueKind.IFLOAT64
@@ -33,20 +33,20 @@ func FloatOpKind(opCode: OpCode): InterpreterValueKind {
 }
 
 func IsSmallIntOp(opCode: OpCode): Bool {
-    return opCode == OpCode.INT8 || opCode == OpCode.INT16 || opCode == OpCode.INT32
+    opCode == OpCode.INT8 || opCode == OpCode.INT16 || opCode == OpCode.INT32
 }
 
 func IsSmallUIntOp(opCode: OpCode): Bool {
-    return opCode == OpCode.UINT8 || opCode == OpCode.UINT16 || opCode == OpCode.UINT32
+    opCode == OpCode.UINT8 || opCode == OpCode.UINT16 || opCode == OpCode.UINT32
 }
 
 func IsUnaryOp(opCode: OpCode): Bool {
-    return opCode == OpCode.UN_NEG || opCode == OpCode.UN_NEG_EXC || opCode == OpCode.UN_NOT || opCode == OpCode.UN_BITNOT ||
+    opCode == OpCode.UN_NEG || opCode == OpCode.UN_NEG_EXC || opCode == OpCode.UN_NOT || opCode == OpCode.UN_BITNOT ||
         opCode == OpCode.UN_INC || opCode == OpCode.UN_DEC
 }
 
 func IsBinaryOp(opCode: OpCode): Bool {
-    return opCode == OpCode.BIN_ADD || opCode == OpCode.BIN_SUB || opCode == OpCode.BIN_MUL ||
+    opCode == OpCode.BIN_ADD || opCode == OpCode.BIN_SUB || opCode == OpCode.BIN_MUL ||
         opCode == OpCode.BIN_DIV || opCode == OpCode.BIN_MOD || opCode == OpCode.BIN_EXP ||
         opCode == OpCode.BIN_ADD_EXC || opCode == OpCode.BIN_SUB_EXC || opCode == OpCode.BIN_MUL_EXC ||
         opCode == OpCode.BIN_DIV_EXC || opCode == OpCode.BIN_MOD_EXC || opCode == OpCode.BIN_EXP_EXC ||
@@ -66,7 +66,7 @@ func BinaryTypeKind(op: OpCode, cell: Int64): Option<TypeKind> {
 }
 
 func TypeKindFromCell(cell: Int64): Option<TypeKind> {
-    return match (cell) {
+    match (cell) {
         case 1 => TypeKind.TYPE_INT8
         case 2 => TypeKind.TYPE_INT16
         case 3 => TypeKind.TYPE_INT32
@@ -88,7 +88,7 @@ func TypeKindFromCell(cell: Int64): Option<TypeKind> {
 }
 
 func OverflowStrategyFromCell(cell: Int64): Option<OverflowStrategy> {
-    return match (cell) {
+    match (cell) {
         case 0 => OverflowStrategy.NA
         case 1 => OverflowStrategy.CHECKED
         case 2 => OverflowStrategy.WRAPPING

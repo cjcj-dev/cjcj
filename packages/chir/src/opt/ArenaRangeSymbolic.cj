@@ -6,7 +6,6 @@ import cjcj::utils.OverflowStrategy
 // Order relations have no fixed-width subtraction, so they also cover
 // comparisons whose mathematical difference would overflow the operand type.
 let ARENA_ORDER_LT: UInt8 = 1
-
 let ARENA_ORDER_EQ: UInt8 = 2
 let ARENA_ORDER_GT: UInt8 = 4
 let ARENA_ORDER_UNKNOWN: UInt8 = 7
@@ -23,21 +22,20 @@ func ArenaOrderMask(kind: ExprKind): UInt8 {
 }
 
 func ArenaReverseOrder(mask: UInt8): UInt8 {
-    return ((mask & ARENA_ORDER_LT) << 2) | (mask & ARENA_ORDER_EQ) | ((mask & ARENA_ORDER_GT) >> 2)
+    ((mask & ARENA_ORDER_LT) << 2) | (mask & ARENA_ORDER_EQ) | ((mask & ARENA_ORDER_GT) >> 2)
 }
 
 let ARENA_MAX_SYMBOLIC_GAP: Int64 = 1_000_000_000
-
 // Cap transitive difference-bound graph lookups so queries stay O(1)-bounded even on huge functions.
 private let ARENA_MAX_DIFF_BRIDGE_EDGES: Int64 = 64
 
 extend ArenaRangeAnalysis {
     func SymbolicPair(left: Int64, right: Int64): UInt64 {
-        return (UInt64(min(left, right)) << 32) | UInt64(max(left, right))
+        (UInt64(min(left, right)) << 32) | UInt64(max(left, right))
     }
 
     func DirectedPair(left: Int64, right: Int64): UInt64 {
-        return (UInt64(left) << 32) | UInt64(right)
+        (UInt64(left) << 32) | UInt64(right)
     }
 
     func ForgetSymbolic(index: Int64): Unit {
@@ -106,7 +104,7 @@ extend ArenaRangeAnalysis {
     }
 
     func MayMutateHeap(e: ExprId, kind: ExprKind): Bool {
-        return match (kind) {
+        match (kind) {
             case ExprKind.STORE =>
                 let dst = ArenaIndexOfValue(body.Operand(e, 1))
                 !cells[dst] && !aggregateCells[dst]

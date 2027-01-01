@@ -10,7 +10,7 @@ private func IsTypecastOverflowForFloat(value: Float64, targetKind: TypeKind): B
     if (value.isNaN() || value.isInf()) {
         return true
     }
-    return match (targetKind) {
+    match (targetKind) {
         case TypeKind.TYPE_INT8 => value < Float64(Int8.Min) || value > Float64(Int8.Max)
         case TypeKind.TYPE_INT16 => value < Float64(Int16.Min) || value > Float64(Int16.Max)
         case TypeKind.TYPE_INT32 => value < Float64(Int32.Min) || value > Float64(Int32.Max)
@@ -26,7 +26,7 @@ private func IsTypecastOverflowForFloat(value: Float64, targetKind: TypeKind): B
 }
 
 private func FloatCastMinInt(targetKind: TypeKind): Int64 {
-    return match (targetKind) {
+    match (targetKind) {
         case TypeKind.TYPE_INT8 => Int64(Int8.Min)
         case TypeKind.TYPE_INT16 => Int64(Int16.Min)
         case TypeKind.TYPE_INT32 => Int64(Int32.Min)
@@ -36,7 +36,7 @@ private func FloatCastMinInt(targetKind: TypeKind): Int64 {
 }
 
 private func FloatCastMaxInt(targetKind: TypeKind): Int64 {
-    return match (targetKind) {
+    match (targetKind) {
         case TypeKind.TYPE_INT8 => Int64(Int8.Max)
         case TypeKind.TYPE_INT16 => Int64(Int16.Max)
         case TypeKind.TYPE_INT32 => Int64(Int32.Max)
@@ -199,7 +199,7 @@ private func CastFloatToTypeKind(raw: Float64, targetKind: TypeKind, is32BitPoin
 }
 
 private func IntegerValueForTypeKind(targetKind: TypeKind, raw: Int64, is32BitPointer: Bool): Option<InterpreterValue> {
-    return match (targetKind) {
+    match (targetKind) {
         case TypeKind.TYPE_INT8 => InterpreterValue.MakeInt(InterpreterValueKind.IINT8, TruncateSigned(raw, 8))
         case TypeKind.TYPE_INT16 => InterpreterValue.MakeInt(InterpreterValueKind.IINT16, TruncateSigned(raw, 16))
         case TypeKind.TYPE_INT32 => InterpreterValue.MakeInt(InterpreterValueKind.IINT32, TruncateSigned(raw, 32))
@@ -215,7 +215,7 @@ private func IntegerValueForTypeKind(targetKind: TypeKind, raw: Int64, is32BitPo
 }
 
 private func FloatValueForTypeKind(targetKind: TypeKind, raw: Float64): Option<InterpreterValue> {
-    return match (targetKind) {
+    match (targetKind) {
         case TypeKind.TYPE_FLOAT16 => InterpreterValue.MakeFloat(InterpreterValueKind.IFLOAT16, raw)
         case TypeKind.TYPE_FLOAT32 => InterpreterValue.MakeFloat(InterpreterValueKind.IFLOAT32, raw)
         case TypeKind.TYPE_FLOAT64 => InterpreterValue.MakeFloat(InterpreterValueKind.IFLOAT64, raw)
@@ -224,7 +224,7 @@ private func FloatValueForTypeKind(targetKind: TypeKind, raw: Float64): Option<I
 }
 
 func SizedIntegerKind(kind: TypeKind, is32BitPointer: Bool): TypeKind {
-    return match (kind) {
+    match (kind) {
         case TypeKind.TYPE_INT_NATIVE => if (is32BitPointer) { TypeKind.TYPE_INT32 } else { TypeKind.TYPE_INT64 }
         case TypeKind.TYPE_UINT_NATIVE => if (is32BitPointer) { TypeKind.TYPE_UINT32 } else { TypeKind.TYPE_UINT64 }
         case _ => kind
@@ -350,7 +350,7 @@ extend BCHIRInterpreter {
         if (IsFloatTypeKind(targetKind)) {
             return CastValueToTypeKind(value, sourceKind, targetKind, strategy, is32BitPointer)
         }
-        FailWith(opIndex, "interpreter cannot perform integer typecast",
+        FailWith(opIndex,
             BasicDiagKindRefactor.interp_cannot_interp_node, "InterpretTypeCastForInt")
         return None
     }
@@ -364,7 +364,7 @@ extend BCHIRInterpreter {
         if (IsFloatTypeKind(targetKind)) {
             return CastValueToTypeKind(value, sourceKind, targetKind, strategy, is32BitPointer)
         }
-        FailWith(opIndex, "interpreter cannot perform float typecast",
+        FailWith(opIndex,
             BasicDiagKindRefactor.interp_cannot_interp_node, "InterpretTypeCastForFloat")
         return None
     }

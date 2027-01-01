@@ -16,6 +16,11 @@ func ClosureSignature(ty: ArenaTypeRef): (ArrayList<ArenaTypeRef>, ArenaTypeRef)
     return (params, signature.GetReturnType())
 }
 
+// A boxed value follows the object header, which is padded to eight bytes on every target.
+func BoxHeaderBits(boxTy: Option<ArenaTypeRef>): UInt64 {
+    if (boxTy.isSome()) { 64u64 } else { 0u64 }
+}
+
 extend DIBuilder {
     func CreateFuncType(funcType: ArenaTypeRef, isImported!: Bool = false, hasThis!: Bool = false): LLVMMetadataRef {
         let eltTys = ArrayList<LLVMMetadataRef>()
@@ -93,19 +98,19 @@ extend DIBuilder {
                 TypeKind.TYPE_INT64 | TypeKind.TYPE_INT_NATIVE => encoding = DW_ATE_signed
             case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => encoding = DW_ATE_float
             case TypeKind.TYPE_BOOLEAN => encoding = DW_ATE_boolean
-            case TypeKind.TYPE_FUNC => return CreateVarFuncType((ty))
+            case TypeKind.TYPE_FUNC => return CreateVarFuncType(ty)
             case TypeKind.TYPE_TUPLE =>
                 return CreateTupleType((baseTy), boxTy)
-            case TypeKind.TYPE_RAWARRAY => return CreateArrayType((ty))
-            case TypeKind.TYPE_VARRAY => return CreateVArrayType((ty))
-            case TypeKind.TYPE_CPOINTER => return CreateCPointerType((ty))
-            case TypeKind.TYPE_CSTRING => return CreateCStringType((ty))
-            case TypeKind.TYPE_CLASS => return CreateClassType((ty))
+            case TypeKind.TYPE_RAWARRAY => return CreateArrayType(ty)
+            case TypeKind.TYPE_VARRAY => return CreateVArrayType(ty)
+            case TypeKind.TYPE_CPOINTER => return CreateCPointerType(ty)
+            case TypeKind.TYPE_CSTRING => return CreateCStringType(ty)
+            case TypeKind.TYPE_CLASS => return CreateClassType(ty)
             case TypeKind.TYPE_STRUCT =>
                 return CreateStructType((baseTy), boxTy: boxTy)
             case TypeKind.TYPE_ENUM =>
                 return CreateEnumType((baseTy), boxTy: boxTy)
-            case TypeKind.TYPE_GENERIC => return CreateGenericType((ty))
+            case TypeKind.TYPE_GENERIC => return CreateGenericType(ty)
             case TypeKind.TYPE_INVALID => return createNullPtrType()
             case _ => return createNullPtrType()
         }
@@ -142,7 +147,7 @@ extend DIBuilder {
     }
 
     func AlignmentInBits(ty: LLVMTypeRef): UInt32 {
-        return cgMod.GetABITypeAlignment(ty) * 8u32
+        cgMod.GetABITypeAlignment(ty) * 8u32
     }
 
     func MemberAlignmentInBits(record: LLVMTypeRef, field: LLVMTypeRef): UInt32 {
@@ -318,7 +323,7 @@ extend DIBuilder {
             return fwdDecl
         }
         // Tuple type is a temporary type which do no have fixed definition file & line.
-        let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
+        let boxOffset = BoxHeaderBits(boxTy)
         let totalSize = GetTypeSize(llvmType) + boxOffset
         var fwdDecl = createForwardStruct(scope, tupleTypeName, diFile, 0u32,
             totalSize, AlignmentInBits(llvmType), FlagZero, "$" + boxOffset.toString() + "_" + identifier)
@@ -387,7 +392,7 @@ extend DIBuilder {
 
     private func CreateMemberPointerType(pointeeType: LLVMMetadataRef, classType: LLVMMetadataRef, sizeInBits: UInt64,
         alignInBits: UInt32, flags: UInt32): LLVMMetadataRef {
-        return unsafe {
+        unsafe {
             LLVMDIBuilderCreateMemberPointerType(raw, pointeeType, classType, sizeInBits, alignInBits, flags)
         }
     }
@@ -412,7 +417,7 @@ extend DIBuilder {
     }
 
     func CreateTypeInfoMember(fwdDecl: LLVMMetadataRef, diFile: LLVMMetadataRef): LLVMMetadataRef {
-        return createMemberType(fwdDecl, "$ti", diFile, 0u32, pointerBits, 0u32, 0u64, FlagZero,
+        createMemberType(fwdDecl, "$ti", diFile, 0u32, pointerBits, 0u32, 0u64, FlagZero,
             CreateRefType())
     }
 }

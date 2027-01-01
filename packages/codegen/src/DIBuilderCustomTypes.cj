@@ -42,7 +42,7 @@ extend DIBuilder {
     }
 
     private func GetClassSize(classLayout: LLVMTypeRef): UInt64 {
-        return GetTypeSize(classLayout)
+        GetTypeSize(classLayout)
     }
 
     private func CreateCapturedVars(classTy: ArenaTypeRef): LLVMMetadataRef {
@@ -200,7 +200,7 @@ extend DIBuilder {
             return fwdDecl
         }
         let structAlign = UInt32(cgStructType.GetAlign().getOrThrow()) * 8u32
-        let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
+        let boxOffset = BoxHeaderBits(boxTy)
         var fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             structSize + boxOffset, structAlign, FlagZero, "$" + boxOffset.toString() + "_" + identifier)
         typeCache[(boxTy ?? structTy).id] = fwdDecl
@@ -220,7 +220,7 @@ extend DIBuilder {
         let diFile = GetOrCreateFile(structDef.GetDebugLocation())
         let memberTys = structTy.GetInstantiatedMemberTys(cgMod.GetCGContext().declarations)
         CJC_ASSERT(memberTys.size == structDef.GetAllInstanceVars().size)
-        let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
+        let boxOffset = BoxHeaderBits(boxTy)
         let cgType = cgStructType.GetLLVMType()
         var idx: Int64 = 0
         for (member in structDef.GetAllInstanceVars()) {

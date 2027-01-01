@@ -47,7 +47,7 @@ struct ArenaNumber {
     func IsFloat(): Bool { kind >= 11 && kind <= 13 }
     func OverflowType(): TypeKind {
         // OverflowChecker uses fixed widths for its arithmetic and cast rules.
-        return match (kind) {
+        match (kind) {
             case 5 => if (width == 32) { TypeKind.TYPE_INT32 } else { TypeKind.TYPE_INT64 }
             case 10 => if (width == 32) { TypeKind.TYPE_UINT32 } else { TypeKind.TYPE_UINT64 }
             case _ => ArenaWireTypeKind(kind)
@@ -109,7 +109,7 @@ struct ArenaNumber {
         return range
     }
     func Text(rank: UInt64): String {
-        return if (sign != 0) { BCHIRCellFromUInt64(Bits(rank)).toString() } else { Bits(rank).toString() }
+        if (sign != 0) { BCHIRCellFromUInt64(Bits(rank)).toString() } else { Bits(rank).toString() }
     }
 }
 
@@ -155,7 +155,7 @@ func ArenaArith(kind: ExprKind): Bool {
 
 func ArenaOverflow(body: ChirFuncArena, expr: ExprId): OverflowStrategy {
     let span = body.Payload(expr)
-    return match (if (span.len == 0) { 0u64 } else { body.WordAt(span, 0) }) {
+    match (if (span.len == 0) { 0u64 } else { body.WordAt(span, 0) }) {
         case 1 => OverflowStrategy.CHECKED
         case 2 => OverflowStrategy.WRAPPING
         case 3 => OverflowStrategy.THROWING

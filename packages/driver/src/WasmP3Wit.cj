@@ -41,7 +41,7 @@ func WitScalar(name: String): (Int64, String) {
 }
 
 func IsWitWord(c: UInt8): Bool {
-    return (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-' ||
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-' ||
         c == b'_' || c == b'%'
 }
 
@@ -114,7 +114,7 @@ class WitWorldParser {
     init(text: String) { tokens = WitTokens(text) }
 
     private func Peek(ahead!: Int64 = 0): String {
-        return if (next + ahead < tokens.size) { tokens[next + ahead] } else { "" }
+        if (next + ahead < tokens.size) { tokens[next + ahead] } else { "" }
     }
 
     private func Take(): String {

@@ -21,11 +21,6 @@ extend BCHIRInterpreter {
         return None
     }
 
-    // Mirrors C++ BCHIRInterpreter.cpp:738-741.
-    private func RaiseError(_: Int64, _: String): Unit {
-        interpreterError = true
-    }
-
     // Mirrors C++ BCHIRInterpreter.cpp:743-747.
     func RaiseArithmeticExceptionMsg(sourcePc: Int64, str: String): Unit {
         ReportConstEvalException(sourcePc, "ArithmeticException: " + str)
@@ -71,7 +66,7 @@ extend BCHIRInterpreter {
     }
 
     // Mirrors C++ BCHIRInterpreter.h:294-311.
-    func FailWith(opIndex: Int64, excErrorMsg: String, kind: BasicDiagKindRefactor, arg: String): Unit {
+    func FailWith(opIndex: Int64, kind: BasicDiagKindRefactor, arg: String): Unit {
         let sourceManager = diag.GetSourceManager()
         let position = bchir.GetLinkedByteCode().GetCodePositionAnnotation(opIndex) ??
             BCHIRCodePosition(0, 0, 0)
@@ -83,7 +78,7 @@ extend BCHIRInterpreter {
         } else {
             diag.DiagnoseRefactor(kind, diagnosticPosition, arguments: [arg]).Emit()
         }
-        RaiseError(opIndex, excErrorMsg)
+        interpreterError = true
     }
 
     // Mirrors C++ BCHIRInterpreter.cpp:774-788.

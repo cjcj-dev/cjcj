@@ -23,7 +23,6 @@ let ARENA_OPEN_WORLD_GUARDS_PER_CALLER = 8
 
 // Bounds on revisiting the bodies that late inlining edited.
 let ARENA_LATE_DEVIRT_ROUNDS = 2
-
 let ARENA_LATE_DEVIRT_INLINES = 16
 
 public class ArenaDevirtualization {

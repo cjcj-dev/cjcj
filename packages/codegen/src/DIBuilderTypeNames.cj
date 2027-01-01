@@ -8,15 +8,15 @@ extend DIBuilder {
             return ty.ToString()
         }
         match (ty.GetTypeKind()) {
-            case TypeKind.TYPE_RAWARRAY => return GenerateRawArrayName((ty))
-            case TypeKind.TYPE_TUPLE => return GenerateTupleName((ty))
-            case TypeKind.TYPE_FUNC => return GenerateFuncName((ty))
-            case TypeKind.TYPE_VARRAY => return GenerateVArrayName((ty))
-            case TypeKind.TYPE_CPOINTER => return GenerateCPointerName((ty))
+            case TypeKind.TYPE_RAWARRAY => return GenerateRawArrayName(ty)
+            case TypeKind.TYPE_TUPLE => return GenerateTupleName(ty)
+            case TypeKind.TYPE_FUNC => return GenerateFuncName(ty)
+            case TypeKind.TYPE_VARRAY => return GenerateVArrayName(ty)
+            case TypeKind.TYPE_CPOINTER => return GenerateCPointerName(ty)
             case TypeKind.TYPE_CSTRING => return ty.ToString()
             case TypeKind.TYPE_CLASS | TypeKind.TYPE_STRUCT | TypeKind.TYPE_ENUM =>
-                return GenerateCustomTypeName((ty))
-            case TypeKind.TYPE_GENERIC => return GenerateGenericTypeName((ty))
+                return GenerateCustomTypeName(ty)
+            case TypeKind.TYPE_GENERIC => return GenerateGenericTypeName(ty)
             case TypeKind.TYPE_REFTYPE => return GenerateTypeName(ty.GetBaseType())
             case TypeKind.TYPE_VOID | TypeKind.TYPE_NOTHING | TypeKind.TYPE_UNIT => return "()"
             case _ => throw IllegalStateException("DIBuilder.GenerateTypeName unsupported type " + ty.ToString())
@@ -24,15 +24,8 @@ extend DIBuilder {
     }
 
     private func GenerateRawArrayName(ty: ArenaTypeRef): String {
-        var typeName = ""
-        var suffix = ""
-        var idx: UInt64 = 0u64
-        while (idx < ty.GetDims()) {
-            typeName += "RawArray<"
-            suffix += ">"
-            idx++
-        }
-        return typeName + GenerateTypeName(ty.GetElementType()) + suffix
+        let dims = Int64(ty.GetDims())
+        return "RawArray<" * dims + GenerateTypeName(ty.GetElementType()) + ">" * dims
     }
 
     private func GenerateTupleName(ty: ArenaTypeRef): String {
@@ -56,7 +49,7 @@ extend DIBuilder {
     }
 
     private func GenerateVArrayName(ty: ArenaTypeRef): String {
-        return "VArray<" + GenerateTypeName(ty.GetElementType()) + ",$" + ty.GetSize().toString() + ">"
+        "VArray<" + GenerateTypeName(ty.GetElementType()) + ",$" + ty.GetSize().toString() + ">"
     }
 
     private func GenerateCPointerName(ty: ArenaTypeRef): String {
@@ -70,7 +63,7 @@ extend DIBuilder {
 
     func GenerateCustomTypeName(ty: ArenaTypeRef, needPkgPrefix!: Bool = true): String {
         if (ty.IsAutoEnvBase()) {
-            return GenerateClosureTypeName((ty))
+            return GenerateClosureTypeName(ty)
         }
         let pkgName = ty.GetCustomTypeDef().GetPackageName()
         var typeName = if (needPkgPrefix) { pkgName + "::" } else { "" }
@@ -101,6 +94,6 @@ extend DIBuilder {
     }
 
     private func GenerateGenericTypeName(ty: ArenaTypeRef): String {
-        return GENERIC_PREFIX + ty.GetSrcCodeIdentifier()
+        GENERIC_PREFIX + ty.GetSrcCodeIdentifier()
     }
 }

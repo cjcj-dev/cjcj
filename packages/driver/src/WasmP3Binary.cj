@@ -18,13 +18,13 @@ class WasmWriter {
         return this
     }
 
-    func Name(value: String): WasmWriter { return Unsigned(value.size).Bytes(value.toArray()) }
+    func Name(value: String): WasmWriter { Unsigned(value.size).Bytes(value.toArray()) }
 
     // Component import and export names carry a leading kind byte.
-    func ExternName(value: String): WasmWriter { return Byte(0).Name(value) }
-    func Section(id: Int64, body: WasmWriter): WasmWriter { return Byte(id).Sized(body) }
-    func Sized(body: WasmWriter): WasmWriter { return Unsigned(body.bytes.size).Bytes(body.bytes.toArray()) }
-    func ToArray(): Array<UInt8> { return bytes.toArray() }
+    func ExternName(value: String): WasmWriter { Byte(0).Name(value) }
+    func Section(id: Int64, body: WasmWriter): WasmWriter { Byte(id).Sized(body) }
+    func Sized(body: WasmWriter): WasmWriter { Unsigned(body.bytes.size).Bytes(body.bytes.toArray()) }
+    func ToArray(): Array<UInt8> { bytes.toArray() }
 }
 
 /**
@@ -46,7 +46,7 @@ class WasmReader {
 
     init(data: Array<UInt8>) { this.data = data }
 
-    func AtEnd(): Bool { return position >= data.size }
+    func AtEnd(): Bool { position >= data.size }
 
     func Byte(): Int64 {
         if (AtEnd()) { throw WasmP3Error("truncated WebAssembly binary") }
@@ -98,7 +98,7 @@ class WasmReader {
         return result
     }
 
-    func Name(): String { return String.fromUtf8(Take(Unsigned())) }
+    func Name(): String { String.fromUtf8(Take(Unsigned())) }
 }
 
 func ReadWasmHeader(data: Array<UInt8>, header: Array<UInt8>, kind: String): WasmReader {
@@ -112,7 +112,7 @@ let CORE_HEADER: Array<UInt8> = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
 let COMPONENT_HEADER: Array<UInt8> = [0, 0x61, 0x73, 0x6d, 13, 0, 1, 0]
 
 func CoreValueType(code: Int64): String {
-    return match (code) {
+    match (code) {
         case 0x7f => "i"
         case 0x7e => "l"
         case 0x7d => "f"
@@ -125,7 +125,7 @@ func CoreValueType(code: Int64): String {
 }
 
 func CoreValueCode(name: Rune): Int64 {
-    return match (name) {
+    match (name) {
         case r'i' => 0x7f
         case r'l' => 0x7e
         case r'f' => 0x7d
@@ -252,7 +252,7 @@ class CoreSurface {
         }
     }
 
-    private func SignatureOf(index: Int64): String { return if (index < types.size) { types[index] } else { "?" } }
+    private func SignatureOf(index: Int64): String { if (index < types.size) { types[index] } else { "?" } }
 
     func ExportSignature(name: String): ?String {
         let (kind, index) = exports.get(name) ?? return None
@@ -274,8 +274,8 @@ class CoreSurface {
         return result
     }
 
-    func AsyncImports(): ArrayList<Int64> { return ModuleImports(P3_ASYNC_MODULE, P3_ASYNC_FUNCS) }
-    func SocketsImports(): ArrayList<Int64> { return ModuleImports(P3_SOCKETS_MODULE, P3_SOCKETS_FUNCS) }
+    func AsyncImports(): ArrayList<Int64> { ModuleImports(P3_ASYNC_MODULE, P3_ASYNC_FUNCS) }
+    func SocketsImports(): ArrayList<Int64> { ModuleImports(P3_SOCKETS_MODULE, P3_SOCKETS_FUNCS) }
 }
 
 func CoreFuncType(params: String, results: String): WasmWriter {

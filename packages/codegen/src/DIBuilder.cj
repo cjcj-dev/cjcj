@@ -7,14 +7,11 @@ import cjcj::option.OSType
 import cjcj::utils.CJC_ASSERT
 
 // GAP_TODO(C07-debug-location-parity):
-// - EmitExpressionIR.cpp:64-66 enableCompileDebug parameter loads
-//   call IRBuilder2::CreateLoadInstForParameter before dispatch; this is not ported.
 // - Dispatcher-level EmitLocation sites still not ported from C++:
 //   ApplyImpl.cpp:346; ArithmeticOpImpl.cpp:342,370; TupleExprImpl.cpp:199,236;
 //   MemoryExprDispatcher.cpp:73,108,185,264,285, especially line 108 removable=true;
 //   OtherExprDispatcher.cpp has multiple dispatcher-level sites; IRBuilder.cpp:217,264.
 let LLVM_MODULE_FLAG_WARNING: Int32 = 1
-
 private let LLVM_DWARF_LANG_CPP14: Int32 = 32
 private let LLVM_DWARF_EMISSION_FULL: Int32 = 1
 let DWARF_VERSION: UInt64 = 4u64
@@ -25,7 +22,6 @@ public class DIBuilder {
     // Shared by modules with no debug consumers. Every entry point returns before
     // mutating builder state when raw is null, so it owns no module or context.
     internal static let disabled = DIBuilder()
-
     private let owner: Option<CGModule>
 
     prop cgMod: CGModule { get() { owner.getOrThrow() } }
@@ -136,7 +132,7 @@ extend DIBuilder {
         let funcType = if (lineInfoOnly || chirFunc.TestAttr(Attribute.NO_DEBUG_INFO)) {
             CreateDefaultFunctionType()
         } else {
-            CreateFuncType((funcTy))
+            CreateFuncType(funcTy)
         }
         var flags = FlagPrototyped
         flags |= if (isGV) { FlagArtificial } else { FlagZero }
@@ -330,12 +326,6 @@ extend DIBuilder {
         finalized = true
     }
 
-    public func GetDefaultFile(): LLVMMetadataRef { return defaultFile }
-
-    public func GetCompileUnit(): LLVMMetadataRef { return compileUnit }
-
-    public func GetNameSpace(): LLVMMetadataRef { return namespaceScope }
-
     private func CreateFunction(scope: LLVMMetadataRef, name: String, linkageName: String, file: LLVMMetadataRef,
         lineNo: UInt32, ty: LLVMMetadataRef, scopeLine: UInt32, flags: UInt32, spFlags: UInt32,
         templateParams: LLVMMetadataRef, declaration: LLVMMetadataRef): LLVMMetadataRef {
@@ -363,17 +353,14 @@ extend DIBuilder {
     func GetOrCreateFile(position: DebugLocation): LLVMMetadataRef {
         var dirPath = position.GetAbsPath()
         var fileName = ""
-        var index = dirPath.size - 1
-        while (index >= 0) {
-            if (dirPath[index] == b'/' || dirPath[index] == b'\\') {
-                fileName = dirPath[index + 1..]
-                dirPath = dirPath[0..index]
-                break
-            }
-            index--
+        for (index in dirPath.size - 1..=0 : -1 where dirPath[index] == b'/' || dirPath[index] == b'\\') {
+            fileName = dirPath[index + 1..]
+            dirPath = dirPath[0..index]
+            break
         }
-        if (!cgMod.GetCGContext().GetCompileOptions().removedPathPrefix.isEmpty()) {
-            dirPath = RemovePathPrefix(dirPath, cgMod.GetCGContext().GetCompileOptions().removedPathPrefix)
+        let removedPrefixes = cgMod.GetCGContext().GetCompileOptions().removedPathPrefix
+        if (!removedPrefixes.isEmpty()) {
+            dirPath = RemovePathPrefix(dirPath, removedPrefixes)
         }
         return CreateFile(fileName, dirPath)
     }
@@ -388,7 +375,7 @@ private func GetOuterTypeOfMemberFunc(chirFunc: ArenaFunction): ArenaTypeRef {
 }
 
 func IsParaInitFunc(chirFunc: ArenaFunction): Bool {
-    return chirFunc.GetFuncKind() == FuncKind.DEFAULT_PARAMETER_FUNC
+    chirFunc.GetFuncKind() == FuncKind.DEFAULT_PARAMETER_FUNC
 }
 
 // Mirrors CodeGen/DIBuilder.cpp:58-75 GenerateLinkageName.

@@ -10,14 +10,14 @@ struct LexicalBlockKey <: Hashable & Equatable<LexicalBlockKey> {
 
     @OverflowWrapping
     public func hashCode(): Int64 {
-        return (root * 31 + parent.hashCode()) * 31 + child
+        (root * 31 + parent.hashCode()) * 31 + child
     }
 
     public operator func ==(other: LexicalBlockKey): Bool {
-        return root == other.root && parent == other.parent && child == other.child
+        root == other.root && parent == other.parent && child == other.child
     }
 
-    public operator func !=(other: LexicalBlockKey): Bool { return !(this == other) }
+    public operator func !=(other: LexicalBlockKey): Bool { !(this == other) }
 }
 
 extend DIBuilder {
@@ -211,7 +211,7 @@ extend DIBuilder {
 
     private func insertDeclare(storage: LLVMValueRef, varInfo: LLVMMetadataRef, expr: LLVMMetadataRef,
         debugLoc: LLVMMetadataRef, block: LLVMBasicBlockRef): LLVMValueRef {
-        return unsafe { LLVMSelfhostDIBuilderInsertDeclareAtEnd(raw, storage, varInfo, expr, debugLoc, block) }
+        unsafe { LLVMSelfhostDIBuilderInsertDeclareAtEnd(raw, storage, varInfo, expr, debugLoc, block) }
     }
 
     public func CreateDILoc(chirNode: ArenaExpr, removable!: Bool = false): LLVMMetadataRef {

@@ -2,16 +2,7 @@ package cjcj::driver
 
 import std.collection.*
 
-/**
- * WASI 0.3 component encoding.
- *
- * wasm-tools 1.217 encodes everything a core module needs from WASI 0.2 (wasi-libc imports 0.2 sockets and the
- * Preview 1 adapter), but knows nothing about Component Model async. The driver therefore gives it a placeholder
- * adapter for cjcj:wasip3/async. EncodeP3Component swaps the placeholder for a table of trampolines and appends
- * the 0.3 imports, canonical async built-ins and async lifts. Appending keeps all existing indices valid.
- */
 let P3_ASYNC_MODULE: String = "cjcj:wasip3/async"
-
 let P3_SOCKETS_MODULE: String = "cjcj:wasip3/sockets"
 let P3_TABLE: String = "cjcj-table"
 let P3_SOCKETS_TABLE: String = "cjcj-sockets-table"
@@ -150,11 +141,11 @@ func P3TrampolineModule(funcs: Array<(String, String, String)>, tableName: Strin
 }
 
 func P3AsyncModule(placeholder!: Bool): Array<UInt8> {
-    return P3TrampolineModule(P3_ASYNC_FUNCS, P3_TABLE, placeholder: placeholder)
+    P3TrampolineModule(P3_ASYNC_FUNCS, P3_TABLE, placeholder: placeholder)
 }
 
 func P3SocketsModule(placeholder!: Bool): Array<UInt8> {
-    return P3TrampolineModule(P3_SOCKETS_FUNCS, P3_SOCKETS_TABLE, placeholder: placeholder)
+    P3TrampolineModule(P3_SOCKETS_FUNCS, P3_SOCKETS_TABLE, placeholder: placeholder)
 }
 
 // Imports a trampoline table and the real functions, then stores them with one active segment each.
@@ -174,11 +165,11 @@ func P3TableFixupModule(funcs: Array<(String, String, String)>, tableName: Strin
 }
 
 func P3FixupModule(slots: ArrayList<Int64>): Array<UInt8> {
-    return P3TableFixupModule(P3_ASYNC_FUNCS, P3_TABLE, slots)
+    P3TableFixupModule(P3_ASYNC_FUNCS, P3_TABLE, slots)
 }
 
 func P3SocketsFixupModule(slots: ArrayList<Int64>): Array<UInt8> {
-    return P3TableFixupModule(P3_SOCKETS_FUNCS, P3_SOCKETS_TABLE, slots)
+    P3TableFixupModule(P3_SOCKETS_FUNCS, P3_SOCKETS_TABLE, slots)
 }
 
 // Core module importing cjw_wasip3_http_table (unbounded funcref table min=33) + f0..f32 and filling slots 0..32.
