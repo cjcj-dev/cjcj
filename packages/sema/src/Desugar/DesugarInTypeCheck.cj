@@ -355,16 +355,14 @@ private func CreateArgumentForCompoundAssignOverload(ae: AssignExpr, createdCall
                         }
                     }
                 }
-                var idx: Int64 = 0
-                while (idx < indexPtrs.size) {
+                for (idx in 0..indexPtrs.size) {
                     clonedCallExpr.args[idx].expr.getOrThrow().mapExpr = indexPtrs[idx]
-                    idx++
                 }
             }
             let binaryExpr = BinaryExpr()
             CopyBasicInfo(ae, binaryExpr)
             binaryExpr.leftExpr = clonedCall
-            binaryExpr.leftExpr.getOrThrow().sourceExpr = ae
+            clonedCall.sourceExpr = ae
             binaryExpr.rightExpr = right
             binaryExpr.op = GetCompoundAssignBaseOp(ae.op)
             binaryExpr.operatorPos = ae.assignPos
@@ -383,8 +381,9 @@ private func DesugarPipelineExpr(ctx: ASTContext, expr: BinaryExpr): Unit {
             let callExpr = CallExpr()
             CopyBasicInfo(expr, callExpr)
             ctx.RemoveTypeCheckCache(callExpr)
-            callExpr.baseFunc = TryDesugarFunctionCallExpr(right)
-            ctx.RemoveTypeCheckCache(callExpr.baseFunc.getOrThrow())
+            let base = TryDesugarFunctionCallExpr(right)
+            callExpr.baseFunc = base
+            ctx.RemoveTypeCheckCache(base)
             let funcArg = FuncArg()
             CopyBasicInfo(left, funcArg)
             ctx.RemoveTypeCheckCache(funcArg)
@@ -396,6 +395,17 @@ private func DesugarPipelineExpr(ctx: ASTContext, expr: BinaryExpr): Unit {
             expr.desugarExpr = callExpr
         }
     }
+}
+
+private func CompositionArg(ctx: ASTContext, operand: Expr): FuncArg {
+    let arg = FuncArg()
+    CopyBasicInfo(operand, arg)
+    ctx.RemoveTypeCheckCache(arg)
+    let expr = TryDesugarFunctionCallExpr(operand)
+    arg.expr = expr
+    expr.isInFlowExpr = true
+    ctx.RemoveTypeCheckCache(expr)
+    return arg
 }
 
 private func DesugarCompositionExpr(ctx: ASTContext, expr: BinaryExpr): Unit {
@@ -411,20 +421,8 @@ private func DesugarCompositionExpr(ctx: ASTContext, expr: BinaryExpr): Unit {
             CopyBasicInfo(expr, baseFunc)
             ctx.RemoveTypeCheckCache(baseFunc)
             callExpr.baseFunc = baseFunc
-            let firstArg = FuncArg()
-            CopyBasicInfo(left, firstArg)
-            ctx.RemoveTypeCheckCache(firstArg)
-            firstArg.expr = TryDesugarFunctionCallExpr(left)
-            firstArg.expr.getOrThrow().isInFlowExpr = true
-            ctx.RemoveTypeCheckCache(firstArg.expr.getOrThrow())
-            let secondArg = FuncArg()
-            CopyBasicInfo(right, secondArg)
-            ctx.RemoveTypeCheckCache(secondArg)
-            secondArg.expr = TryDesugarFunctionCallExpr(right)
-            secondArg.expr.getOrThrow().isInFlowExpr = true
-            ctx.RemoveTypeCheckCache(secondArg.expr.getOrThrow())
-            callExpr.args.add(firstArg)
-            callExpr.args.add(secondArg)
+            callExpr.args.add(CompositionArg(ctx, left))
+            callExpr.args.add(CompositionArg(ctx, right))
             callExpr.sourceExpr = expr
             CopyUnsafeAttr(expr, callExpr)
             AddCurFile(callExpr, file: expr.curFile)
@@ -535,13 +533,9 @@ public func DesugarOperatorOverloadExpr(ctx: ASTContext, expr: SubscriptExpr): U
 }
 
 public func DesugarSubscriptOverloadExpr(ctx: ASTContext, expr: AssignExpr): Unit {
-    if (expr.leftValue.isNone() || expr.rightExpr.isNone()) {
-        return
-    }
-    if ((expr.leftValue.getOrThrow() as SubscriptExpr).isNone()) {
-        return
-    }
-    let subscript = (expr.leftValue.getOrThrow() as SubscriptExpr).getOrThrow()
+    let left = expr.leftValue ?? return ()
+    if (expr.rightExpr.isNone()) { return }
+    let subscript = (left as SubscriptExpr) ?? return ()
     let basePtr = subscript.baseExpr.getOrThrow()
     let callExpr = CallExpr()
     CopyBasicInfo(expr, callExpr)
@@ -551,7 +545,7 @@ public func DesugarSubscriptOverloadExpr(ctx: ASTContext, expr: AssignExpr): Uni
     ctx.RemoveTypeCheckCache(callBase)
     callBase.baseExpr = basePtr
     if (expr.isCompound) {
-        callBase.baseExpr.getOrThrow().mapExpr = basePtr
+        basePtr.mapExpr = basePtr
     }
     callBase.field = SrcIdentifier(SUBSCRIPT_OPERATOR_NAME)
     SetFieldPosition(callBase.field, subscript.leftParenPos, SUBSCRIPT_OPERATOR_NAME.size)
@@ -566,8 +560,9 @@ public func DesugarSubscriptOverloadExpr(ctx: ASTContext, expr: AssignExpr): Uni
     } else {
         expr.rightExpr
     }
-    CopyBasicInfo(valueArg.expr.getOrThrow(), valueArg)
-    ctx.ClearTypeCheckCache(valueArg.expr.getOrThrow())
+    let value = valueArg.expr.getOrThrow()
+    CopyBasicInfo(value, valueArg)
+    ctx.ClearTypeCheckCache(value)
     callExpr.args.add(valueArg)
     CopyUnsafeAttr(expr, callExpr)
     if (expr.isCompound) {
@@ -578,30 +573,30 @@ public func DesugarSubscriptOverloadExpr(ctx: ASTContext, expr: AssignExpr): Uni
 }
 
 public func DesugarOperatorOverloadExpr(ctx: ASTContext, expr: AssignExpr): Unit {
-    if (expr.leftValue.isNone() || expr.rightExpr.isNone()) {
-        return
-    }
+    let left = expr.leftValue ?? return ()
+    let right = expr.rightExpr ?? return ()
     let assignExpr = AssignExpr()
     CopyBasicInfo(expr, assignExpr)
     ctx.RemoveTypeCheckCache(assignExpr)
     assignExpr.sourceExpr = expr
     assignExpr.op = TokenKind.ASSIGN
-    assignExpr.leftValue = expr.leftValue
-    assignExpr.leftValue.getOrThrow().mapExpr = assignExpr.leftValue
+    assignExpr.leftValue = left
+    left.mapExpr = left
 
     let callBase = MemberAccess()
     CopyBasicInfo(expr, callBase)
     ctx.RemoveTypeCheckCache(callBase)
-    callBase.baseExpr = ASTCloner.Clone(assignExpr.leftValue.getOrThrow()) as Expr
-    ctx.ClearTypeCheckCache(callBase.baseExpr.getOrThrow())
-    callBase.baseExpr.getOrThrow().DisableAttr(Attribute.LEFT_VALUE)
-    callBase.baseExpr.getOrThrow().mapExpr = assignExpr.leftValue
+    let receiver = (ASTCloner.Clone(left) as Expr).getOrThrow()
+    callBase.baseExpr = receiver
+    ctx.ClearTypeCheckCache(receiver)
+    receiver.DisableAttr(Attribute.LEFT_VALUE)
+    receiver.mapExpr = left
     callBase.field = SrcIdentifier(TokenKindLiteral(GetCompoundAssignBaseOp(expr.op)))
 
     let funcArg = FuncArg()
     CopyBasicInfo(expr, funcArg)
     ctx.RemoveTypeCheckCache(funcArg)
-    funcArg.expr = expr.rightExpr
+    funcArg.expr = right
 
     let callExpr = CallExpr()
     CopyBasicInfo(expr, callExpr)
@@ -711,11 +706,11 @@ public func DesugarVariadicCallExpr(expr: CallExpr, fixedPositionalArity: Int64)
             expr.baseFunc = None
         }
 
-        var idx: Int64 = 0
-        while (idx < fixedPositionalArity) {
-            callExpr.args.add(expr.args[idx])
-            idx++
+        let fixedCount = max(0, fixedPositionalArity)
+        for (i in 0..fixedCount) {
+            callExpr.args.add(expr.args[i])
         }
+        var idx = fixedCount
         let arrayLit = ArrayLit()
         CopyBasicInfo(expr, arrayLit)
         if (idx >= expr.args.size) {
@@ -732,9 +727,8 @@ public func DesugarVariadicCallExpr(expr: CallExpr, fixedPositionalArity: Int64)
             idx++
         }
         callExpr.args.add(CreateFuncArg(arrayLit))
-        while (idx < expr.args.size) {
-            callExpr.args.add(expr.args[idx])
-            idx++
+        for (i in idx..expr.args.size) {
+            callExpr.args.add(expr.args[i])
         }
         CopyUnsafeAttr(expr, callExpr)
         AddCurFile(callExpr, file: expr.curFile)
@@ -758,15 +752,14 @@ public func DesugarPrimaryCtor(decl: Decl, ctor: PrimaryCtorDecl): Unit {
         }
         let targetParamList = FuncParamList()
         CopyFileID(targetParamList, ctor)
-        var bodyStartIndex = DesugarPrimaryCtorHandleSuper(decl, sourceBody, targetBody)
+        let bodyStartIndex = DesugarPrimaryCtorHandleSuper(decl, sourceBody, targetBody)
         DesugarPrimaryCtorHandleParam(decl, ctor, targetBody, targetParamList)
 
         if (let Some(sourceBlock) <- sourceBody.body) {
-            while (bodyStartIndex < sourceBlock.body.size) {
-                if (let Some(cloned) <- CloneNodeAsSource(sourceBlock.body[bodyStartIndex])) {
-                    targetBody.body.getOrThrow().body.add(cloned)
+            for (i in bodyStartIndex..sourceBlock.body.size) {
+                if (let Some(cloned) <- CloneNodeAsSource(sourceBlock.body[i])) {
+                    targetBlock.body.add(cloned)
                 }
-                bodyStartIndex++
             }
         } else if (ctor.TestAttr(Attribute.COMMON)) {
             targetBody.body = None
@@ -817,9 +810,8 @@ public func HandleCtorForIncr(pkg: Package, mangledName2DeclMap: HashMap<String,
         }
         if (let Some(primary) <- primaryCtor) {
             DesugarPrimaryCtor(decl, primary)
-            var memberIndex = index
-            CJC_ASSERT(memberIndex < members.size)
-            while (memberIndex < members.size) {
+            CJC_ASSERT(index < members.size)
+            for (memberIndex in index..members.size) {
                 let member = members[memberIndex]
                 let originDecl = mangledName2DeclMap.get(member.rawMangleName)
                 mangledName2DeclMap[member.rawMangleName] = member
@@ -829,7 +821,6 @@ public func HandleCtorForIncr(pkg: Package, mangledName2DeclMap: HashMap<String,
                         usageCache.usages.remove(origin)
                     }
                 }
-                memberIndex++
             }
         }
     })

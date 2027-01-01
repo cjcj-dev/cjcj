@@ -96,11 +96,9 @@ private class SemanticUsageCollector {
     }
 
     private func CollectUseOfUnqualifedMember(decl: Decl, usage: UseInfo): Unit {
-        if (decl.IsTypeDecl() || decl.outerDecl.isNone() || !decl.outerDecl.getOrThrow().IsNominalDecl() ||
-            decl.TestAttr(Attribute.CONSTRUCTOR)) {
-            return
-        }
-        let outerDecl = decl.outerDecl.getOrThrow()
+        if (decl.IsTypeDecl() || decl.TestAttr(Attribute.CONSTRUCTOR)) { return }
+        let outerDecl = decl.outerDecl ?? return ()
+        if (!outerDecl.IsNominalDecl()) { return }
         CJC_NULLPTR_CHECK(outerDecl.GetTy())
         let name = decl.identifier.Val()
         if (!usage.usedNames.contains(name)) {
@@ -108,10 +106,8 @@ private class SemanticUsageCollector {
         }
         let nameUsage = usage.usedNames[name]
         CollectUseOfParentByTy(outerDecl.GetTy().getOrThrow(), usage, nameUsage)
-        if (let Some(typeDecl) <- currentTypeDecl) {
-            if (Ty.IsTyCorrect(typeDecl.GetTy())) {
-                CollectUseOfParentByTy(typeDecl.GetTy().getOrThrow(), usage, nameUsage)
-            }
+        if ((let Some(typeDecl) <- currentTypeDecl) && (let Some(ty) <- typeDecl.GetTy()) && Ty.IsTyCorrect(ty)) {
+            CollectUseOfParentByTy(ty, usage, nameUsage)
         }
     }
 
@@ -123,17 +119,14 @@ private class SemanticUsageCollector {
         } else {
             memberAccess.baseExpr.getOrThrow().GetTy()
         }
-        if (Ty.IsTyCorrect(accessedTy)) {
-            CollectUseOfParentByTy(accessedTy.getOrThrow(), usage, nameUsage)
+        if ((let Some(ty) <- accessedTy) && Ty.IsTyCorrect(ty)) {
+            CollectUseOfParentByTy(ty, usage, nameUsage)
         }
     }
 
     private func CollectForEnumAndStructTypeUse(node: Node, usage: UseInfo): Unit {
-        if (!Ty.IsTyCorrect(node.GetTy())) {
-            return
-        }
-        let ty = node.GetTy().getOrThrow()
-        if (!ty.IsEnum() && !ty.IsStruct()) {
+        let ty = node.GetTy() ?? return ()
+        if (!Ty.IsTyCorrect(ty) || (!ty.IsEnum() && !ty.IsStruct())) {
             return
         }
         let enumOrStructDecl = Ty.GetDeclPtrOfTy(Some(ty))
@@ -143,16 +136,15 @@ private class SemanticUsageCollector {
 
     private func CollectUseInfo(node: Node, usage: UseInfo): VisitAction {
         CollectForEnumAndStructTypeUse(node, usage)
-        let target = if ((node as Type).isSome()) {
+        let target = if (node is Type) {
             Ty.GetDeclPtrOfTy(node.GetTy())
         } else {
             node.GetTarget()
         }
-        if (target.isNone() || target.getOrThrow().IsBuiltIn() ||
-            target.getOrThrow().astKind == ASTKind.PACKAGE_DECL) {
+        let targetDecl = target ?? return VisitAction.WALK_CHILDREN
+        if (targetDecl.IsBuiltIn() || targetDecl.astKind == ASTKind.PACKAGE_DECL) {
             return VisitAction.WALK_CHILDREN
         }
-        let targetDecl = target.getOrThrow()
         if (!targetDecl.rawMangleName.isEmpty()) {
             usage.usedDecls.add(targetDecl.rawMangleName)
         }
