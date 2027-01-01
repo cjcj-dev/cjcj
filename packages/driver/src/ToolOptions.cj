@@ -335,7 +335,6 @@ public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
     if (!driverOptions.sampleProfileFile.isEmpty()) {
         setOptionHandler("--lto-sample-profile=" + driverOptions.sampleProfileFile)
     }
-    setOptionHandler("--allow-multiple-definition")
     // Linux dylib LTO and iOS native LTO staticlib both need --visible-pkgs.
     let shouldSetVisiblePkgs = (driverOptions.outputMode == OutputMode.SHARED_LIB &&
             driverOptions.target.os == OSType.LINUX) ||

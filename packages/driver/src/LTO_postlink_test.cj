@@ -102,6 +102,18 @@ class LTOPostlinkTest {
         }
     }
 
+    // Two strong definitions of one symbol must stay a link error instead of picking either one.
+    @TestCase
+    func DuplicateStrongSymbolsStayLinkErrors(): Unit {
+        for (apple in [false, true]) {
+            for (mode in [LTOMode.THIN_LTO, LTOMode.FULL_LTO]) {
+                CheckLtoLink(apple, { o => o.ltoMod = mode }) { args =>
+                    @Expect(args.any({ arg => arg.contains("allow-multiple-definition") || arg.contains("muldefs") }), false)
+                }
+            }
+        }
+    }
+
     // ld.lld loads the plugin into its own process, so the file type follows the host.
     @TestCase
     func ElfPassPluginFollowsTheHost(): Unit {
