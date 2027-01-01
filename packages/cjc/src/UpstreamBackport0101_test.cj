@@ -67,6 +67,106 @@ class UpstreamBackport0101Test {
         }
     }
 
+    private func ExpectRejected(source: String, reason: String): Unit {
+        for (jobs in [1u64, 4u64]) {
+            let (success, output) = CompileToChir(source, jobs)
+            if (success || !output.contains(reason)) { println(output) }
+            @Expect(!success)
+            @Expect(output.contains(reason))
+        }
+    }
+
+    @TestCase
+    func constructorCallsFollowExecutedBodies(): Unit {
+        Isolated("constructorCallsFollowExecutedBodies") { =>
+            for (decl in ["class A { init() { let q = A() } }",
+                "class A { init() { foo() }\n func foo(): Unit { A() } }",
+                "class A { init() { let q = p }\n prop p: Int64 { get() { A(); 1 } } }",
+                "class A { init() { p = 1 }\n mut prop p: Int64 { get() { 0 } set(v) { let _ = A() } } }",
+                "func mk(): A { A() }\nclass A { let a: A = mk() }",
+                "class A { init() { let mk = { => A() }; let alias = mk; let _ = alias() } }"]) {
+                ExpectRejected(decl + "\nmain() { let _ = A() }\n", "recursive constructor calling detected")
+            }
+        }
+    }
+
+    @TestCase
+    func storedClosuresDoNotRunDuringConstruction(): Unit {
+        Isolated("storedClosuresDoNotRunDuringConstruction") { =>
+            ExpectAccepted("class A { let f: () -> A = { => A() } }\n" +
+                "struct S { let g: () -> Int64 = { => S().n }\n let n = 2 }\n" +
+                "main() { let _ = A().f(); println(S().g()) }\n")
+        }
+    }
+
+    @TestCase
+    func numericAliasConversions(): Unit {
+        Isolated("numericAliasConversions") { =>
+            ExpectAccepted("type Id<T> = T\ntype N<T> = Int64\nmain() { println(Id<Int64>(2.5)); " +
+                "println(N<String>(3.7)); println(Id<Rune>(UInt32(66))) }\n")
+            ExpectRejected("type N = Int64\nmain() { var x: Int32 = 3; println(N(inout x)) }\n",
+                "'inout' can only be used")
+        }
+    }
+
+    @TestCase
+    func nestedGenericFunctionInConcreteCFunc(): Unit {
+        Isolated("nestedGenericFunctionInConcreteCFunc") { =>
+            ExpectAccepted("func g<T>(x: T): Int32 { let f: CFunc<(Int32) -> Int32> = { a: Int32 => " +
+                "let h = { b: Int32 => b + a }\n func id<U>(u: U): U { u }\n id<Int32>(h(1)) }\n" +
+                " unsafe { f(2) } }\nmain() { println(g<String>(\"a\")) }\n")
+            ExpectRejected("func g<T>(): Unit where T <: CType { let f: CFunc<(CPointer<T>) -> Unit> = " +
+                "{ p: CPointer<T> => () } }\nmain() { g<Int32>() }\n", "concrete CType without generic parameters")
+        }
+    }
+
+    @TestCase
+    func nestedExtensionSignatureUsesActualTypeArguments(): Unit {
+        Isolated("nestedExtensionSignatureUsesActualTypeArguments") { =>
+            ExpectRejected("class Inner<T> { func value(t: T): Unit {}\n func value(t: String): Unit {} }\n" +
+                "class Outer<T> {}\nextend<T> Outer<T> { func use(t: Inner<T>): Unit {} }\n" +
+                "main() { let _ = Outer<String>() }\n", "ambiguous function 'value'")
+        }
+    }
+
+    @TestCase
+    func conditionalExtensionKeepsUnconditionalInterface(): Unit {
+        Isolated("conditionalExtensionKeepsUnconditionalInterface") { =>
+            ExpectAccepted("interface Base { func f(): Int64 }\ninterface Derived <: Base {}\n" +
+                "class Box<T> {}\nclass K {}\nextend<T> Box<T> <: Base { public func f(): Int64 { 42 } }\n" +
+                "extend<T> Box<T> <: Derived where T <: ToString {}\nfunc call(b: Base): Int64 { b.f() }\n" +
+                "main() { println(call(Box<K>())); println(call(Box<String>())) }\n")
+        }
+    }
+
+    @TestCase
+    func setterInoutCannotAddressHeapField(): Unit {
+        Isolated("setterInoutCannotAddressHeapField") { =>
+            ExpectRejected("struct S { var n: Int32 = 0\n mut prop p: Int32 { get() { n }\n" +
+                "set(v) { let f: CFunc<(CPointer<Int32>) -> Unit> = { x: CPointer<Int32> => () }; " +
+                "unsafe { f(inout n) } } } }\nclass H { var s = S() }\nmain() { let h = H(); h.s.p = 1 }\n",
+                "cannot be directly or indirectly derived")
+        }
+    }
+
+    @TestCase
+    func unrelatedExtensionDefaultsConflict(): Unit {
+        Isolated("unrelatedExtensionDefaultsConflict") { =>
+            ExpectRejected("interface A {}\ninterface B {}\ninterface I1 { func m(): Int64 { 1 } }\n" +
+                "interface I2 { func m(): Int64 { 2 } }\nclass C<T> {}\n" +
+                "extend<T> C<T> <: I1 where T <: A {}\nextend<T> C<T> <: I2 where T <: B {}\n" +
+                "class K <: A & B {}\nfunc g(c: C<K>): Unit {}\nmain() {}\n", "ambiguous function 'm'")
+        }
+    }
+
+    @TestCase
+    func parenthesizedTypeAndFinalizerOverflow(): Unit {
+        Isolated("parenthesizedTypeAndFinalizerOverflow") { =>
+            ExpectAccepted("class A { public static func f(): Int64 { 7 }\n var n: Int8 = 127\n" +
+                " @OverflowWrapping\n ~init() { n += 1 } }\nmain() { let _ = A(); println((A).f()) }\n")
+        }
+    }
+
     @TestCase
     func aliasParametersSurviveCalls(): Unit {
         Isolated("aliasParametersSurviveCalls") { =>
