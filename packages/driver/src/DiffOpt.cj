@@ -364,22 +364,12 @@ public func RunDiffOpt(args: Array<String>, executablePath: String,
             eprintln("diff-opt: timed out after ${timeout}s (CJCJ_DIFF_TIMEOUT)")
             return 1
         }
-        // The hook is intentionally opt-in and exists only for the surgical
-        // R2G to exercise the RED diagnostic deterministically.
-        let simulation = environment.get("CJCJ_DIFF_OPT_SIMULATE") ?? ""
-        let simulatedStatus = if (simulation == "exit") { 1i32 } else { right.status }
-        let simulatedStdout = if (simulation == "stdout") {
-            right.stdoutBytes.concat("simulated diff-opt output\n".toArray())
-        } else { right.stdoutBytes }
-        let simulatedStderr = if (simulation == "stderr") {
-            right.stderrBytes.concat("simulated diff-opt diagnostic\n".toArray())
-        } else { right.stderrBytes }
         var report = ""
-        if (left.status != simulatedStatus) {
-            report += "  exit status differs: -O0=${left.status}, ${optLevel}=${simulatedStatus}\n"
+        if (left.status != right.status) {
+            report += "  exit status differs: -O0=${left.status}, ${optLevel}=${right.status}\n"
         }
-        report += FirstDifference("standard output", left.stdoutBytes, simulatedStdout, "-O0", optLevel)
-        report += FirstDifference("standard error", left.stderrBytes, simulatedStderr, "-O0", optLevel)
+        report += FirstDifference("standard output", left.stdoutBytes, right.stdoutBytes, "-O0", optLevel)
+        report += FirstDifference("standard error", left.stderrBytes, right.stderrBytes, "-O0", optLevel)
         if (!report.isEmpty()) {
             eprintln("diff-opt: -O0 and ${optLevel} differ:")
             eprintln(report)

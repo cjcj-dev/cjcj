@@ -3,15 +3,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CJC="${CJC:-$ROOT_DIR/target/release/bin/cjc}"
-TMP_DIR="$(mktemp -d /tmp/cjcj-diff-opt-r2g.XXXXXX)"
+TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 test -x "$CJC"
 
 set +e
-green="$($CJC --diff-opt "$ROOT_DIR/tests/diffopt_r2g.cj" 2>&1)"
+green="$("$CJC" --diff-opt "$ROOT_DIR/tests/diffopt_r2g.cj" 2>&1)"
 green_status=$?
-red="$(CJCJ_DIFF_OPT_SIMULATE=stdout "$CJC" --diff-opt "$ROOT_DIR/tests/diffopt_r2g.cj" 2>&1)"
+red="$("$CJC" --diff-opt "$ROOT_DIR/tests/diffopt_r2g.cj" -- "$TMP_DIR/marker" 2>&1)"
 red_status=$?
 set -e
 
@@ -20,4 +20,6 @@ grep -Fq 'diff-opt: -O0 and -O2 agree' <<<"$green"
 test "$red_status" -eq 1
 grep -Fq 'diff-opt: -O0 and -O2 differ' <<<"$red"
 grep -Fq 'standard output first differs at line 2' <<<"$red"
-printf 'DIFF_OPT_R2G PASS: agreement is GREEN and simulated output drift is RED with first-diff diagnostic\n'
+grep -Fq -- '-O0: first run' <<<"$red"
+grep -Fq -- '-O2: second run' <<<"$red"
+printf 'diff-opt: agreement and first differing output line verified\n'
