@@ -12,9 +12,10 @@ The three remaining GitCode URLs in `build/`, `.github/` and `tests/sdk_build/` 
   `build-llvm.mjs` stages the checkout at `third_party/boundscheck`.
   Keep the required pin and the LLVM component hash until that compiler changes.
 - The compiler also attempts a GitCode clone during AST-only configuration.
-  `compiler/cross-ast.mjs` omits the download and target rules in a private
-  compiler copy. Cross stdlib builds request only `cangjie-ast-support`.
-  Retire this workaround when the compiler drops those rules.
+  CMake skips the clone when `third_party/boundscheck` exists, so
+  `compiler/cross-ast.mjs` puts empty placeholder sources there in a private
+  compiler copy. Cross stdlib builds request only `cangjie-ast-support`, which
+  compiles none of them. Drop the placeholders when the compiler drops the rules.
 - Host SDK assembly takes the debugger's shared library from the native
   compiler install when present. Windows also keeps the compiler's copy in
   `third_party/llvm/bin`. Runtime staging excludes old seed copies.

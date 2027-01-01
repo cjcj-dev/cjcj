@@ -99,13 +99,20 @@ function toggleArgs(args){
   });
 }
 
-test('cross AST rejects unknown compiler download rules before configuring CMake',t=>{
+test('cross AST stages boundscheck placeholders and leaves the compiler sources alone',t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-ast-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
-  const compiler=path.join(dir,'compiler');
-  fs.mkdirSync(compiler);
-  fs.writeFileSync(path.join(compiler,'CMakeLists.txt'),'include(BoundsCheck)\n');
-  assert.throws(()=>stageCrossAstSource(compiler,path.join(dir,'work')),/Unrecognized compiler boundscheck rules/);
+  const compiler=path.join(dir,'compiler'),work=path.join(dir,'work');
+  const rules='if(NOT EXISTS ${BOUNDSCHECK})\r\n  execute_process(COMMAND git clone)\r\nendif()\n';
+  fs.mkdirSync(path.join(compiler,'third_party/boundscheck/src'),{recursive:true});
+  fs.writeFileSync(path.join(compiler,'CMakeLists.txt'),rules);
+  fs.writeFileSync(path.join(compiler,'third_party/boundscheck/src/memcpy_s.c'),'real');
+  stageCrossAstSource(compiler,work);
+  for(const root of [compiler,work])assert.equal(fs.readFileSync(path.join(root,'CMakeLists.txt'),'utf8'),rules);
+  const sources=path.join(work,'third_party/boundscheck/src');
+  assert.deepEqual(fs.readdirSync(sources).sort(),['memset_s.c','secureprintoutput_a.c','snprintf_s.c','vsnprintf_s.c']);
+  for(const name of fs.readdirSync(sources))assert.equal(fs.statSync(path.join(sources,name)).size,0,name);
+  assert.deepEqual(fs.readdirSync(path.join(compiler,'third_party/boundscheck/src')),['memcpy_s.c']);
 });
 
 test('stdlib passes both CMake launchers to build.py when configured',{skip:process.platform!=='linux'},t=>{

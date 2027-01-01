@@ -2293,7 +2293,8 @@ esac\n`,0o755);
     'file(WRITE ${CMAKE_BINARY_DIR}/effective "'+keys.map(k=>k+'=${'+k+'}\\n').join('')+
     launcherNames.map(k=>k+'=$ENV{'+k+'}\\n').join('')+'hostSDK=$ENV{SDKROOT}\\n")\n';
   // The pinned compiler tries to clone and configure boundscheck even for AST-only builds.
-  put(src+'/compiler/CMakeLists.txt',project+`set(BOUNDSCHECK \${CMAKE_SOURCE_DIR}/third_party/boundscheck)
+  put(src+'/compiler/CMakeLists.txt',project+`set(CANGJIE_CODEGEN_CJNATIVE_BACKEND ON)
+set(BOUNDSCHECK \${CMAKE_SOURCE_DIR}/third_party/boundscheck)
 if(NOT EXISTS \${BOUNDSCHECK})
     message(FATAL_ERROR "unexpected boundscheck download")
 endif()
@@ -2306,6 +2307,12 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
     add_subdirectory(third_party/boundscheck)
 endif()
 add_subdirectory(src)
+`);
+  put(src+'/compiler/third_party/cmake/BoundsCheck.cmake',`foreach(name memset_s snprintf_s vsnprintf_s secureprintoutput_a)
+    if(NOT EXISTS \${CMAKE_CURRENT_SOURCE_DIR}/src/\${name}.c)
+        message(FATAL_ERROR "missing boundscheck source \${name}.c")
+    endif()
+endforeach()
 `);
   put(src+'/flatbuffers/CMakeLists.txt',project);
   put(src+'/compiler/src/CMakeLists.txt',`add_custom_target(cangjie-ast-support COMMAND "\${CMAKE_COMMAND}" -E copy "\${CMAKE_CURRENT_SOURCE_DIR}/marker" libcangjie-ast-support.a)
@@ -2360,8 +2367,9 @@ for(const row of crossRows){
     assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.ast.cjo','utf8'),'std');
     assert.equal(fs.readFileSync(sdk+'/include/cangjie/CHIR/IR/AttributeInfo.h','utf8'),sdkHeader);
     const ast=out+'.work/ast.build';
-    assert.equal(fs.existsSync(out+'.work/ast.source/third_party/boundscheck'),false);
-    assert.match(fs.readFileSync(path.dirname(include)+'/CMakeLists.txt','utf8'),/unexpected boundscheck download/);
+    assert.ok(fs.existsSync(ast+'/third_party/boundscheck/cmake_install.cmake'),'boundscheck rules were not configured');
+    assert.equal(fs.existsSync(path.dirname(include)+'/third_party/boundscheck'),false);
+    assert.equal(fs.readFileSync(out+'.work/ast.source/CMakeLists.txt','utf8'),fs.readFileSync(path.dirname(include)+'/CMakeLists.txt','utf8'));
     for(const loc of [ast,ast+'/third_party/flatbuffers-prefix/src/flatbuffers-build']){
       const defs=Object.fromEntries(fs.readFileSync(loc+'/effective','utf8').trimEnd().split('\n').map(line=>line.split('=')));
       const expected={tuple,CMAKE_C_COMPILER:tool+'/clang',CMAKE_CXX_COMPILER:tool+'/clang++',CMAKE_AR:tool+(ios?'/ar':'/llvm-ar'),
