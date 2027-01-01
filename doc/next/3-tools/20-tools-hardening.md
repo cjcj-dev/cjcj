@@ -1,0 +1,1 @@
+- **工具链可靠性修复**：`cjpm` 现向 `build.cj` 钩子透传 `CJPM_TARGET_DIR`，修复含空格路径、未设置 `HOME`、同名不同组织模块构建脚本串用、符号链接目录监控、非 UTF-8 工具输出、带前导 `+` 号 TOML 整数以及构建脚本回滚中断等问题；`lsp` 支持大小写无关的 `Content-Length` 头并修复 UTF-8 字符内诊断范围报错；`cjtrace-recover` 在遇到非法字节时保留同行合法文本；`cjcompat` 修复 Windows 下 `CANGJIE_PATH` 分隔符处理。

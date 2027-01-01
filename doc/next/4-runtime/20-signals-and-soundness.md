@@ -1,0 +1,1 @@
+- **Linux 信号分发与失败路径加固**：`cjcj-runtime` 在 Linux 下对 `registerSignalHandler` 真实调用 `sigaction`/`pthread_sigmask` 并启动分发线程（支持 `SIGINT`/`SIGTERM` 及未捕获回退默认动作），同时修复 `Future.get()` 等待节点分配失败提前返回、动态库名复制失败丢失句柄及独占线程创建失败泄漏调度器等边界缺陷。

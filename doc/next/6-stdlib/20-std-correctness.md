@@ -1,0 +1,1 @@
+- **标准库正确性修复**：修复 `TreeMap`/`TreeSet` 的 `fold`/`forEach`/`filter`/`mapValues`/`any`/`all`/`none` 按键序遍历、`getaddrinfo` 失败误释放指针、`Directory.walk` 非法 UTF-8 名称泄漏、IPv6 scope 保留与 `IPv6Prefix.tryParse`/`contains`、`UnixSocketAddress.toString`、`TypeInfo.get` 基础类型前后空白以及基准 CSV 引号与 XML 1.0 控制字符转义问题。

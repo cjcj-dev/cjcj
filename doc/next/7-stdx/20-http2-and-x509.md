@@ -1,0 +1,1 @@
+- **HTTP/2 流控与 X.509 加固**：修复 HTTP/2 服务端/客户端在 `SETTINGS` 下调窗口或最大帧长后的负窗口与大帧发送缺陷、304 响应 `content-length` 处理、晚到 `RST_STREAM` 活跃流计数下溢、`StreamingSocket2.isClosed()`、非法 trailer/103 响应及畸形响应流泄漏；X.509 解析畸形有效期日期统一抛出 `X509Exception`。
