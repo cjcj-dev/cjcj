@@ -293,10 +293,10 @@ extend ImportManager {
     }
 
     private func GetFileImportedDeclMap(fileHash: UInt64): TreeMap<String, ArrayList<Decl>> {
-        if (!fileImportedDeclsMap.contains(fileHash)) {
-            fileImportedDeclsMap[fileHash] = TreeMap<String, ArrayList<Decl>>()
-        }
-        return fileImportedDeclsMap[fileHash]
+        if (let Some(existing) <- fileImportedDeclsMap.get(fileHash)) { return existing }
+        let result = TreeMap<String, ArrayList<Decl>>()
+        fileImportedDeclsMap[fileHash] = result
+        return result
     }
 
     func ReplaceTypeAliasInNode(node: Node): Bool {
@@ -305,20 +305,19 @@ extend ImportManager {
             if (current.astKind == ASTKind.TYPE_ALIAS_DECL) {
                 return VisitAction.WALK_CHILDREN
             }
-            if (!Ty.IsTyCorrect(current.GetTy())) {
+            let key = current.GetTy() ?? return VisitAction.WALK_CHILDREN
+            if (!Ty.IsTyCorrect(key) || !key.HasAliasTy()) {
                 return VisitAction.WALK_CHILDREN
             }
-            let key = current.GetTy().getOrThrow()
-            if (!key.HasAliasTy()) {
-                return VisitAction.WALK_CHILDREN
-            }
-            if (let Some(cached) <- typeAliasCache.get(key.objectId)) {
-                current.SetTy(cached)
+            let replacement = if (let Some(cached) <- typeAliasCache.get(key.objectId)) {
+                cached
             } else {
-                current.SetTy(typeManager.SubstituteTypeAliasInTy(key))
-                typeAliasCache[key.objectId] = current.GetTy().getOrThrow()
+                let resolved = typeManager.SubstituteTypeAliasInTy(key)
+                typeAliasCache[key.objectId] = resolved
+                resolved
             }
-            if (current.GetTy().getOrThrow().HasAliasTy()) { remaining.value = true }
+            current.SetTy(replacement)
+            if (replacement.HasAliasTy()) { remaining.value = true }
             return VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()

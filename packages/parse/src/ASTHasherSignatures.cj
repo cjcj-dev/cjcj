@@ -184,7 +184,8 @@ extend ASTHasherImpl {
     }
 
     func HashAnnotationsNoOrder(annos: ArrayList<Annotation>): Unit {
-        let hashes = ArrayList<UInt64>()
+        if (annos.isEmpty()) { return }
+        let hashes = ArrayList<UInt64>(annos.size)
         for (anno in annos) {
             let p = ASTHasherImpl()
             p.HashAnnotation(anno, mode: NON_POSITION)
@@ -199,6 +200,7 @@ extend ASTHasherImpl {
     }
 
     func SrcUseHashAnnotations(annos: ArrayList<Annotation>): Unit {
+        if (annos.isEmpty()) { return }
         let cons = ArrayList<Annotation>()
         for (anno in annos) {
             if (anno.kind == AnnotationKind.ANNOTATION || IsWasmJsAnnotationKind(anno.kind)) {

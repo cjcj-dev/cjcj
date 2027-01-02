@@ -92,29 +92,30 @@ private let TOKEN_ENDS_V1: UInt32 = 0x31444e45u32 // END1, little endian
 
 public class TokenSerialization {
     public static func GetTokensBytes(tokens: ArrayList<Token>): ArrayList<UInt8> {
-        let out = ArrayList<UInt8>()
         if (tokens.isEmpty()) {
-            return out
+            return ArrayList<UInt8>()
         }
         if (tokens.size > Int64(UInt32.Max)) {
             throw IllegalArgumentException("macro token count exceeds the wire format")
         }
+        // Reserve the count and fixed fields; spellings and raw delimiters are variable.
+        let out = ArrayList<UInt8>(4 + 20 * tokens.size)
+        let escapes = GetEscapeTokenKinds()
         appendUInt32(out, UInt32(tokens.size))
         for (token in tokens) {
             appendUInt16(out, UInt16(TokenKindIndex(token.kind)))
-            if (token.Value().size > Int64(UInt32.Max)) {
+            let value = token.Value()
+            if (value.size > Int64(UInt32.Max)) {
                 throw IllegalArgumentException("macro token length exceeds the wire format")
             }
-            let valueBytes = token.Value().toArray()
-            appendUInt32(out, UInt32(valueBytes.size))
-            for (byte in valueBytes) {
-                out.add(byte)
+            appendUInt32(out, UInt32(value.size))
+            for (i in 0..value.size) {
+                out.add(value[i])
             }
             let begin = token.Begin()
             var column = begin.column
-            let escapes = GetEscapeTokenKinds()
             if (ContainsTokenKind(escapes, token.kind) && column <= Int64(Int32.Max) &&
-                column + 1 + token.Value().size == token.End().column) {
+                column + 1 + value.size == token.End().column) {
                 column++
             }
             appendPosition(out, begin.fileID, begin.line, column)

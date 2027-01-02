@@ -209,58 +209,22 @@ internal func isModalAfterAt(tokens: ArrayList<Token>, at: Int64, requireAdjacen
 }
 
 public func CheckAddSpace(curToken: Token, nextToken: Token): Bool {
-    let noSpaceAfter = ArrayList<TokenKind>()
-    noSpaceAfter.add(TokenKind.DOT)
-    noSpaceAfter.add(TokenKind.QUEST)
-    noSpaceAfter.add(TokenKind.DOLLAR)
-    noSpaceAfter.add(TokenKind.LPAREN)
-    noSpaceAfter.add(TokenKind.LSQUARE)
-    noSpaceAfter.add(TokenKind.AT)
-    noSpaceAfter.add(TokenKind.AT_EXCL)
-    noSpaceAfter.add(TokenKind.ILLEGAL)
-    noSpaceAfter.add(TokenKind.NL)
-    if (ContainsTokenKind(noSpaceAfter, curToken.kind)) {
-        return false
+    match (curToken.kind) {
+        case TokenKind.DOT | TokenKind.QUEST | TokenKind.DOLLAR | TokenKind.LPAREN | TokenKind.LSQUARE |
+            TokenKind.AT | TokenKind.AT_EXCL | TokenKind.ILLEGAL | TokenKind.NL => return false
+        case _ => ()
     }
-
-    let noSpaceBefore = ArrayList<TokenKind>()
-    noSpaceBefore.add(TokenKind.DOT)
-    noSpaceBefore.add(TokenKind.COLON)
-    noSpaceBefore.add(TokenKind.COMMA)
-    noSpaceBefore.add(TokenKind.SEMI)
-    noSpaceBefore.add(TokenKind.QUEST)
-    noSpaceBefore.add(TokenKind.LPAREN)
-    noSpaceBefore.add(TokenKind.RPAREN)
-    noSpaceBefore.add(TokenKind.LSQUARE)
-    noSpaceBefore.add(TokenKind.RSQUARE)
-    noSpaceBefore.add(TokenKind.NL)
-    noSpaceBefore.add(TokenKind.END)
-    if (ContainsTokenKind(noSpaceBefore, nextToken.kind)) {
-        return false
+    match (nextToken.kind) {
+        case TokenKind.DOT | TokenKind.COLON | TokenKind.COMMA | TokenKind.SEMI | TokenKind.QUEST |
+            TokenKind.LPAREN | TokenKind.RPAREN | TokenKind.LSQUARE | TokenKind.RSQUARE | TokenKind.NL |
+            TokenKind.END => return false
+        case _ => ()
     }
-
-    if (curToken.kind == TokenKind.GT && nextToken.kind == TokenKind.GT) {
-        return false
+    return match ((curToken.kind, nextToken.kind)) {
+        case (TokenKind.GT, TokenKind.GT) | (TokenKind.GT, TokenKind.ASSIGN) |
+            (TokenKind.IDENTIFIER, TokenKind.NOT) | (TokenKind.BITNOT, TokenKind.INIT) => false
+        case _ => !supportsMacroModal() || !IsModalSpecifierPair(curToken, nextToken)
     }
-    if (curToken.kind == TokenKind.GT && nextToken.kind == TokenKind.ASSIGN) {
-        return false
-    }
-    if (curToken.kind == TokenKind.QUEST && nextToken.kind == TokenKind.QUEST) {
-        return false
-    }
-    if (curToken.kind == TokenKind.LPAREN && nextToken.kind == TokenKind.RPAREN) {
-        return false
-    }
-    if (curToken.kind == TokenKind.LSQUARE && nextToken.kind == TokenKind.RSQUARE) {
-        return false
-    }
-    if (curToken.kind == TokenKind.IDENTIFIER && nextToken.kind == TokenKind.NOT) {
-        return false
-    }
-    if (curToken.kind == TokenKind.BITNOT && nextToken.kind == TokenKind.INIT) {
-        return false
-    }
-    return !supportsMacroModal() || !IsModalSpecifierPair(curToken, nextToken)
 }
 
 private func addSpace(line: ArrayList<Token>, column: Int64): Bool {
