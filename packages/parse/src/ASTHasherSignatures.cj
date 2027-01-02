@@ -27,19 +27,19 @@ extend ASTHasherImpl {
     }
 
     func HashAnnotationsDeclBody(annos: ArrayList<Annotation>): Unit {
+        if (annos.isEmpty()) { return }
         let sigAnnos = ArrayList<Annotation>()
-        var overflowAnnotationIndex = Int64.Max
-        for ((i, anno) in annos.enumerate()) {
+        var overflowAnnotationIndex: Option<Int64> = None
+        for (anno in annos) {
             if (!ASTHasherImpl.IsConsideredInBodyHash(anno)) {
                 continue
             }
             if (anno.kind == AnnotationKind.NUMERIC_OVERFLOW) {
-                if (overflowAnnotationIndex == Int64.Max) {
-                    overflowAnnotationIndex = i
-                } else {
-                    sigAnnos[overflowAnnotationIndex] = anno
+                if (let Some(index) <- overflowAnnotationIndex) {
+                    sigAnnos[index] = anno
                     continue
                 }
+                overflowAnnotationIndex = sigAnnos.size
             }
             sigAnnos.add(anno)
         }
@@ -78,9 +78,10 @@ extend ASTHasherImpl {
     }
 
     func HashConstraints(g: Generic, passes!: Int64 = 1): Unit {
-        let constraints = ArrayList<(String, GenericConstraint)>()
+        if (g.genericConstraints.isEmpty()) { return }
+        let constraints = ArrayList<(String, GenericConstraint)>(g.genericConstraints.size)
         for (constraintNode in g.genericConstraints) {
-            constraints.add((constraintNode.refType.getOrThrow().ToString(), constraintNode))
+            constraints.add((constraintNode.refType?.ToString() ?? "", constraintNode))
         }
         sort(constraints, by: { left: (String, GenericConstraint), right: (String, GenericConstraint) =>
             left[0].compare(right[0])
@@ -135,7 +136,15 @@ extend ASTHasherImpl {
 
     func HashBodyOfFuncLike(funcBody: FuncBody, srcInfo: (Bool, Bool)): Unit {
         let mode = if (srcInfo[0] || srcInfo[1]) { ALL } else { NON_POSITION }
-        let list = funcBody.paramLists[0]
+        if (let Some(list) <- funcBody.paramLists.get(0)) {
+            HashBodyParameters(list, mode, srcInfo[0])
+        }
+        if (let Some(body) <- funcBody.body) {
+            let _ = CombineTwoHashes(Hash(body, mode: mode))
+        }
+    }
+
+    private func HashBodyParameters(list: FuncParamList, mode: Int64, includePosition: Bool): Unit {
         HashReceiverModal(list, NON_POSITION)
         for (param in list.params) {
             if (!param.isNamedParam && !param.hasLetOrVar) {
@@ -149,16 +158,14 @@ extend ASTHasherImpl {
                 HashAnnotationsNoOrder(considered)
             }
             let _ = CombineTwoHashes(Hash(param.assignment, mode: mode))
-            if (srcInfo[0]) {
+            if (includePosition) {
                 CombineHash(param.begin)
             }
-        }
-        if (let Some(body) <- funcBody.body) {
-            let _ = CombineTwoHashes(Hash(body, mode: mode))
         }
     }
 
     func BodyHashAnnotations(annos: ArrayList<Annotation>): Unit {
+        if (annos.isEmpty()) { return }
         let cons = ArrayList<Annotation>()
         var overflowAnnotation: Option<Annotation> = None
         for (anno in annos) {
@@ -210,10 +217,11 @@ extend ASTHasherImpl {
         SuperHash(decl.identifier.Val(), mode: NON_POSITION)
         SuperHash(decl.generic, mode: NON_POSITION)
         if (let Some(funcDeclValue) <- (decl as FuncDecl)) {
-            let body = funcDeclValue.funcBody.getOrThrow()
-            let list = body.paramLists[0]
-            HashReceiverModal(list, NON_POSITION)
-            SuperHash(list.params, mode: NON_POSITION)
+            let body = funcDeclValue.funcBody ?? return ()
+            if (let Some(list) <- body.paramLists.get(0)) {
+                HashReceiverModal(list, NON_POSITION)
+                SuperHash(list.params, mode: NON_POSITION)
+            }
             if (let Some(retType) <- body.retType) {
                 SuperHash(retType, mode: NON_POSITION)
             } else {

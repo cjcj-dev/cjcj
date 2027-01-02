@@ -67,11 +67,12 @@ extend NodeWriter {
 
     public func SerializeFuncBody(funcBody: FuncBody): FlatBufferOffset {
         let fbNodeBaseFnBody = SerializeNodeBase(funcBody)
-        let paramList = funcBody.paramLists[0]
+        // The wire format requires a list even when recovery produced only the body.
+        let paramList = funcBody.paramLists.get(0) ?? FuncParamList()
         let fbNodeBasePaList = SerializeNodeBase(paramList)
         let leftParenPos = FlatPosCreateHelper(paramList.leftParenPos)
         let rightParenPos = FlatPosCreateHelper(paramList.rightParenPos)
-        let vecNode = ArrayList<FlatBufferOffset>()
+        let vecNode = ArrayList<FlatBufferOffset>(paramList.params.size)
         for (param in paramList.params) {
             if (let Some(mep) <- (param as MacroExpandParam)) {
                 vecNode.add(SerializeMacroExpandParam(mep))
