@@ -204,49 +204,17 @@ function runWasiProgram({ smoke, source, expected, name, sdk, platform, work, en
   expectHello(smoke, stdout, expected);
 }
 
-export const WASM_STDX_SOURCE = `import stdx.encoding.json.*
-main() {
-    let value = JsonValue.fromStr("{\\"answer\\": 42}").asObject()["answer"].asInt().getValue()
-    println("stdx.encoding.json answer=\${value}")
-}
-`;
-export const WASM_STDX_OUTPUT = 'stdx.encoding.json answer=42';
-export { WASM_STDX_LIBRARIES };
-
-/** The static stdx directory for wasm32-wasi under an extracted stdx zip. */
-export const wasiStdxDir = (stdxDir) => path.join(stdxDir, crossTuples['wasm32-wasi'], 'static', 'stdx');
-
-/**
- * Compiles a program that parses JSON with stdx.encoding.json against the standalone wasm32 stdx
- * and runs it under Node's WASI, so the published zip is proven to import, link and execute.
- */
-export function verifyWasmStdx({ sdk, stdxDir, platform, work, env, exec = spawnSync, log = console.log }) {
-  const smoke = 'WASM_STDX_SMOKE';
-  const stdx = wasiStdxDir(stdxDir);
-  for (const file of ['stdx.encoding.json.cjo', ...WASM_STDX_LIBRARIES.map((name) => 'lib' + name + '.a')])
-    if (!fs.existsSync(path.join(stdx, file))) throw Error(`${smoke} missing ${path.join(stdx, file)}`);
-  runWasiProgram({
-    smoke, source: WASM_STDX_SOURCE, expected: WASM_STDX_OUTPUT, name: 'wasm-stdx', sdk, platform, work, env, exec,
-    flags: ['--import-path', stdx, '-L', stdx, ...WASM_STDX_LIBRARIES.map((name) => '-l' + name)],
-  });
-  log('PASS standalone wasm32-wasi stdx.encoding.json via tools/wasm/run_wasi.mjs');
-}
-
-/**
- * Compiles a hello world with `--target=wasm32-js` and runs the generated
- * hello.mjs directly under this Node; the adapter loads hello.wasm next to it.
- */
-export function verifyWasmJsHello({ sdk, platform, work, env, exec = spawnSync, log = console.log }) {
-  const smoke = 'WASM_JS_SMOKE';
+/** Compiles `source` for wasm32-js, checks native cj imports and runs the generated hello.mjs. */
+function runWasmJsProgram({ smoke, source, expected, name, sdk, platform, work, env, exec, flags }) {
   const { dir, wasm } = compileWasmHello({
-    smoke, target: 'wasm32-js', source: WASM_JS_HELLO_SOURCE, name: 'wasm-js-hello', sdk, platform, work, env, exec,
+    smoke, target: 'wasm32-js', source, name, sdk, platform, work, env, exec, flags,
   });
   const adapter = path.join(dir, 'hello.mjs');
   if (!fs.existsSync(adapter)) throw Error(`${smoke} compile produced no ${adapter}`);
   const imports = WebAssembly.Module.imports(new WebAssembly.Module(fs.readFileSync(wasm)));
-  const wasi = imports.find(i => i.module === 'wasi_snapshot_preview1');
+  const wasi = imports.find((i) => i.module === 'wasi_snapshot_preview1');
   if (wasi) throw Error(`${smoke} unexpected import ${wasi.module}.${wasi.name}`);
-  if (!imports.some(i => i.module === 'cj' && i.kind === 'function' && i.name === 'write'))
+  if (!imports.some((i) => i.module === 'cj' && i.kind === 'function' && i.name === 'write'))
     throw Error(`${smoke} missing native cj.write import`);
   // The adapter runs main only when argv[1] equals its import.meta.url, which Node resolves through
   // symlinks. Pass the real path so a symlinked temp directory (macOS /var) still runs it.
@@ -255,7 +223,71 @@ export function verifyWasmJsHello({ sdk, platform, work, env, exec = spawnSync, 
     'run',
     exec(process.execPath, [fs.realpathSync.native(adapter)], { cwd: dir, env, encoding: 'utf8', timeout: 120000 }),
   );
-  expectHello(smoke, stdout, WASM_JS_HELLO_OUTPUT);
+  expectHello(smoke, stdout, expected);
+}
+
+export const WASM_STDX_SOURCE = `import std.ast.*
+import stdx.encoding.json.*
+import stdx.syntax.*
+main() {
+    let value = JsonValue.fromStr("{\\"answer\\": 42}").asObject()["answer"].asInt().getValue()
+    let name = parseDecl(cangjieLex("func answer(): Int64 { 42 }")).identifier.value
+    let parsed = parseText("let \${name} = \${value}").node.getOrThrow().toString()
+    println("stdx.encoding.json answer=\${value} ast=\${name} syntax=\${parsed}")
+}
+`;
+export const WASM_STDX_OUTPUT = 'stdx.encoding.json answer=42 ast=answer syntax=let answer = 42';
+export { WASM_STDX_LIBRARIES };
+
+/** The static stdx directory for wasm32-wasi under an extracted stdx zip. */
+export const wasiStdxDir = (stdxDir) => path.join(stdxDir, crossTuples['wasm32-wasi'], 'static', 'stdx');
+/** The static stdx directory for wasm32-js under an extracted stdx zip. */
+export const wasmJsStdxDir = (stdxDir) => path.join(stdxDir, crossTuples['wasm32-js'], 'static', 'stdx');
+
+const WASM_STDX_INPUTS = Object.freeze([
+  'stdx.encoding.json.cjo',
+  'stdx.syntax.cjo',
+  ...WASM_STDX_LIBRARIES.map((name) => 'lib' + name + '.a'),
+]);
+
+/**
+ * Compiles a program exercising std.ast, stdx.encoding.json and stdx.syntax (in-memory parseText)
+ * against the standalone wasm32 stdx and runs it on both wasm32-wasi and wasm32-js, so the
+ * published zip is proven to import, link and execute without std.fs on wasm32-js.
+ */
+export function verifyWasmStdx({ sdk, stdxDir, platform, work, env, exec = spawnSync, log = console.log }) {
+  const smoke = 'WASM_STDX_SMOKE';
+  const checkInputs = (stdx) => {
+    for (const file of WASM_STDX_INPUTS)
+      if (!fs.existsSync(path.join(stdx, file))) throw Error(`${smoke} missing ${path.join(stdx, file)}`);
+  };
+  const stdxFlags = (stdx) => ['--import-path', stdx, '-L', stdx, ...WASM_STDX_LIBRARIES.map((name) => '-l' + name)];
+
+  const wasiStdx = wasiStdxDir(stdxDir);
+  const jsStdx = wasmJsStdxDir(stdxDir);
+  checkInputs(wasiStdx);
+  checkInputs(jsStdx);
+  runWasiProgram({
+    smoke, source: WASM_STDX_SOURCE, expected: WASM_STDX_OUTPUT, name: 'wasm-stdx', sdk, platform, work, env, exec,
+    flags: stdxFlags(wasiStdx),
+  });
+  log('PASS standalone wasm32-wasi std.ast + stdx.encoding.json + stdx.syntax via tools/wasm/run_wasi.mjs');
+  runWasmJsProgram({
+    smoke, source: WASM_STDX_SOURCE, expected: WASM_STDX_OUTPUT, name: 'wasm-js-stdx', sdk, platform, work, env, exec,
+    flags: stdxFlags(jsStdx),
+  });
+  log('PASS standalone wasm32-js std.ast + stdx.encoding.json + stdx.syntax via the generated hello.mjs');
+}
+
+/**
+ * Compiles a hello world with `--target=wasm32-js` and runs the generated
+ * hello.mjs directly under this Node; the adapter loads hello.wasm next to it.
+ */
+export function verifyWasmJsHello({ sdk, platform, work, env, exec = spawnSync, log = console.log }) {
+  runWasmJsProgram({
+    smoke: 'WASM_JS_SMOKE', source: WASM_JS_HELLO_SOURCE, expected: WASM_JS_HELLO_OUTPUT, name: 'wasm-js-hello',
+    sdk, platform, work, env, exec,
+  });
   log('PASS cross wasm32-js hello via the generated hello.mjs');
 }
 

@@ -23,6 +23,7 @@ import {
   verifyWasmJsHello,
   verifyWasmStdx,
   wasiStdxDir,
+  wasmJsStdxDir,
 } from '../../build/sdk-checks/tools.mjs';
 
 const tmp = (t, prefix) => {
@@ -308,49 +309,99 @@ test('verifyWasiHello links with --target=wasm32-wasi and runs it through the re
   );
 });
 
-test('verifyWasmStdx links the standalone stdx, runs it on Node WASI and fails closed', posixOnly, (t) => {
+test('verifyWasmStdx links std.ast + stdx.syntax + json on wasm32-wasi and wasm32-js and fails closed', posixOnly, (t) => {
   const dir = tmp(t, 'wasm-stdx-smoke-');
   const sdk = dir + '/sdk';
   const stdxDir = dir + '/stdx';
-  const stdx = wasiStdxDir(stdxDir);
-  assert.equal(stdx, path.join(stdxDir, 'wasm32_wasi_cjnative/static/stdx'));
-  fs.mkdirSync(stdx, { recursive: true });
-  const inputs = ['stdx.encoding.json.cjo', ...WASM_STDX_LIBRARIES.map((name) => 'lib' + name + '.a')];
-  for (const file of inputs) fs.writeFileSync(path.join(stdx, file), '');
-  const module = dir + '/prebuilt.wasm';
-  fs.writeFileSync(module, wasiHelloModule(WASM_STDX_OUTPUT));
+  const wasiStdx = wasiStdxDir(stdxDir);
+  const jsStdx = wasmJsStdxDir(stdxDir);
+  assert.equal(wasiStdx, path.join(stdxDir, 'wasm32_wasi_cjnative/static/stdx'));
+  assert.equal(jsStdx, path.join(stdxDir, 'wasm32_js_cjnative/static/stdx'));
+  const inputs = ['stdx.encoding.json.cjo', 'stdx.syntax.cjo', ...WASM_STDX_LIBRARIES.map((name) => 'lib' + name + '.a')];
+  for (const stdx of [wasiStdx, jsStdx]) {
+    fs.mkdirSync(stdx, { recursive: true });
+    for (const file of inputs) fs.writeFileSync(path.join(stdx, file), '');
+  }
+  const wasiModule = dir + '/prebuilt-wasi.wasm';
+  const jsModule = dir + '/prebuilt-js.wasm';
+  const jsAdapter = dir + '/prebuilt-js.mjs';
+  fs.writeFileSync(wasiModule, wasiHelloModule(WASM_STDX_OUTPUT));
+  fs.writeFileSync(jsModule, wasmJsHelloModule(WASM_STDX_OUTPUT));
+  fs.writeFileSync(jsAdapter, buildGlue({ stem: 'hello', mode: 'exe' }));
   fs.mkdirSync(sdk + '/bin', { recursive: true });
   fs.writeFileSync(
     sdk + '/bin/cjc',
-    '#!/bin/sh\necho "$*" > "$FAKE_CJC_LOG"\n[ -n "$FAKE_CJC_FAIL" ] && { echo "undefined symbol: CJ_JSON" >&2; exit 1; }\n' +
-      'out=; prev=\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\n/bin/cp "$FAKE_WASM" "$out"\n',
+    '#!/bin/sh\necho "$*" >> "$FAKE_CJC_LOG"\n' +
+      '[ -n "$FAKE_CJC_FAIL" ] && { echo "undefined symbol: CJ_JSON" >&2; exit 1; }\n' +
+      '[ -n "$FAKE_JS_CJC_FAIL" ] && [ "$1" = "--target=wasm32-js" ] && { echo "undefined symbol: stdx.syntax" >&2; exit 1; }\n' +
+      'out=; prev=\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\n' +
+      'if [ "$1" = "--target=wasm32-js" ]; then\n' +
+      '  /bin/cp "$FAKE_JS_WASM" "$out"\n' +
+      '  /bin/cp "$FAKE_JS_ADAPTER" "${out%.wasm}.mjs"\n' +
+      'else\n' +
+      '  /bin/cp "$FAKE_WASI_WASM" "$out"\n' +
+      'fi\n',
     { mode: 0o755 },
   );
   fs.mkdirSync(sdk + '/tools/wasm', { recursive: true });
   fs.writeFileSync(sdk + '/tools/wasm/run_wasi.mjs', wasiRunner, { mode: 0o755 });
-  const base = { PATH: '', FAKE_CJC_LOG: dir + '/cjc.log', FAKE_WASM: module };
+  const base = {
+    PATH: '',
+    FAKE_CJC_LOG: dir + '/cjc.log',
+    FAKE_WASI_WASM: wasiModule,
+    FAKE_JS_WASM: jsModule,
+    FAKE_JS_ADAPTER: jsAdapter,
+  };
   const lines = [];
-  const verify = (env = {}) =>
-    verifyWasmStdx({ sdk, stdxDir, platform: sdkPlatform('linux-x64'), work: dir + '/work', env: { ...base, ...env }, log: (line) => lines.push(line) });
+  const verify = (env = {}) => {
+    fs.rmSync(dir + '/cjc.log', { force: true });
+    return verifyWasmStdx({ sdk, stdxDir, platform: sdkPlatform('linux-x64'), work: dir + '/work', env: { ...base, ...env }, log: (line) => lines.push(line) });
+  };
   verify();
-  assert.deepEqual(fs.readFileSync(dir + '/cjc.log', 'utf8').trim().split(' '), [
-    '--target=wasm32-wasi', 'hello.cj', '--import-path', stdx, '-L', stdx,
-    '-lstdx.encoding.json', '-lstdx.serialization.serialization', '-o', path.join(dir, 'work/wasm-stdx/hello.wasm'),
-  ]);
+  assert.deepEqual(
+    fs.readFileSync(dir + '/cjc.log', 'utf8').trim().split('\n').map((line) => line.split(' ')),
+    [
+      [
+        '--target=wasm32-wasi', 'hello.cj', '--import-path', wasiStdx, '-L', wasiStdx,
+        '-lstdx.encoding.json', '-lstdx.serialization.serialization', '-lstdx.syntax', '-o', path.join(dir, 'work/wasm-stdx/hello.wasm'),
+      ],
+      [
+        '--target=wasm32-js', 'hello.cj', '--import-path', jsStdx, '-L', jsStdx,
+        '-lstdx.encoding.json', '-lstdx.serialization.serialization', '-lstdx.syntax', '-o', path.join(dir, 'work/wasm-js-stdx/hello.wasm'),
+      ],
+    ],
+  );
+  assert.match(WASM_STDX_SOURCE, /^import std\.ast\.\*$/m);
   assert.match(WASM_STDX_SOURCE, /^import stdx\.encoding\.json\.\*$/m);
+  assert.match(WASM_STDX_SOURCE, /^import stdx\.syntax\.\*$/m);
+  assert.doesNotMatch(WASM_STDX_SOURCE, /\bstd\.fs\b/, 'wasm32-js smoke must not touch std.fs');
   assert.ok(WASM_STDX_SOURCE.includes('JsonValue.fromStr("{\\"answer\\": 42}")'), WASM_STDX_SOURCE);
-  assert.ok(WASM_STDX_SOURCE.includes('answer=${value}"'), WASM_STDX_SOURCE);
-  assert.equal(lines.length, 1);
+  assert.ok(WASM_STDX_SOURCE.includes('parseDecl('), WASM_STDX_SOURCE);
+  assert.ok(WASM_STDX_SOURCE.includes('parseText('), WASM_STDX_SOURCE);
+  assert.ok(WASM_STDX_SOURCE.includes('answer=${value}'), WASM_STDX_SOURCE);
+  assert.equal(lines.length, 2);
 
   assert.throws(() => verify({ FAKE_CJC_FAIL: '1' }), /WASM_STDX_SMOKE compile: status=1[\s\S]*undefined symbol: CJ_JSON/);
-  fs.writeFileSync(module, wasiHelloModule('stdx.encoding.json answer=41'));
-  assert.throws(() => verify(), /WASM_STDX_SMOKE run: expected "stdx\.encoding\.json answer=42", got "stdx\.encoding\.json answer=41\\n"/);
-  for (const file of inputs) {
-    fs.renameSync(path.join(stdx, file), dir + '/moved');
-    assert.throws(() => verify(), (error) => error.message === 'WASM_STDX_SMOKE missing ' + path.join(stdx, file));
-    fs.renameSync(dir + '/moved', path.join(stdx, file));
+  assert.equal(lines.length, 2, 'no red wasm32-wasi compile control reports PASS');
+  fs.writeFileSync(wasiModule, wasiHelloModule('stdx.encoding.json answer=41'));
+  assert.throws(() => verify(), /WASM_STDX_SMOKE run: expected "stdx\.encoding\.json answer=42 ast=answer syntax=let answer = 42", got "stdx\.encoding\.json answer=41\\n"/);
+  assert.equal(lines.length, 2, 'no red wasm32-wasi run control reports PASS');
+  fs.writeFileSync(wasiModule, wasiHelloModule(WASM_STDX_OUTPUT));
+  for (const stdx of [wasiStdx, jsStdx]) {
+    for (const file of inputs) {
+      fs.renameSync(path.join(stdx, file), dir + '/moved');
+      assert.throws(() => verify(), (error) => error.message === 'WASM_STDX_SMOKE missing ' + path.join(stdx, file));
+      fs.renameSync(dir + '/moved', path.join(stdx, file));
+    }
   }
-  assert.equal(lines.length, 1, 'no red control reports PASS');
+  assert.equal(lines.length, 2, 'no missing-input control reports PASS');
+  assert.throws(() => verify({ FAKE_JS_CJC_FAIL: '1' }), /WASM_STDX_SMOKE compile: status=1[\s\S]*undefined symbol: stdx\.syntax/);
+  fs.writeFileSync(jsModule, wasiHelloModule(WASM_STDX_OUTPUT));
+  assert.throws(() => verify(), /WASM_STDX_SMOKE unexpected import wasi_snapshot_preview1\.fd_write/);
+  fs.writeFileSync(jsModule, wasmJsHelloModule('stdx.encoding.json answer=41'));
+  assert.throws(() => verify(), /WASM_STDX_SMOKE run: expected "stdx\.encoding\.json answer=42 ast=answer syntax=let answer = 42", got "stdx\.encoding\.json answer=41\\n"/);
+  fs.writeFileSync(jsModule, wasmJsHelloModule(WASM_STDX_OUTPUT));
+  assert.equal(lines.filter((line) => line.includes('wasm32-js')).length, 1, 'no red wasm32-js control reports PASS');
 });
 
 test('verifyWasiHello compares stdout only and fails closed on compile or run errors', (t) => {
@@ -393,17 +444,42 @@ test('the SDK and generated glue ship the same native cj host without a Preview 
   }
 });
 
-// Minimal command calling cj.write(1, 0, length), with one-byte section lengths.
+// Minimal command calling cj.write(1, 0, length), supporting any message length.
 function wasmJsHelloModule(text) {
-  const bytes = Buffer.from(text + '\n');
+  const uleb = (value) => {
+    const out = [];
+    do {
+      let byte = value & 0x7f;
+      value >>>= 7;
+      if (value) byte |= 0x80;
+      out.push(byte);
+    } while (value);
+    return out;
+  };
+  const sleb = (value) => {
+    const out = [];
+    for (;;) {
+      let byte = value & 0x7f;
+      value >>= 7;
+      if ((value === 0 && (byte & 0x40) === 0) || (value === -1 && (byte & 0x40) !== 0)) {
+        out.push(byte);
+        return out;
+      }
+      out.push(byte | 0x80);
+    }
+  };
+  const section = (id, body) => [id, ...uleb(body.length), ...body];
+  const bytes = [...Buffer.from(text + '\n')];
+  const start = [0, 65, 1, 65, 0, 65, ...sleb(bytes.length), 16, 0, 26, 11];
+  const data = [1, 0, 65, 0, 11, ...uleb(bytes.length), ...bytes];
   return Buffer.from([
     0,97,115,109,1,0,0,0,
     1,11,2,96,3,127,127,127,1,127,96,0,0,
     2,12,1,2,...Buffer.from('cj'),5,...Buffer.from('write'),0,0,
     3,2,1,1, 5,3,1,0,1,
     7,19,2,6,...Buffer.from('memory'),2,0,6,...Buffer.from('_start'),0,1,
-    10,13,1,11,0,65,1,65,0,65,bytes.length,16,0,26,11,
-    11,6 + bytes.length,1,0,65,0,11,bytes.length,...bytes,
+    ...section(10, [1, ...uleb(start.length), ...start]),
+    ...section(11, data),
   ]);
 }
 

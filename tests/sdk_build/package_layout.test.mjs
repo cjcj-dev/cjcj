@@ -15,6 +15,7 @@ import {
   SELF_HOST_LLVM_SHIM,
   STDX_HOSTS,
   WASM_STDX_FILES,
+  WASM_STDX_LIBRARIES,
   assertCiRunAttestsCommit,
   assertCleanSdkLayout,
   assertWasmStdxInstall,
@@ -788,6 +789,9 @@ test('package-sdk regenerates a stale host envsetup instead of shipping it', (t)
 });
 
 test('assertWasmStdxInstall names every missing file of every tuple and needs no dynamic stdx', (t) => {
+  assert.ok(WASM_STDX_FILES.includes('static/stdx/stdx.syntax.cjo'), 'WASM_STDX_FILES must require stdx.syntax.cjo');
+  assert.ok(WASM_STDX_FILES.includes('static/stdx/libstdx.syntax.a'), 'WASM_STDX_FILES must require libstdx.syntax.a');
+  assert.ok(WASM_STDX_LIBRARIES.includes('stdx.syntax'), 'WASM_STDX_LIBRARIES must link stdx.syntax');
   const root = tmp(t, 'wasm-stdx-');
   const tuples = ['wasm32_wasi_cjnative', 'wasm32_js_cjnative'];
   for (const tuple of tuples) for (const rel of WASM_STDX_FILES) put(root + '/' + tuple + '/' + rel);

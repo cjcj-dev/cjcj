@@ -491,7 +491,8 @@ async function test(options, work) {
     // host checks apply. Any other --stdx-dir must hold the host tuple, or those checks fail.
     const wasmStdx = Boolean(stdx) && !sync.existsSync(path.join(stdx, platform.tuple)) && sync.existsSync(wasiStdxDir(stdx));
     if (wasmStdx) {
-      if (!crossKeys.includes('wasm32-wasi')) throw Error('--stdx-dir holds the wasm32 stdx, which needs --cross wasm32-wasi');
+      if (!crossKeys.includes('wasm32-wasi') || !crossKeys.includes('wasm32-js'))
+        throw Error('--stdx-dir holds the wasm32 stdx, which needs --cross wasm32-wasi,wasm32-js');
       verifyWasmStdx({ sdk, stdxDir: stdx, platform, work, env });
     } else if (stdx) {
       if (platform.os === 'linux') verifyLinuxElfGlibcCeiling(stdx, { hostTuple: platform.tuple });

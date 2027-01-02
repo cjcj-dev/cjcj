@@ -351,12 +351,16 @@ function linkGuestStdx(build, target, install, work) {
   const stdx = path.join(install, 'static/stdx');
   const source = path.join(work, 'consumer.cj');
   const output = path.join(work, 'consumer.wasm');
-  fs.writeFileSync(source, `import std.io.*
+  fs.writeFileSync(source, `import std.ast.*
+import std.io.*
 import stdx.encoding.json.*
 import stdx.compress.zlib.*
+import stdx.syntax.*
 main() {
+    let name = parseDecl(cangjieLex("func answer(): Int64 { 42 }")).identifier.value
+    let parsed = parseText("let \${name} = 42").node.getOrThrow().toString()
     let stream = CompressOutputStream(ByteBuffer())
-    stream.write(JsonValue.fromStr("42").toString().toArray())
+    stream.write((JsonValue.fromStr("42").toString() + parsed).toArray())
     stream.close()
 }
 `);

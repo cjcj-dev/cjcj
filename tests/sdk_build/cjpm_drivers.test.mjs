@@ -198,11 +198,22 @@ test(`${guest} stdx probes the pinned cjpm, stages and links the target tuple`, 
   const guestTuple = guest.replace('-', '_') + '_cjnative';
   put(`sdk/stdx/${guestTuple}/static/stdx/obsolete.a`);
   put('sdk/bin/cjc', `#!${process.execPath}
+    const fs = require('node:fs');
     const args = process.argv.slice(2);
     if (args[0] === '--version') console.log('9.8.7');
     else {
-      if (!['--target=${guest}', '-lstdx.encoding.json', '-lstdx.compress.zlib'].every(a => args.includes(a))) process.exit(7);
-      require('node:fs').writeFileSync(args[args.indexOf('-o') + 1], 'linked');
+      const required = [
+        '--target=${guest}',
+        '-lstdx.encoding.json',
+        '-lstdx.serialization.serialization',
+        '-lstdx.syntax',
+        '-lstdx.compress.zlib',
+      ];
+      if (!required.every(a => args.includes(a))) process.exit(7);
+      const source = fs.readFileSync(args[1], 'utf8');
+      if (!/^import std\\.ast\\.\\*$/m.test(source) || !/^import stdx\\.syntax\\.\\*$/m.test(source) ||
+          !source.includes('parseText(') || /\\bstd\\.fs\\b/.test(source)) process.exit(8);
+      fs.writeFileSync(args[args.indexOf('-o') + 1], 'linked');
     }
   `);
   put('src/stdx/cjpm.toml');
