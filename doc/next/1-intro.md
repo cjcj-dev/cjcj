@@ -1,6 +1,6 @@
 # cjcj {{VERSION}}
 
-本版为 `cjpm` 引入 Cargo 风格的 `build.cj` 构建脚本。标准库和扩展库迁至独立仓库。编译器减少了语法分析和字符串拼接中的临时分配，并修复了 WASI 目标在 `-O2` 下的编译问题。
+本版完成全部核心组件的去 C++ 化与独立仓整合：`std.ast`、`stdx.syntax`、`stdx.chir` 与全部开发工具切换为纯仓颉实现，移除旧版 C++ 编译器、FlatBuffers、boundscheck 与运行时依赖，并在 `wasm32-wasi` 与 `wasm32-js` 目标启用 `std.ast` 与 `stdx.syntax`。同时为 `cjpm` 引入 Cargo 风格的 `build.cj` 构建脚本、集成 `sccache` 编译缓存，并带来 CHIR/CodeGen/前端优化以及多项跨平台与正确性修复。
 
 ### 安装与升级
 
