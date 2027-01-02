@@ -48,6 +48,22 @@ class CjoRoundTripTest {
     }
 
     @TestCase
+    func exclaveRejectsMissingBlockReference(): Unit {
+        for (index in [0u32, 2u32]) {
+            let builder = FlatBufferBuilder()
+            let pos = ArrayList<UInt8>(Array<UInt8>(16, repeat: 0u8))
+            let operands = builder.CreateVectorU32(ArrayList<UInt32>([index]))
+            let expr = CreateExpr(builder, 39u16, pos, pos, 0u32, operands, 0u32, 0u8, 0u8, 0u32)
+            builder.Finish(builder.CreateVectorOffsets(ArrayList<UInt32>([expr])), "CJOF")
+            let reader = CjoFlatBuffer(builder.GetBufferArray())
+            let loader = RoundTripLoader("wire.probe", CjoRoundTripServices())
+            loader.flatAllExprs = reader.RootTable()
+            let error = @ExpectThrows[IllegalStateException](loader.LoadFlatExprRaw(reader, 1u32))
+            @Expect(error.getOrThrow().message, "invalid CJO exclave body")
+        }
+    }
+
+    @TestCase
     func genericReuseRequiresExactArityBeforeMappingAnyBinder(): Unit {
         let builder = FlatBufferBuilder()
         let params = builder.CreateVectorU32(ArrayList<UInt32>([7u32, 9u32]))

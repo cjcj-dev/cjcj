@@ -59,15 +59,7 @@ extend CjoSignatureMaterializer {
     // vector (root field 9, slot 22).
     // Returns None for INVALID_FORMAT_INDEX (0) and malformed FuncArg/subnode wrapper records only.
     func LoadFlatExprRaw(reader: CjoFlatBuffer, exprIndex: UInt32): Option<Expr> {
-        if (exprIndex == 0u32 || flatAllExprs < 0) {
-            return None
-        }
-        let count = reader.VectorLength(flatAllExprs)
-        let idx = Int64(exprIndex) - 1
-        if (idx < 0 || idx >= count) {
-            return None
-        }
-        let exprTable = reader.VectorOffsetElement(flatAllExprs, idx)
+        let exprTable = FlatExprTable(reader, exprIndex)
         if (exprTable < 0) {
             return None
         }
@@ -123,8 +115,8 @@ extend CjoSignatureMaterializer {
             if (operands < 0 || reader.VectorLength(operands) != 1) {
                 throw IllegalStateException("invalid CJO exclave operands")
             }
-            ex.body = LoadFlatExprRaw(reader, reader.VectorU32(operands, 0)).getOrThrow() as Block
-            if (ex.body.isNone()) { throw IllegalStateException("invalid CJO exclave body") }
+            let body = LoadFlatExprRaw(reader, reader.VectorU32(operands, 0))
+            ex.body = body.flatMap({ expr => expr as Block }) ?? throw IllegalStateException("invalid CJO exclave body")
             ex.EnableAttr(Attribute.IMPORTED)
             return Some(ex)
         }
