@@ -987,7 +987,7 @@ cp.spawnSync=(cmd,args,options)=>{
     }
     assert.equal(fs.readFileSync(sdk+'/share/cjcj/cjo/'+archive,'utf8'),emptyArchive);
     assert.equal(option('lsp','--cjpm'),sdk+'/tools/bin/cjpm'+p.exe);
-    for(const tool of ['cjfmt','cjlint'])assert.equal(option(tool,'--cjpm-sdk'),sdk);
+    for(const tool of ['cjfmt','cjtrace-recover','cjlint'])assert.equal(option(tool,'--cjpm-sdk'),sdk);
     assert.equal(fs.existsSync(sdk+'/.target-tools'),false);
     assert.equal(fs.existsSync(sdk+'/tools/bin/LSPServer'+p.exe),true);
     assert.equal(fs.existsSync(sdk+'/tools/bin/cjlint'+p.exe),true);
@@ -2987,6 +2987,7 @@ test('Apple Silicon builds all Intel SDK tools with ARM64 executables and x64 li
   assertPassesMerged(calls,out);
   assert.equal(builds[1].args[builds[1].args.indexOf('--cjpm-sdk')+1],cjpm);
   assert.deepEqual(builds[1].args.slice(-2),['--target',triple]);
+  assert.equal(builds[4].args[builds[4].args.indexOf('--cjpm-sdk')+1],cjpm);
   assert.match(fs.readFileSync(builds[4].toolchain,'utf8'),/set\(CANGJIE_TRIPLE x86_64-apple-darwin\)/);
   assert.equal(builds[5].args[builds[5].args.indexOf('--llvm')+1],out+'/third_party/llvm/lib/libLLVM.dylib');
   assert.ok(!calls.some(c=>c.cmd==='arch'||c.cmd===node||c.cmd.startsWith(out+'/bin/')));

@@ -804,7 +804,7 @@ async function buildExtras(options, darwinToolsSdk) {
       cjcov: ['-t', 'release'],
       'cjtrace-recover': [
         '-t', 'release',
-        // Only its CMake build takes these. The cjpm one reads CANGJIE_*.
+        // Only its CMake build takes these. The cjpm one reads CANGJIE_* and --cjpm-sdk.
         ...(fs.existsSync(tools + '/packages/cjtrace-recover/CMakeLists.txt') ? [
           '--cangjie-sdk',
           buildSdk,
@@ -813,7 +813,10 @@ async function buildExtras(options, darwinToolsSdk) {
           ...(platform.os !== 'win32'
             ? ['--set-rpath', origin + '/../../runtime/lib/' + platform.tuple]
             : []),
-        ] : []),
+        ] : [
+          '--cjpm-sdk',
+          darwinTarget ? path.resolve(options['cjpm-sdk'] || host) : sdk,
+        ]),
       ],
       cjcompat: [
         '--type',

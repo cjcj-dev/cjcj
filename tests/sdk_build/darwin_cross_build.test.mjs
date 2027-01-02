@@ -323,6 +323,59 @@ for (const { key, arch, python, triple } of targets) {
   });
 }
 
+test('Linux forwards --cjpm-sdk to cjtrace-recover and cjfmt on Darwin cross builds', linux, (t) => {
+  for (const { key, arch } of targets) {
+    const { tuple } = sdkPlatform(key);
+    const dir = fixture(t);
+    const { parent, src, out } = sdkInputs(dir, tuple);
+    const cjpmSdk = dir + '/linux-cjpm-sdk';
+    put(cjpmSdk + '/tools/bin/cjpm', 'linux-cjpm');
+    for (const rel of ['lib', 'modules', 'runtime/lib']) put(`${out}/${rel}/${tuple}/marker`, 'macho');
+    put(out + '/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+    put(out + '/third_party/llvm/lib/libcjcj-llvm-passes.a', 'macho');
+    put(src + '/tools/packages/hle/src/dtsparser/package.json', '{}');
+    put(dir + '/cjbind');
+    put(dir + '/node', 'official node');
+    const respond = `
+  if (args[1] === 'install' && args.includes('--tool'))
+    put(args[args.indexOf('--prefix') + 1] + '/bin/' + args[args.indexOf('--tool') + 1], 'macho');`;
+    const baseArgs = ['--platform', key, '--only', 'tools', '--sdk', out, '--host-sdk', parent,
+      '--sources', src, '--cjbind', dir + '/cjbind', '--target-node', dir + '/node', '--jobs', '1'];
+
+    // Explicit --cjpm-sdk is forwarded to both cjfmt and cjpm-based cjtrace-recover.
+    const withCjpmSdk = onLinux(dir, 'build/build-extras.mjs', [...baseArgs, '--cjpm-sdk', cjpmSdk], { arch, respond });
+    assert.equal(withCjpmSdk.child.status, 0, withCjpmSdk.child.stderr);
+    const buildOf = (calls, name) => calls.find(
+      (c) => c.args[0]?.endsWith('/tools/build.mjs') && c.args[1] === 'build' && option(c.args, '--tool')[0] === name,
+    );
+    for (const name of ['cjfmt', 'cjtrace-recover']) {
+      const build = buildOf(withCjpmSdk.calls, name);
+      assert.ok(build, `${key}: missing ${name} build`);
+      assert.ok(build.args.includes('--cjpm-sdk'), `${key}: ${name} missing --cjpm-sdk flag`);
+      assert.deepEqual(option(build.args, '--cjpm-sdk'), [cjpmSdk], `${key}: ${name} must receive --cjpm-sdk`);
+    }
+    // cjtrace-recover reads CJCJ_DARWIN_TOOL_TARGET and rejects --target <darwin-triple>.
+    assert.equal(buildOf(withCjpmSdk.calls, 'cjtrace-recover').args.includes('--target'), false);
+
+    // Without --cjpm-sdk, Darwin cross builds fall back to --host-sdk rather than the target --sdk.
+    const fallback = onLinux(dir, 'build/build-extras.mjs', baseArgs, { arch, respond });
+    assert.equal(fallback.child.status, 0, fallback.child.stderr);
+    for (const name of ['cjfmt', 'cjtrace-recover']) {
+      const build = buildOf(fallback.calls, name);
+      assert.ok(build.args.includes('--cjpm-sdk'), `${key}: ${name} missing --cjpm-sdk fallback`);
+      assert.deepEqual(option(build.args, '--cjpm-sdk'), [parent], `${key}: ${name} must fall back to --host-sdk`);
+    }
+
+    // Legacy CMake cjtrace-recover checkouts keep --cangjie-sdk and omit --cjpm-sdk.
+    put(src + '/tools/packages/cjtrace-recover/CMakeLists.txt', '# legacy\n');
+    const legacy = onLinux(dir, 'build/build-extras.mjs', [...baseArgs, '--cjpm-sdk', cjpmSdk], { arch, respond });
+    assert.equal(legacy.child.status, 0, legacy.child.stderr);
+    const legacyTrace = buildOf(legacy.calls, 'cjtrace-recover');
+    assert.equal(legacyTrace.args.includes('--cjpm-sdk'), false);
+    assert.equal(legacyTrace.args.includes('--cangjie-sdk'), true);
+  }
+});
+
 const iosTargets = [
   ['ios-aarch64', 'iPhoneOS.sdk', 'libclang_rt.ios.a', 'arm64-apple-ios11'],
   ['ios-simulator-aarch64', 'iPhoneSimulator.sdk', 'libclang_rt.iossim.a', 'arm64-apple-ios11-simulator'],
