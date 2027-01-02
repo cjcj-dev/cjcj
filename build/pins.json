@@ -11,15 +11,15 @@
     },
     "std": {
       "url": "https://github.com/cjcj-dev/cjcj-std.git",
-      "sha": "2af43fa6cf6d9011347d1813a6cc96094850acdf"
+      "sha": "6f88caea9bc9059d9820637616687e3b9ebcae2e"
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cjcj-stdx.git",
-      "sha": "8960d75e96304c57fcc6660b4ec4d747607197ce"
+      "sha": "3762f13b342a3dc68b731bd915f7e76e0e830e3f"
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "b5a4a9b61d76c66d58b0c9ef30140c580f6d1a65"
+      "sha": "c5c7d5bd7853bf91f21a7a0d0670839ebc7d6725"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",
