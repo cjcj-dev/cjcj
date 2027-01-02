@@ -66,7 +66,7 @@ export async function downloadFile(
   }
 }
 
-export function gitFetchCommit(url, sha, dest, { sparseNoZoneId = false } = {}) {
+export function gitFetchCommit(url, sha, dest) {
   if (!/^[0-9a-f]{40}$/.test(sha)) throw Error('expected full source commit: ' + sha);
   ensureDir(dest);
   const git = (...args) => run('git', ['-C', dest, ...args]);
@@ -74,10 +74,6 @@ export function gitFetchCommit(url, sha, dest, { sparseNoZoneId = false } = {}) 
   // Assembly lowering and symbol lists in the pinned runtime require LF checkouts.
   if (process.platform === 'win32') git('config', 'core.autocrlf', 'false');
   git('config', 'remote.origin.url', url);
-  if (sparseNoZoneId && process.platform === 'win32') {
-    git('config', 'core.sparseCheckout', 'true');
-    sync.writeFileSync(path.join(dest, '.git/info/sparse-checkout'), '/*\n!*:Zone.Identifier\n');
-  }
   for (let attempt = 1; ; attempt++) {
     try {
       git('-c', 'http.version=HTTP/1.1', 'fetch', '--depth=1', 'origin', sha);
@@ -87,10 +83,5 @@ export function gitFetchCommit(url, sha, dest, { sparseNoZoneId = false } = {}) 
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryBackoff(attempt));
     }
   }
-  git(
-    ...(sparseNoZoneId && process.platform === 'win32' ? ['-c', 'core.protectNTFS=false'] : []),
-    'checkout',
-    '--detach',
-    'FETCH_HEAD',
-  );
+  git('checkout', '--detach', 'FETCH_HEAD');
 }
