@@ -23,7 +23,7 @@
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cjcj-stdx.git",
-      "sha": "f373fae642a565bc67b901c40b33a035a0cfa2ce"
+      "sha": "8960d75e96304c57fcc6660b4ec4d747607197ce"
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
