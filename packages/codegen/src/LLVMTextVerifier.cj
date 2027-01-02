@@ -1039,6 +1039,40 @@ private class LLTextVerifier {
             return cur == defPo
         }
 
+        // Matches LLVM DominatorTree::dominates(BasicBlockEdge(startB, endB), useB)
+        // for a reachable use block (poIndex[useB] >= 0).
+        let edgeDominatesBlock = { startB: Int64, endB: Int64, useB: Int64 =>
+            if (poIndex[startB] < 0 || !dominates(endB, useB)) {
+                return false
+            }
+            var seenStartEdge = false
+            for (p in preds[endB]) {
+                if (p == startB) {
+                    if (seenStartEdge) {
+                        // Multiple edges between startB and endB cannot uniquely dominate endB.
+                        return false
+                    }
+                    seenStartEdge = true
+                    continue
+                }
+                // Unreachable predecessors do not prevent dominance along (startB -> endB).
+                if (poIndex[p] >= 0 && !dominates(endB, p)) {
+                    return false
+                }
+            }
+            return seenStartEdge
+        }
+
+        let invokeNormalDest = { def: LLInst =>
+            if (def.ops.size < 3) {
+                return Option<Int64>.None
+            }
+            match (def.Op(def.ops.size - 3) as LLBlock) {
+                case Some(nb) => blockIdx.get(LLHandles.Of(nb))
+                case None => Option<Int64>.None
+            }
+        }
+
         // Check every operand of every instruction.
         for (bi in 0..blockCount) {
             if (Full()) { return }
@@ -1067,15 +1101,34 @@ private class LLTextVerifier {
                             if (reachable) {
                                 let inIdx = blockIdx[LLHandles.Of(inst.phiBlocks[k])]
                                 if (poIndex[inIdx] >= 0) {
-                                    if (!dominates(defB, inIdx)) {
-                                        Fail("${bLabel}: instruction does not dominate PHI incoming block '${inst.phiBlocks[k].name}'")
-                                    } else if (defB == inIdx && def.opcode == OP_INVOKE) {
-                                        // Invoke result is defined only along its normal edge, never its unwind edge.
+                                    if (def.opcode == OP_INVOKE) {
+                                        // Invoke result is defined only along its normal edge
+                                        // (LLVM DominatorTree::dominates(BasicBlockEdge, Use)).
+                                        let normalIdxOpt = invokeNormalDest(def)
                                         let unwindBlock = def.Op(def.ops.size - 2)
                                         let normalBlock = def.Op(def.ops.size - 3)
-                                        if (refEq(unwindBlock, blocks[bi]) && !refEq(normalBlock, blocks[bi])) {
-                                            Fail("${bLabel}: invoke result cannot be used along unwind edge")
+                                        let isDirectNormalPhi = match (normalIdxOpt) {
+                                            case Some(normalIdx) =>
+                                                bi == normalIdx && inIdx == defB && !refEq(unwindBlock, normalBlock)
+                                            case None => false
                                         }
+                                        let dominated = if (isDirectNormalPhi) {
+                                            poIndex[defB] >= 0
+                                        } else {
+                                            match (normalIdxOpt) {
+                                                case Some(normalIdx) => edgeDominatesBlock(defB, normalIdx, inIdx)
+                                                case None => false
+                                            }
+                                        }
+                                        if (!dominated) {
+                                            if (defB == inIdx && refEq(unwindBlock, blocks[bi]) && !refEq(normalBlock, blocks[bi])) {
+                                                Fail("${bLabel}: invoke result cannot be used along unwind edge")
+                                            } else {
+                                                Fail("${bLabel}: invoke result in block '${blocks[defB].name}' does not dominate PHI incoming block '${inst.phiBlocks[k].name}'")
+                                            }
+                                        }
+                                    } else if (!dominates(defB, inIdx)) {
+                                        Fail("${bLabel}: instruction does not dominate PHI incoming block '${inst.phiBlocks[k].name}'")
                                     }
                                 }
                             }
@@ -1100,7 +1153,15 @@ private class LLTextVerifier {
                                 continue
                         }
                         if (reachable) {
-                            if (defB == bi) {
+                            if (def.opcode == OP_INVOKE) {
+                                let dominated = match (invokeNormalDest(def)) {
+                                    case Some(normalIdx) => edgeDominatesBlock(defB, normalIdx, bi)
+                                    case None => false
+                                }
+                                if (!dominated) {
+                                    Fail("${bLabel}: invoke result in block '${blocks[defB].name}' does not dominate use in block '${blocks[bi].name}'")
+                                }
+                            } else if (defB == bi) {
                                 if (instPos[defId] >= usePos) {
                                     Fail("${bLabel}: instruction does not dominate all uses (use before definition in same block)")
                                 }
