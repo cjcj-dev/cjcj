@@ -58,14 +58,8 @@ internal func TypeCheckReferenceFuncScopeLevel(funcDecl: FuncDecl): Int64 {
 }
 
 private func TypeCheckReferenceParamTys(tm: TypeManager, funcDecl: FuncDecl): ArrayList<Ty> {
-    if (let Some(ty) <- funcDecl.GetTy()) {
-        if (let Some(funcTy) <- (ty as FuncTy)) {
-            let out = ArrayList<Ty>()
-            for (paramTy in funcTy.paramTys) {
-                out.add(paramTy)
-            }
-            return out
-        }
+    if (let Some(ty) <- funcDecl.GetTy() && let Some(funcTy) <- (ty as FuncTy)) {
+        return funcTy.paramTys
     }
     return GetParamTys(funcDecl, typeManager: Some(tm))
 }
@@ -78,26 +72,12 @@ internal func TypeCheckReferenceSameFuncSignature(tm: TypeManager, leftDecl: Fun
         TypeCheckReferenceParamTys(tm, leftDecl), TypeCheckReferenceParamTys(tm, rightDecl))
 }
 
-private func TypeCheckReferenceSameFuncTarget(tm: TypeManager, left: FuncDecl, right: FuncDecl): Bool {
-    return SameDecl(left, right) && TypeCheckReferenceSameFuncSignature(tm, left, right)
-}
-
-internal func TypeCheckReferenceSameTarget(tm: TypeManager, left: Decl, right: Decl): Bool {
-    if (let Some(leftFunc) <- (left as FuncDecl)) {
-        if (let Some(rightFunc) <- (right as FuncDecl)) {
-            return TypeCheckReferenceSameFuncTarget(tm, leftFunc, rightFunc)
-        }
+internal func TypeCheckReferenceCanMergeDuplicate(tm: TypeManager, decl: Decl): Bool {
+    if (let Some(fn) <- (decl as FuncDecl)) {
+        // Even identical declarations need the compatibility check for invalid parameter types.
+        return TypeCheckReferenceSameFuncSignature(tm, fn, fn)
     }
-    return SameDecl(left, right)
-}
-
-internal func TypeCheckReferenceAddUniqueFunc(tm: TypeManager, values: ArrayList<FuncDecl>, decl: FuncDecl): Unit {
-    for (value in values) {
-        if (TypeCheckReferenceSameFuncTarget(tm, value, decl)) {
-            return
-        }
-    }
-    values.add(decl)
+    return true
 }
 
 internal func TypeCheckReferenceNominalKindName(ty: Ty): String {

@@ -199,14 +199,12 @@ public func ReplaceTarget(node: Node, target: Option<Decl>, insertTarget!: Bool 
 
 public func ModifyTargetOfRef(refExpr: RefExpr, target: Decl, targets: ArrayList<Option<Decl>>): Unit {
     ReplaceTarget(refExpr, Some(target))
-    let copiedTargets = ArrayList<Option<Decl>>()
-    for (candidate in targets) {
-        copiedTargets.add(candidate)
-    }
-    if (refExpr.ref.HasTargets()) { refExpr.ref.targets.clear() }
-    for (candidate in copiedTargets) {
-        refExpr.ref.targets.add(candidate)
-    }
+    if (targets.isEmpty() && !refExpr.ref.HasTargets()) { return }
+    // Edit the worker's writable list, preserving any references held by callers.
+    let destination = refExpr.ref.targets
+    if (refEq(destination, targets)) { return }
+    destination.clear()
+    destination.add(all: targets)
 }
 
 public func AddFuncTargetsForMemberAccess<T>(memberAccess: MemberAccess, targets: ArrayList<Option<T>>): Unit where T <: Decl {

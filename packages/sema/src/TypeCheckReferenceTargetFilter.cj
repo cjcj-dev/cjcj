@@ -14,33 +14,29 @@ private func TypeCheckReferenceContainsDecl<T>(decls: ArrayList<T>, decl: Decl):
 }
 
 private func TypeCheckReferenceFilterShadowedFuncs(tm: TypeManager, targets: ArrayList<Option<Decl>>): Unit {
-    if (!TypeCheckReferenceAllFuncDecl(targets)) {
-        return
-    }
-    let funcs = ArrayList<FuncDecl>()
+    if (targets.size < 2) { return }
+    let first = ((targets[0] ?? return ()) as FuncDecl) ?? return ()
+    let level = TypeCheckReferenceFuncScopeLevel(first)
+    var sameLevel = true
     for (target in targets) {
-        if (let Some(decl) <- target) {
-            if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                TypeCheckReferenceAddUniqueFunc(tm, funcs, funcDecl)
-            }
-        }
+        let fn = ((target ?? return ()) as FuncDecl) ?? return ()
+        if (TypeCheckReferenceFuncScopeLevel(fn) != level) { sameLevel = false }
     }
-    let filtered = ArrayList<FuncDecl>(funcs)
+    if (sameLevel) { return }
+    // Candidates are already deduplicated. Only a strictly closer scope can shadow a function.
+    let funcs = ArrayList<FuncDecl>(targets.size)
+    for (target in targets) {
+        if (let Some(decl) <- target && let Some(fn) <- (decl as FuncDecl)) { funcs.add(fn) }
+    }
     for (funcDecl in funcs) {
         let currentLevel = TypeCheckReferenceFuncScopeLevel(funcDecl)
-        filtered.removeIf({ target =>
-            !SameDecl(funcDecl, target) &&
-                TypeCheckReferenceFuncScopeLevel(target) < currentLevel &&
-                TypeCheckReferenceSameFuncSignature(tm, funcDecl, target)
+        targets.removeIf({ target =>
+            if (let Some(decl) <- target && let Some(fn) <- (decl as FuncDecl)) {
+                TypeCheckReferenceFuncScopeLevel(fn) < currentLevel &&
+                    TypeCheckReferenceSameFuncSignature(tm, funcDecl, fn)
+            } else { false }
         })
     }
-    targets.removeIf({ target =>
-        if (let Some(funcDecl) <- target.flatMap({ decl => decl as FuncDecl })) {
-            !TypeCheckReferenceContainsDecl(filtered, funcDecl)
-        } else {
-            false
-        }
-    })
 }
 
 private func TypeCheckReferenceFilterMacroFuncTargets(curFuncBody: Option<FuncBody>,
@@ -60,14 +56,16 @@ private func TypeCheckReferenceFilterCandidatesForRef(
     let curFuncBody = GetCurFuncBody(ctx, re.scopeName)
     TypeCheckReferenceFilterMacroFuncTargets(curFuncBody, targets)
     if (let Some(outerDecl) <- GetCurInheritableDecl(ctx, re.scopeName)) {
-        let nonNullTargets = ArrayList<Decl>()
+        let nonNullTargets = ArrayList<Decl>(targets.size)
         for (target in targets) {
             if (let Some(decl) <- target) { nonNullTargets.add(decl) }
         }
         let _ = TypeCheckReferenceFilterTargetsInExtend(tm, re, outerDecl.GetTy(), nonNullTargets)
-        targets.removeIf({ target =>
-            target.map({ decl => !TypeCheckReferenceContainsDecl(nonNullTargets, decl) }) ?? false
-        })
+        if (nonNullTargets.size != targets.size) {
+            targets.removeIf({ target =>
+                target.map({ decl => !TypeCheckReferenceContainsDecl(nonNullTargets, decl) }) ?? false
+            })
+        }
     }
     TypeCheckReferenceFilterShadowedFuncs(tm, targets)
 }
@@ -107,21 +105,34 @@ public func TypeCheckReferenceCheckTargetTypeArgs(decl: Option<Decl>, numTypeArg
 }
 
 public func TypeCheckReferenceRemoveDuplicateTargets(tm: TypeManager, targets: ArrayList<Option<Decl>>): Unit {
-    let unique = ArrayList<Option<Decl>>(targets.size)
-    for (target in targets) {
-        var seen = false
-        for (previous in unique) {
-            seen = match ((previous, target)) {
-                case (None, None) => true
-                case (Some(left), Some(right)) => TypeCheckReferenceSameTarget(tm, left, right)
-                case _ => false
+    if (targets.size < 2) { return }
+    // SameDecl compares object identity. Index wider overload sets, but keep small sets allocation-free.
+    let index: Option<HashSet<Decl>> = if (targets.size > 16) { Some(HashSet<Decl>(targets.size)) } else { None }
+    var missing = false
+    var next = 0
+    for (i in 0..targets.size) {
+        let target = targets[i]
+        if (let Some(decl) <- target) {
+            var repeated = false
+            if (let Some(seen) <- index) {
+                repeated = !seen.add(decl)
+            } else {
+                for (j in 0..next) {
+                    if (let Some(previous) <- targets[j] && SameDecl(previous, decl)) {
+                        repeated = true
+                        break
+                    }
+                }
             }
-            if (seen) { break }
+            if (repeated && TypeCheckReferenceCanMergeDuplicate(tm, decl)) { continue }
+        } else {
+            if (missing) { continue }
+            missing = true
         }
-        if (!seen) { unique.add(target) }
+        if (next != i) { targets[next] = target }
+        next++
     }
-    targets.clear()
-    targets.add(all: unique)
+    if (next < targets.size) { targets.remove(next..targets.size) }
 }
 
 public func TypeCheckReferenceIsRefTypeArgSizeValid(
@@ -154,27 +165,25 @@ public func TypeCheckReferenceFilterInvalidEnumTargets(
     nre: NameReferenceExpr,
     targets: ArrayList<Option<Decl>>
 ): Bool {
-    if (targets.isEmpty()) {
-        return true
+    if (targets.isEmpty() || nre.callOrPattern.isSome()) { return true }
+    if (let Some(ma) <- (nre as MemberAccess) && ma.isPattern) { return true }
+    let invalid = { target: Option<Decl> =>
+        if (let Some(decl) <- target) { decl.IsFunc() && decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) } else { false }
     }
-    let candidates = ArrayList<Option<Decl>>(targets)
-    let isPattern = (nre as MemberAccess).map({ ma => ma.isPattern }) ?? false
-    if (nre.callOrPattern.isNone() && !isPattern) {
-        targets.removeIf({ target =>
-            target.map({ decl => decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) && decl.IsFunc() }) ?? false
-        })
-    }
-    if (targets.isEmpty()) {
+    if (targets.all(invalid)) {
+        let first = targets[0] ?? return false
         let builder = DiagnoseRefactor(diag,
             BasicDiagKindRefactor.sema_enum_constructor_with_param_must_have_args, nre,
-            arguments: [candidates[0].getOrThrow().identifier.Val()])
-        for (candidate in candidates) {
-            let decl = candidate.getOrThrow()
+            arguments: [first.identifier.Val()])
+        for (candidate in targets) {
+            let decl = candidate ?? continue
             AddNote(builder, decl, MakeRangeForDeclIdentifier(decl), "found candidate")
         }
+        targets.clear()
         builder.Emit()
         return false
     }
+    targets.removeIf(invalid)
     return true
 }
 
