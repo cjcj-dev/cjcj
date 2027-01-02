@@ -103,31 +103,29 @@ public func GetCurrentGeneric(fd: FuncDecl, ce: CallExpr): Option<Generic> {
     return None
 }
 
-// C++ src/Sema/TypeCheckUtil.cpp:693-724 GetTyVars.
+private func AppendTypeVariables(result: ArrayList<GenericsTy>, generic: Generic): Unit {
+    for (param in generic.typeParameters) {
+        if (let Some(ty) <- param.GetTy() && let Some(variable) <- (ty as GenericsTy)) {
+            result.add(variable)
+        }
+    }
+}
+
 public func GetTyVars(fd: FuncDecl, ce: CallExpr, ignoreContext: Bool): ArrayList<GenericsTy> {
     let result = ArrayList<GenericsTy>()
     if (let Some(generic) <- GetCurrentGeneric(fd, ce)) {
-        for (typeParameter in generic.typeParameters) {
-            if (let Some(genericTy) <- (typeParameter.GetTy().getOrThrow() as GenericsTy)) {
-                result.add(genericTy)
-            }
-        }
+        AppendTypeVariables(result, generic)
     }
     if (ignoreContext) { return result }
     let member = ((ce.baseFunc ?? return result) as MemberAccess) ?? return result
     let base = member.baseExpr ?? return result
-    let staticMember = fd.TestAttr(Attribute.STATIC) && (fd.outerDecl.map({ outer =>
-        outer.GetGeneric().isSome() && outer.IsNominalDecl()
-    }) ?? false)
-    let enumConstructor = base.GetTarget().map({ target =>
-        target.GetGeneric().isSome() && target.TestAttr(Attribute.ENUM_CONSTRUCTOR)
-    }) ?? false
-    if (!staticMember && !enumConstructor) { return result }
-    for (typeParameter in fd.outerDecl.getOrThrow().GetGeneric().getOrThrow().typeParameters) {
-        if (let Some(genericTy) <- (typeParameter.GetTy().getOrThrow() as GenericsTy)) {
-            result.add(genericTy)
-        }
+    let outer = fd.outerDecl ?? return result
+    let generic = outer.GetGeneric() ?? return result
+    if (!fd.TestAttr(Attribute.STATIC) || !outer.IsNominalDecl()) {
+        let target = base.GetTarget() ?? return result
+        if (!target.TestAttr(Attribute.ENUM_CONSTRUCTOR) || target.GetGeneric().isNone()) { return result }
     }
+    AppendTypeVariables(result, generic)
     return result
 }
 

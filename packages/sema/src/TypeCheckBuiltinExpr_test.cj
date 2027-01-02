@@ -10,7 +10,7 @@ import cjcj::basic.{
 }
 import cjcj::modules.{SemaCjoManager, SemaImportManager}
 
-private class BuiltinDiagRecorder <: DiagnosticHandler {
+internal class BuiltinDiagRecorder <: DiagnosticHandler {
     public let kinds = ArrayList<DiagKindRefactor>()
 
     public init(diag: DiagnosticEngine) {
@@ -37,7 +37,7 @@ private class BuiltinStubCjoManager <: SemaCjoManager {
     }
 }
 
-private class BuiltinStubImportManager <: SemaImportManager {
+internal class BuiltinStubImportManager <: SemaImportManager {
     private let diag: DiagnosticEngine
     private let coreDecls = HashMap<String, Decl>()
     private let cjo = BuiltinStubCjoManager()

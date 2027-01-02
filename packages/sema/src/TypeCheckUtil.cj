@@ -35,7 +35,8 @@ public func GetCurFuncBody(ctx: ASTContext, scopeName: String): Option<FuncBody>
     return match (symbol.node) {
         case Some(fd: FuncDecl) => fd.funcBody
         case Some(lambda: LambdaExpr) => lambda.funcBody
-        case Some(macroDecl: MacroDecl) => macroDecl.desugarDecl.getOrThrow().funcBody
+        case Some(macroDecl: MacroDecl) =>
+            if (let Some(lowered) <- macroDecl.desugarDecl) { lowered.funcBody } else { macroDecl.funcBody }
         case Some(ctor: PrimaryCtorDecl) => ctor.funcBody
         case _ => None
     }
@@ -209,16 +210,12 @@ public func ModifyTargetOfRef(refExpr: RefExpr, target: Decl, targets: ArrayList
 }
 
 public func AddFuncTargetsForMemberAccess<T>(memberAccess: MemberAccess, targets: ArrayList<Option<T>>): Unit where T <: Decl {
-    let copiedTargets = ArrayList<Option<T>>()
-    for (decl in targets) {
-        copiedTargets.add(decl)
-    }
+    // The input may be the member's own target list, which ClearTargets empties.
+    let copiedTargets = ArrayList<Option<T>>(targets)
     memberAccess.ClearTargets()
-    for (declOpt in copiedTargets) {
-        if (let Some(decl) <- declOpt) {
-            if (memberAccess.isPattern || decl.astKind == ASTKind.FUNC_DECL) {
-                memberAccess.targets.add(Some((decl as FuncDecl).getOrThrow()))
-            }
+    for (candidate in copiedTargets) {
+        if (let Some(decl) <- candidate && let Some(fn) <- (decl as FuncDecl)) {
+            memberAccess.targets.add(Some(fn))
         }
     }
 }
@@ -226,8 +223,8 @@ public func AddFuncTargetsForMemberAccess<T>(memberAccess: MemberAccess, targets
 public func AddFuncTargetsForMemberAccess(memberAccess: MemberAccess, targets: ArrayList<Decl>): Unit {
     memberAccess.ClearTargets()
     for (decl in targets) {
-        if (memberAccess.isPattern || decl.astKind == ASTKind.FUNC_DECL) {
-            memberAccess.targets.add(Some((decl as FuncDecl).getOrThrow()))
+        if (let Some(fn) <- (decl as FuncDecl)) {
+            memberAccess.targets.add(Some(fn))
         }
     }
 }

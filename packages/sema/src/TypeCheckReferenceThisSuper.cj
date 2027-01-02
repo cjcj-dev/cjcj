@@ -31,11 +31,8 @@ internal func CheckUsageOfThis(
     ctx: ASTContext,
     re: RefExpr
 ): Bool {
-    if (let None <- TypeCheckReferenceGetCurInheritableDecl(ctx, re.scopeName)) {
-        return true
-    }
-    let outerDecl = TypeCheckReferenceGetCurInheritableDecl(ctx, re.scopeName).getOrThrow()
-    let curFuncBodyOpt = TypeCheckReferenceGetCurFuncBody(ctx, re.scopeName)
+    let outerDecl = GetCurInheritableDecl(ctx, re.scopeName) ?? return true
+    let curFuncBodyOpt = GetCurFuncBody(ctx, re.scopeName)
     var valid = true
     if (let Some(curFuncBody) <- curFuncBodyOpt) {
         if (curFuncBody.TestAttr(Attribute.STATIC)) {
@@ -141,10 +138,7 @@ internal func CheckUsageOfSuper(
     ctx: ASTContext,
     re: RefExpr
 ): Bool {
-    if (let None <- GetCurInheritableDecl(ctx, re.scopeName)) {
-        return true
-    }
-    let outerDecl = GetCurInheritableDecl(ctx, re.scopeName).getOrThrow()
+    let outerDecl = GetCurInheritableDecl(ctx, re.scopeName) ?? return true
     let curFuncBodyOpt = GetCurFuncBody(ctx, re.scopeName)
     var valid = true
     if (let Some(curFuncBody) <- curFuncBodyOpt) {

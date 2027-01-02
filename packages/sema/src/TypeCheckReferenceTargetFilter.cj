@@ -45,10 +45,10 @@ private func TypeCheckReferenceFilterShadowedFuncs(tm: TypeManager, targets: Arr
 
 private func TypeCheckReferenceFilterMacroFuncTargets(curFuncBody: Option<FuncBody>,
     targets: ArrayList<Option<Decl>>): Unit {
-    if (curFuncBody.map({ body => body.TestAttr(Attribute.MACRO_INVOKE_BODY) }) ?? false) {
-        return
-    }
-    targets.removeIf({ target => target.map({ decl => decl.TestAttr(Attribute.MACRO_FUNC) }) ?? false })
+    let allowMacros = curFuncBody?.TestAttr(Attribute.MACRO_INVOKE_BODY) ?? false
+    targets.removeIf({ target =>
+        if (let Some(decl) <- target) { !allowMacros && decl.TestAttr(Attribute.MACRO_FUNC) } else { true }
+    })
 }
 
 private func TypeCheckReferenceFilterCandidatesForRef(
@@ -57,9 +57,9 @@ private func TypeCheckReferenceFilterCandidatesForRef(
     re: RefExpr,
     targets: ArrayList<Option<Decl>>
 ): Unit {
-    let curFuncBody = TypeCheckReferenceGetCurFuncBody(ctx, re.scopeName)
+    let curFuncBody = GetCurFuncBody(ctx, re.scopeName)
     TypeCheckReferenceFilterMacroFuncTargets(curFuncBody, targets)
-    if (let Some(outerDecl) <- TypeCheckReferenceGetCurInheritableDecl(ctx, re.scopeName)) {
+    if (let Some(outerDecl) <- GetCurInheritableDecl(ctx, re.scopeName)) {
         let nonNullTargets = ArrayList<Decl>()
         for (target in targets) {
             if (let Some(decl) <- target) { nonNullTargets.add(decl) }
@@ -134,14 +134,12 @@ public func TypeCheckReferenceIsRefTypeArgSizeValid(
         return true
     }
     let numTypeArgs = typeArgs.size
-    var isValid = false
-    let typeAliasSubstituted = typeArgs[0].TestAttr(Attribute.COMPILER_ADD) && !targets.isEmpty() &&
-        targets[0].getOrThrow().astKind == ASTKind.TYPE_ALIAS_DECL
-    if (typeAliasSubstituted) {
-        isValid = TypeCheckReferenceCheckTargetTypeArgs(GetRealTarget(targets[0]), numTypeArgs)
+    let isValid = if (typeArgs[0].TestAttr(Attribute.COMPILER_ADD) && !targets.isEmpty() &&
+        let Some(first) <- targets[0] && first.astKind == ASTKind.TYPE_ALIAS_DECL) {
+        TypeCheckReferenceCheckTargetTypeArgs(GetRealTarget(first), numTypeArgs)
     } else {
         targets.removeIf({ target => !TypeCheckReferenceCheckTargetTypeArgs(target, numTypeArgs) })
-        isValid = isValid || !targets.isEmpty()
+        !targets.isEmpty()
     }
     if (!isValid) {
         let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_generic_argument_no_match,
@@ -303,7 +301,7 @@ public func FilterAndCheckTargetsOfRef(
         targets.clear()
         return false
     }
-    if (targets.size == 1 && targets[0].getOrThrow().astKind == ASTKind.PACKAGE_DECL && re.isAlone) {
+    if (targets.size == 1 && let Some(first) <- targets[0] && first.astKind == ASTKind.PACKAGE_DECL && re.isAlone) {
         let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cannot_ref_to_pkg_name,
             TypeCheckReferenceRange(re))
         builder.Emit()
@@ -318,19 +316,13 @@ public func FilterAndCheckTargetsOfRef(
         !TypeCheckReferenceFilterInvalidEnumTargets(diag, re, targets)) {
         return false
     }
-    var hasCallOrPattern = false
-    if (let Some(_) <- re.callOrPattern) {
-        hasCallOrPattern = true
-    }
     let hasTargetTy = ctx.HasTargetTy(re) || re.isInFlowExpr
     if (!hasTargetTy && re.isAlone) {
         return TypeCheckReferenceFilterTargetsForFuncReference(diag, tm, ctx, re, targets, importManager)
     }
-    let hasTarget = hasTargetTy || hasCallOrPattern
-    if (targets.isEmpty()) {
-        return false
-    }
-    return TypeCheckReferenceCheckForQuestFuncRetType(diag, targets[0].getOrThrow(), re, hasTarget)
+    if (targets.isEmpty()) { return false }
+    let first = targets[0] ?? return false
+    return TypeCheckReferenceCheckForQuestFuncRetType(diag, first, re, hasTargetTy || re.callOrPattern.isSome())
 }
 
 public func FilterAndCheckTargetsOfNameAccess(
@@ -477,21 +469,10 @@ public func TypeCheckReferenceFilterAndGetTargetsOfObjAccess(
 
 public func TypeCheckReferenceAddFuncTargetsForMemberAccess(memberAccess: MemberAccess, targets: ArrayList<Decl>): Unit {
     memberAccess.ClearTargets()
+    let seen = HashSet<Decl>()
     for (target in targets) {
-        if (memberAccess.isPattern || target.astKind == ASTKind.FUNC_DECL) {
-            let funcTarget = (target as FuncDecl).getOrThrow()
-            var exists = false
-            if (let Some(existingTargets) <- memberAccess.GetTargetsOrNone()) {
-                for (candidate in existingTargets) {
-                    if (SameDecl(candidate.getOrThrow(), funcTarget)) {
-                        exists = true
-                        break
-                    }
-                }
-            }
-            if (!exists) {
-                memberAccess.targets.add(Some(funcTarget))
-            }
+        if (let Some(fn) <- (target as FuncDecl) && seen.add(fn)) {
+            memberAccess.targets.add(Some(fn))
         }
     }
 }
