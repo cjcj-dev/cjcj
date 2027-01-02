@@ -1,5 +1,6 @@
 package cjcj::parse
 
+import cjcj::ast.AnnotationKind as AstAnnotationKind
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -9,11 +10,11 @@ class ASTHasherRecoveryTest {
     @TestCase
     func lastOverflowAnnotationWinsAfterFiltering(): Unit {
         let decl = FuncDecl()
-        let first = Annotation("Overflow", AnnotationKind.NUMERIC_OVERFLOW, INVALID_POSITION)
+        let first = Annotation("Overflow", AstAnnotationKind.NUMERIC_OVERFLOW, INVALID_POSITION)
         first.overflowStrategy = OverflowStrategy.WRAPPING
-        let last = Annotation("Overflow", AnnotationKind.NUMERIC_OVERFLOW, INVALID_POSITION)
+        let last = Annotation("Overflow", AstAnnotationKind.NUMERIC_OVERFLOW, INVALID_POSITION)
         last.overflowStrategy = OverflowStrategy.THROWING
-        decl.annotations.add(Annotation("Attribute", AnnotationKind.ATTRIBUTE, INVALID_POSITION))
+        decl.annotations.add(Annotation("Attribute", AstAnnotationKind.ATTRIBUTE, INVALID_POSITION))
         decl.annotations.add(first)
         let wrapping = ASTHasher.HashDeclBody(decl)
         decl.annotations.add(last)
