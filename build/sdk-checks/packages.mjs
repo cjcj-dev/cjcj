@@ -310,7 +310,7 @@ export async function macroInstall({ sdk, work, platform }) {
       await fs.readFile(new URL('../../tests/integration/macro_same_runtime/use.cj', import.meta.url), 'utf8'),
     );
     await invoke('macro-definition', [cjc, '--compile-macro', def]);
-    await artifact(path.join(work, 'lib-macro_f1def' + native.shared));
+    await artifact(path.join(work, 'lib-macro_identitydef' + native.shared));
     const macroBin = path.join(work, 'macro use' + native.exe);
     requireLine(
       await compile('macro-expansion', use, macroBin, ['--import-path', work]),
@@ -352,7 +352,7 @@ public func helperValue(): Int64 { leafValue() + 2 }
 import std.ast.*
 import std.time.*
 import sdkhelper.*
-import f1def.*
+import identitydef.*
 @Keep
 func dependencyValue(): Int64 { helperValue() }
 public macro Chain(input: Tokens): Tokens {
@@ -394,7 +394,7 @@ public macro Chain(input: Tokens): Tokens {
           .split(':')
           .some(
             (item) =>
-              path.resolve(item) === path.join(sdk, 'runtime', 'lib', platform + '_cjnative'),
+              path.resolve(item) === path.join(sdk, 'runtime', 'lib', native.tuple),
           )
       )
         throw Error('MACRO_PRODUCER_TARGET_RPATH_MISSING');
